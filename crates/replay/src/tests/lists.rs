@@ -82,6 +82,26 @@ async fn filters() {
         (format!("url={}", encode("' OR 1=1 --")), ""),
         ("console_errors_min=1".into(), "dc"),
         ("console_errors_min=2".into(), "c"),
+        ("console_levels=%5B%22error%22%5D".into(), "dc"),
+        ("console_levels=%5B%22warn%22%5D".into(), ""),
+        ("console_levels=%5B%5D".into(), "dcba"),
+        ("click_count_min=1".into(), "ba"),
+        ("click_count_min=2".into(), "b"),
+        ("keypress_count_min=1".into(), ""),
+        ("snapshot_source=web".into(), "dcba"),
+        ("snapshot_source=mobile".into(), ""),
+        // One is enough, but what is no choice still counts.
+        ("match=any".into(), "dcba"),
+        ("match=any&click_count_min=2&url=checkout".into(), "cb"),
+        ("match=all&click_count_min=2&url=checkout".into(), ""),
+        (
+            format!("match=any&click_count_min=1&console_text={}", encode("ärger")),
+            "dba",
+        ),
+        (
+            "match=any&url=checkout&console_errors_min=1&duration_min=5".into(),
+            "c",
+        ),
         (format!("console_text={}", encode("ärger")), "d"),
         (
             format!("session_ids={}", encode(r#"["a","c","none","it's"]"#)),
@@ -277,6 +297,85 @@ async fn properties_of_events() {
 }
 
 #[tokio::test]
+async fn one_of_the_filters_is_enough() {
+    let (mut s, _) = four().await;
+    s.context.query = Arc::new(Matches);
+    let filter =
+        |key: &str, operator: &str| json!({"key": key, "operator": operator, "type": "event"});
+    let listed = async |filters: Value, more: &str| {
+        let filters = encode(&filters.to_string());
+        s.listed(&format!("match=any&properties={filters}{more}"))
+            .await
+    };
+    for (filters, more, expected) in [
+        (json!([filter("a", "exact"), filter("c", "exact")]), "", "ca"),
+        (json!([filter("a", "exact"), filter("a b", "is_not")]), "", "dca"),
+        // Together with what ClickHouse answers by itself: `b` has two clicks.
+        (json!([filter("d", "exact")]), "&click_count_min=2", "db"),
+        (json!([filter("none", "exact")]), "&click_count_min=2", "b"),
+        (json!([filter("none", "exact")]), "", ""),
+        // The length still counts.
+        (json!([filter("a b", "exact")]), "&duration_min=5", "a"),
+    ] {
+        let expected: Vec<_> = expected.chars().map(String::from).collect();
+        assert_eq!(listed(filters.clone(), more).await, expected, "{filters}");
+    }
+}
+
+/// Knows two events: `paid` in `a` and `b`, of which only that in `a` was large.
+struct Events;
+
+#[async_trait::async_trait]
+impl QueryEngine for Events {
+    async fn run(&self, _: TeamId, request: QueryRequest) -> Result<QueryResponse, ApiError> {
+        let query = request.query["query"].as_str().unwrap();
+        let properties = request.query["filters"]["properties"].as_array().unwrap();
+        let found: &[&str] = if query.contains("matchesAction(7)") {
+            &["d"]
+        } else if query.contains("event = {event}") {
+            assert_eq!(request.query["values"]["event"], "paid");
+            assert_eq!(properties.len(), 2);
+            &["a"]
+        } else {
+            assert_eq!(properties.len(), 1);
+            &["c"]
+        };
+        Ok(QueryResponse {
+            results: found.iter().map(|id| json!([id])).collect(),
+            columns: None,
+            types: None,
+            has_more: false,
+            is_cached: false,
+            calculated_at: Utc::now(),
+            more: serde_json::Map::new(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn events_with_their_own_properties() {
+    let (mut s, _) = four().await;
+    s.context.query = Arc::new(Events);
+    let large = json!([{"key": "size", "operator": "gt", "value": 5, "type": "event"},
+        {"key": "plan", "operator": "is_not", "value": ["free"], "type": "event"}]);
+    let paid = json!({"event": "paid", "properties": large});
+    let action = json!({"action": 7, "name": "Signed up"});
+    let any = json!({"properties": [{"key": "x", "operator": "is_set", "type": "event"}]});
+    for (filters, more, expected) in [
+        (json!([paid]), "", "a"),
+        (json!([action]), "", "d"),
+        (json!([any]), "", "c"),
+        (json!([paid, action]), "", ""),
+        (json!([paid, action]), "&match=any", "da"),
+        (json!([paid, action, any]), "&match=any", "dca"),
+    ] {
+        let expected: Vec<_> = expected.chars().map(String::from).collect();
+        let query = format!("event_filters={}{more}", encode(&filters.to_string()));
+        assert_eq!(s.listed(&query).await, expected, "{filters} {more}");
+    }
+}
+
+#[tokio::test]
 async fn filters_against_test_users_are_those_of_the_project() {
     let mut s = setup_with(|team| {
         team.test_account_filters = json!([{"key": "b", "operator": "is_not", "type": "person"}]);
@@ -438,6 +537,15 @@ async fn invalid_input() {
         "playlist=%00",
         "properties=x",
         "properties=%5B1%5D",
+        "event_filters=x",
+        "event_filters=%5B1%5D",
+        "event_filters=%5B%7B%7D%5D",
+        "event_filters=%5B%7B%22other%22%3A1%7D%5D",
+        "event_filters=%5B%7B%22properties%22%3A%5B1%5D%7D%5D",
+        "console_levels=%5B%22debug%22%5D",
+        "snapshot_source=tv",
+        "hide_viewed=yes",
+        "match=some",
         &many,
     ] {
         let answer = s.call(Method::GET, &format!("?{query}"), None).await;

@@ -276,6 +276,7 @@ pub async fn expire_recordings(
     sessions.retain(|session| !kept.contains(session));
     // Only blocks that have expired. Another one may have arrived in between.
     store::remove_rows(context, team, &sessions, Some(now)).await?;
+    crate::api::forget_views(&mut transaction, team, &sessions).await?;
     transaction.commit().await?;
     add(&COUNTERS.recordings_expired, sessions.len());
     Ok(())

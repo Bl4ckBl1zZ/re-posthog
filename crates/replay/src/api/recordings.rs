@@ -16,13 +16,14 @@ use sqlx::types::Json as Jsonb;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use super::{READ, READ_PLAYLIST, WRITE, check_id, check_not_deleted, query_failed, record};
+use super::{READ, READ_PLAYLIST, WRITE, check_id, check_not_deleted, query_failed, record, views};
 use crate::jobs::{Delete, lock_playlists};
 use crate::store::{self, IDS_PER_QUERY, Sessions};
 
 const MAX_PAGE: u32 = 100;
 const MAX_DELETE: usize = 1000;
 const MAX_PROPERTIES: usize = 20;
+const MAX_EVENTS: usize = 10;
 /// With filters on properties, how many pages are looked through for one answer.
 const ROUNDS: usize = 10;
 /// A person with more ids than this cannot be filtered on.
@@ -54,6 +55,8 @@ pub struct Recording {
     pub console_log_count: u64,
     pub console_warn_count: u64,
     pub console_error_count: u64,
+    /// 0 to 100: how much somebody did, for the time that it took.
+    pub activity_score: f64,
     pub event_count: u64,
     /// Number of blocks.
     pub block_count: u64,
@@ -65,6 +68,10 @@ pub struct Recording {
     pub ongoing: bool,
     /// When it is deleted, unless it is in a playlist.
     pub expires_at: DateTime<Utc>,
+    /// Whether the caller has watched it.
+    pub viewed: bool,
+    /// Names of the others who have.
+    pub viewers: Vec<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -125,6 +132,23 @@ pub enum Direction {
     Desc,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Match {
+    #[default]
+    All,
+    Any,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HideViewed {
+    /// Those that the caller has watched.
+    Mine,
+    /// Those that anybody has.
+    Anybody,
+}
+
 #[derive(Debug, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 #[serde(default, deny_unknown_fields)]
@@ -139,6 +163,12 @@ pub struct Filters {
     duration_max: Option<f64>,
     active_seconds_min: Option<f64>,
     active_seconds_max: Option<f64>,
+    /// `any`: one of these is enough: `url`, `console_errors_min`, `console_levels`,
+    /// `console_text`, `click_count_min`, `keypress_count_min`, `snapshot_source`, `events`,
+    /// `event_filters` and `properties`. All others always count.
+    #[serde(rename = "match")]
+    #[param(inline)]
+    matches: Match,
     /// All recordings of a person, also from before it was identified.
     person_id: Option<Uuid>,
     distinct_id: Option<String>,
@@ -146,10 +176,23 @@ pub struct Filters {
     url: Option<String>,
     /// At least this many console errors.
     console_errors_min: Option<u64>,
+    /// JSON list of `info`, `warn` and `error`: there is a message with one of them.
+    console_levels: Option<String>,
+    click_count_min: Option<u64>,
+    keypress_count_min: Option<u64>,
+    /// `web` or `mobile`.
+    snapshot_source: Option<String>,
+    /// Leaves out what was watched.
+    #[param(inline)]
+    hide_viewed: Option<HideViewed>,
     /// Text in a console message, in any case.
     console_text: Option<String>,
     /// JSON list of event names. The session has all of them.
     events: Option<String>,
+    /// JSON list of objects with `event` or the id of an `action`, or neither for any event,
+    /// and `properties`, a list of property filters. The session has an event for each of
+    /// them with all that it asks for.
+    event_filters: Option<String>,
     /// JSON list of recordings to choose from. Then there is no default for
     /// `date_from`.
     session_ids: Option<String>,
@@ -191,6 +234,9 @@ struct Row {
     size: u64,
     source: String,
     expires: i64,
+    /// With `match=any`, whether one of the filters fits that ClickHouse can answer here.
+    /// 1 without.
+    fits: u8,
 }
 
 /// `FINAL` leaves one of several blocks with the same id.
@@ -208,8 +254,8 @@ const SELECT: &str = "SELECT session_id, \
         / (mouse + intDiv(end_ms - start_ms, 1000) + errors + logs + warnings), 0), 0), 100))) \
         AS score, \
     sum(b.event_count) AS event_total, count() AS blocks, sum(b.length) AS size, \
-    any(b.snapshot_source) AS source, toInt64(toUnixTimestamp(max(b.expires_at))) AS expires \
-    FROM replay_blocks AS b FINAL WHERE b.team_id = {team:Int64}";
+    any(b.snapshot_source) AS source, toInt64(toUnixTimestamp(max(b.expires_at))) AS expires";
+const FROM: &str = "FROM replay_blocks AS b FINAL WHERE b.team_id = {team:Int64}";
 
 fn milliseconds(value: i64) -> DateTime<Utc> {
     DateTime::from_timestamp_millis(value).unwrap_or_default()
@@ -271,6 +317,8 @@ fn read_list(name: &str, json: &str, max: usize) -> Result<Vec<String>, ApiError
 struct Sql {
     rows: String,
     recordings: Vec<String>,
+    /// One of them is enough.
+    choices: Vec<String>,
     values: Vec<(String, String)>,
     lists: Vec<(String, Vec<String>)>,
 }
@@ -284,8 +332,27 @@ impl Sql {
         self.lists.push((name.into(), values));
     }
 
+    /// One of the filters that `match` is about.
+    fn filter(&mut self, matches: Match, condition: String) {
+        if matches == Match::Any {
+            self.choices.push(condition);
+        } else if condition.starts_with("session_id IN ") {
+            // Before the blocks are put together, which spares most of them.
+            self.rows.push_str(&format!(" AND b.{condition}"));
+        } else {
+            self.recordings.push(condition);
+        }
+    }
+
     async fn run(self, context: &Context, team: TeamId, end: &str) -> Result<Vec<Row>, ApiError> {
-        let mut sql = format!("{SELECT}{} GROUP BY session_id", self.rows);
+        let fits = match self.choices.as_slice() {
+            [] => "1".to_owned(),
+            choices => format!("({})", choices.join(" OR ")),
+        };
+        let mut sql = format!(
+            "{SELECT}, toUInt8({fits}) AS fits {FROM}{} GROUP BY session_id",
+            self.rows
+        );
         if !self.recordings.is_empty() {
             sql.push_str(" HAVING ");
             sql.push_str(&self.recordings.join(" AND "));
@@ -378,12 +445,15 @@ async fn finish(
             console_log_count: row.logs,
             console_warn_count: row.warnings,
             console_error_count: row.errors,
+            activity_score: row.score as f64 / 100.0,
             event_count: row.event_total,
             block_count: row.blocks,
             size: row.size,
             snapshot_source: row.source,
             ongoing: now - end_time < ONGOING,
             expires_at: DateTime::from_timestamp(row.expires, 0).unwrap_or_default(),
+            viewed: false,
+            viewers: vec![],
         }
     });
     Ok(recordings.collect())
@@ -408,7 +478,13 @@ pub async fn recordings_by_id(
     Ok(found)
 }
 
-async fn read_filters(context: &Context, team: TeamId, filters: &Filters) -> Result<Sql, ApiError> {
+async fn read_filters(
+    context: &Context,
+    team: TeamId,
+    filters: &Filters,
+    conditions: &Conditions,
+) -> Result<Sql, ApiError> {
+    let matches = filters.matches;
     let now = Utc::now();
     let mut sql = Sql::default();
     let default = if filters.session_ids.is_some() {
@@ -496,9 +572,39 @@ async fn read_filters(context: &Context, team: TeamId, filters: &Filters) -> Res
             sql.recordings.push(format!("{condition} {{{name}:Int64}}"));
         }
     }
-    if let Some(count) = filters.console_errors_min {
-        sql.value("errors_min", count);
-        sql.recordings.push("errors >= {errors_min:UInt64}".into());
+    for (name, column, count) in [
+        ("errors_min", "errors", filters.console_errors_min),
+        ("clicks_min", "clicks", filters.click_count_min),
+        ("keys_min", "keypresses", filters.keypress_count_min),
+    ] {
+        if let Some(count) = count {
+            sql.value(name, count);
+            sql.filter(matches, format!("{column} >= {{{name}:UInt64}}"));
+        }
+    }
+    if let Some(levels) = &filters.console_levels {
+        let mut any = vec![];
+        for level in read_list("console_levels", levels, 3)? {
+            any.push(match level.as_str() {
+                "info" => "logs > 0",
+                "warn" => "warnings > 0",
+                "error" => "errors > 0",
+                _ => {
+                    let detail = "Use info, warn and error.";
+                    return Err(ApiError::invalid("console_levels", detail));
+                }
+            });
+        }
+        if !any.is_empty() {
+            sql.filter(matches, format!("({})", any.join(" OR ")));
+        }
+    }
+    if let Some(source) = &filters.snapshot_source {
+        if !["web", "mobile"].contains(&source.as_str()) {
+            return Err(ApiError::invalid("snapshot_source", "Use web or mobile."));
+        }
+        sql.value("source", source);
+        sql.filter(matches, "source = {source:String}".into());
     }
     if let Some(id) = &filters.distinct_id {
         sql.value("distinct_id", id);
@@ -507,8 +613,8 @@ async fn read_filters(context: &Context, team: TeamId, filters: &Filters) -> Res
     }
     if let Some(url) = &filters.url {
         sql.value("url_part", url);
-        sql.recordings
-            .push("countIf(position(b.first_url, {url_part:String}) > 0) > 0".into());
+        let has_it = "countIf(position(b.first_url, {url_part:String}) > 0) > 0";
+        sql.filter(matches, has_it.into());
     }
     if let Some(person) = filters.person_id {
         let ids: Vec<String> = sqlx::query_scalar(
@@ -531,21 +637,32 @@ async fn read_filters(context: &Context, team: TeamId, filters: &Filters) -> Res
     }
     if let Some(text) = &filters.console_text {
         sql.value("console_text", text);
-        sql.rows.push_str(&format!(
-            " AND b.session_id IN (SELECT session_id FROM replay_console_logs \
+        let sessions = format!(
+            "session_id IN (SELECT session_id FROM replay_console_logs \
              WHERE team_id = {{team:Int64}}{around} \
              AND positionCaseInsensitiveUTF8(message, {{console_text:String}}) > 0)"
-        ));
+        );
+        sql.filter(matches, sessions);
     }
-    if let Some(events) = &filters.events {
-        for (index, event) in read_list("events", events, 10)?.into_iter().enumerate() {
-            sql.value(&format!("event_{index}"), event);
-            sql.rows.push_str(&format!(
-                " AND b.session_id IN (SELECT session_id FROM events \
-                 WHERE team_id = {{team:Int64}} AND event = {{event_{index}:String}} \
-                 AND session_id != ''{around})"
-            ));
-        }
+    let mut names = match &filters.events {
+        Some(events) => read_list("events", events, MAX_EVENTS)?,
+        None => vec![],
+    };
+    names.extend(conditions.names.iter().cloned());
+    for (index, event) in names.into_iter().enumerate() {
+        sql.value(&format!("event_{index}"), event);
+        let sessions = format!(
+            "session_id IN (SELECT session_id FROM events \
+             WHERE team_id = {{team:Int64}} AND event = {{event_{index}:String}} \
+             AND session_id != ''{around})"
+        );
+        sql.filter(matches, sessions);
+    }
+    if !conditions.one_of.is_empty() {
+        // What fits nothing here can still fit one of those.
+        sql.choices.push("0".into());
+    } else if !sql.choices.is_empty() {
+        sql.recordings.push("fits = 1".into());
     }
     Ok(sql)
 }
@@ -564,65 +681,196 @@ fn excluded(filter: &Value) -> Option<Value> {
     Some(filter)
 }
 
-/// Filters on the events of a session, and on the persons and cohorts of those.
-struct Properties(Vec<Value>);
+/// Asks for one event with all of its properties.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct EventFilter {
+    event: Option<String>,
+    action: Option<i64>,
+    /// Of the action, for the web app.
+    #[allow(dead_code)]
+    name: Option<Value>,
+    properties: Vec<Value>,
+}
 
-impl Properties {
-    fn read(filters: &Filters, test_accounts: &Value) -> Result<Self, ApiError> {
-        let invalid = |detail: String| ApiError::invalid("properties", detail);
-        let mut list: Vec<Value> = match &filters.properties {
-            Some(json) => serde_json::from_str(json)
-                .map_err(|_| invalid("This is not a JSON list of filters.".into()))?,
-            None => vec![],
+/// What the engine must look for in the events of a session, their persons and cohorts.
+#[derive(Debug)]
+struct Condition {
+    event: Option<String>,
+    action: Option<i64>,
+    properties: Vec<Value>,
+    /// No event may fit.
+    excludes: bool,
+}
+
+impl Condition {
+    /// One filter on a property.
+    fn property(filter: &Value) -> Self {
+        let opposite = excluded(filter);
+        Self {
+            event: None,
+            action: None,
+            excludes: opposite.is_some(),
+            properties: vec![opposite.unwrap_or_else(|| filter.clone())],
+        }
+    }
+
+    /// Those of the recordings that fit.
+    async fn sessions(
+        &self,
+        context: &Context,
+        (team, user): (TeamId, Option<UserId>),
+        rows: &[&Row],
+    ) -> Result<BTreeSet<String>, ApiError> {
+        // The time spares the engine from reading all events.
+        let from = rows.iter().map(|row| row.start_ms).min();
+        let to = rows.iter().map(|row| row.end_ms).max();
+        let (Some(from), Some(to)) = (from, to) else {
+            return Ok(BTreeSet::new());
         };
-        if list.len() > MAX_PROPERTIES || list.iter().any(|filter| !filter.is_object()) {
-            return Err(invalid(format!("At most {MAX_PROPERTIES} filters.")));
+        let day = |time: i64, days| (milliseconds(time) + TimeDelta::days(days)).to_rfc3339();
+        let ids: Vec<&str> = rows.iter().map(|row| row.session_id.as_str()).collect();
+        let mut values = json!({"ids": ids});
+        let mut also = String::new();
+        if let Some(event) = &self.event {
+            values["event"] = event.as_str().into();
+            also.push_str(" AND event = {event}");
         }
+        if let Some(action) = self.action {
+            also.push_str(&format!(" AND matchesAction({action})"));
+        }
+        let query = json!({
+            "kind": "HogQLQuery",
+            "query": format!("SELECT DISTINCT $session_id FROM events \
+                WHERE {{filters}} AND $session_id IN {{ids}}{also} LIMIT {MAX_PAGE}"),
+            "values": values,
+            "filters": {
+                "dateRange": {"date_from": day(from, -1), "date_to": day(to, 1),
+                    "explicitDate": true},
+                "properties": self.properties,
+            },
+        });
+        let request = QueryRequest {
+            query,
+            filters_override: None,
+            variables_override: None,
+            freshness: Freshness::Recalculate,
+        };
+        let answer = context.query.run_for(team, user, request).await?;
+        let found = answer.results.as_array().into_iter().flatten();
+        let found: BTreeSet<&str> = found.filter_map(|row| row[0].as_str()).collect();
+        let fits = |row: &&&Row| found.contains(row.session_id.as_str()) != self.excludes;
+        let rows = rows.iter().filter(fits);
+        Ok(rows.map(|row| row.session_id.clone()).collect())
+    }
+}
+
+/// Filters on the events of a session.
+#[derive(Debug, Default)]
+struct Conditions {
+    /// The session has an event with each of these names. ClickHouse answers that faster.
+    names: Vec<String>,
+    all_of: Vec<Condition>,
+    /// Of these and of `Sql::choices`, one is enough. Empty if there is no choice.
+    one_of: Vec<Condition>,
+}
+
+impl Conditions {
+    fn read(filters: &Filters, test_accounts: &Value) -> Result<Self, ApiError> {
+        let read = |name: &str, json: &Option<String>| -> Result<Vec<Value>, ApiError> {
+            let invalid = |detail: String| ApiError::invalid(name, detail);
+            let list: Vec<Value> = match json {
+                Some(json) => serde_json::from_str(json)
+                    .map_err(|_| invalid("This is not a JSON list of filters.".into()))?,
+                None => vec![],
+            };
+            if list.len() > MAX_PROPERTIES || list.iter().any(|filter| !filter.is_object()) {
+                return Err(invalid(format!("At most {MAX_PROPERTIES} filters.")));
+            }
+            Ok(list)
+        };
+        let properties = read("properties", &filters.properties)?;
+        let mut found: Vec<_> = properties.iter().map(Condition::property).collect();
+        let mut names = vec![];
+        for filter in read("event_filters", &filters.event_filters)? {
+            let invalid = |detail: &str| ApiError::invalid("event_filters", detail);
+            let filter: EventFilter = serde_json::from_value(filter)
+                .map_err(|_| invalid("Use event, action and properties."))?;
+            let is_wrong = |filter: &Value| !filter.is_object();
+            if filter.properties.len() > MAX_PROPERTIES || filter.properties.iter().any(is_wrong) {
+                return Err(invalid(&format!("At most {MAX_PROPERTIES} properties each.")));
+            }
+            match filter {
+                EventFilter {
+                    event: Some(event),
+                    action: None,
+                    properties,
+                    ..
+                } if properties.is_empty() => names.push(event),
+                EventFilter {
+                    event,
+                    action,
+                    properties,
+                    ..
+                } => {
+                    if event.is_none() && action.is_none() && properties.is_empty() {
+                        return Err(invalid("Each needs an event, an action or a property."));
+                    }
+                    found.push(Condition {
+                        event,
+                        action,
+                        properties,
+                        excludes: false,
+                    });
+                }
+            }
+        }
+        if names.len() + found.len() > MAX_PROPERTIES + MAX_EVENTS {
+            let detail = "There are too many filters.";
+            return Err(ApiError::invalid("event_filters", detail));
+        }
+        let (mut all_of, one_of) = match filters.matches {
+            Match::All => (found, vec![]),
+            Match::Any => (vec![], found),
+        };
         if filters.filter_test_accounts {
-            list.extend(test_accounts.as_array().into_iter().flatten().cloned());
+            let tests = test_accounts.as_array().into_iter().flatten();
+            all_of.extend(tests.map(Condition::property));
         }
-        Ok(Self(list))
+        Ok(Self {
+            names,
+            all_of,
+            one_of,
+        })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.all_of.is_empty() && self.one_of.is_empty()
     }
 
     /// Those of the recordings that fit.
     async fn matching(
         &self,
         context: &Context,
-        (team, user): (TeamId, Option<UserId>),
+        caller: (TeamId, Option<UserId>),
         mut rows: Vec<Row>,
     ) -> Result<Vec<Row>, ApiError> {
-        for filter in &self.0 {
-            // The time spares the engine from reading all events.
-            let from = rows.iter().map(|row| row.start_ms).min();
-            let to = rows.iter().map(|row| row.end_ms).max();
-            let (Some(from), Some(to)) = (from, to) else {
-                break;
-            };
-            let day = |time: i64, days| (milliseconds(time) + TimeDelta::days(days)).to_rfc3339();
-            let opposite = excluded(filter);
-            let ids: Vec<&str> = rows.iter().map(|row| row.session_id.as_str()).collect();
-            let query = json!({
-                "kind": "HogQLQuery",
-                "query": format!("SELECT DISTINCT $session_id FROM events \
-                    WHERE {{filters}} AND $session_id IN {{ids}} LIMIT {MAX_PAGE}"),
-                "values": {"ids": ids},
-                "filters": {
-                    "dateRange": {"date_from": day(from, -1), "date_to": day(to, 1),
-                        "explicitDate": true},
-                    "properties": [opposite.as_ref().unwrap_or(filter)],
-                },
-            });
-            let request = QueryRequest {
-                query,
-                filters_override: None,
-                variables_override: None,
-                freshness: Freshness::Recalculate,
-            };
-            let answer = context.query.run_for(team, user, request).await?;
-            let found = answer.results.as_array().into_iter().flatten();
-            let found: BTreeSet<&str> = found.filter_map(|row| row[0].as_str()).collect();
-            rows.retain(|row| found.contains(row.session_id.as_str()) == opposite.is_none());
+        for condition in &self.all_of {
+            let all: Vec<&Row> = rows.iter().collect();
+            let found = condition.sessions(context, caller, &all).await?;
+            rows.retain(|row| found.contains(&row.session_id));
         }
+        if self.one_of.is_empty() {
+            return Ok(rows);
+        }
+        let mut fitting: BTreeSet<String> = BTreeSet::new();
+        for condition in &self.one_of {
+            let open = |row: &&Row| row.fits == 0 && !fitting.contains(&row.session_id);
+            let left: Vec<&Row> = rows.iter().filter(open).collect();
+            let found = condition.sessions(context, caller, &left).await?;
+            fitting.extend(found);
+        }
+        rows.retain(|row| row.fits == 1 || fitting.contains(&row.session_id));
         Ok(rows)
     }
 }
@@ -657,8 +905,8 @@ pub async fn list(
     if filters.playlist.is_some() {
         context.auth.team(&headers, team, READ_PLAYLIST).await?;
     }
-    let properties = Properties::read(&filters, &access.team.test_account_filters)?;
-    let base = read_filters(&context, team, &filters).await?;
+    let conditions = Conditions::read(&filters, &access.team.test_account_filters)?;
+    let base = read_filters(&context, team, &filters, &conditions).await?;
     let column = filters.order.column();
     let (compare, direction) = match filters.direction {
         Direction::Asc => (">", "ASC"),
@@ -667,9 +915,9 @@ pub async fn list(
     let cursor = |row: &Row| format!("{}:{}", filters.order.value(row), row.session_id);
     let mut next = filters.after.clone();
     let mut found: Vec<Row> = Vec::new();
-    // Whether a session fits is only known after a look at its events. So pages are read
-    // until there are enough.
-    let (rounds, page) = match properties.0.is_empty() {
+    // Whether a session fits is only known after a look at its events, and at who has watched
+    // it. So pages are read until there are enough.
+    let (rounds, page) = match conditions.is_empty() && filters.hide_viewed.is_none() {
         true => (1, limit),
         false => (ROUNDS, MAX_PAGE),
     };
@@ -695,7 +943,12 @@ pub async fn list(
         let has_more = rows.len() > page as usize;
         rows.truncate(page as usize);
         next = rows.last().filter(|_| has_more).map(cursor);
-        let mut rows = properties.matching(&context, (team, user), rows).await?;
+        if let Some(hide) = filters.hide_viewed {
+            let ids: Vec<&str> = rows.iter().map(|row| row.session_id.as_str()).collect();
+            let seen = views::viewed(&context, team, user, hide, &ids).await?;
+            rows.retain(|row| !seen.contains(&row.session_id));
+        }
+        let mut rows = conditions.matching(&context, (team, user), rows).await?;
         let space = limit as usize - found.len();
         if rows.len() > space {
             rows.truncate(space);
@@ -706,7 +959,8 @@ pub async fn list(
             break;
         }
     }
-    let results = finish(&context, team, found).await?;
+    let mut results = finish(&context, team, found).await?;
+    views::add_viewers(&context, team, user, &mut results).await?;
     Ok(Json(RecordingList { results, next }))
 }
 
@@ -721,8 +975,10 @@ pub async fn get(
     Path((team, session_id)): Path<(TeamId, String)>,
     headers: HeaderMap,
 ) -> Result<Json<Recording>, ApiError> {
-    let team = context.auth.team(&headers, team, READ).await?.team.id;
+    let access = context.auth.team(&headers, team, READ).await?;
+    let team = access.team.id;
     let mut found = recordings_by_id(&context, team, &[session_id]).await?;
+    views::add_viewers(&context, team, access.user_id, &mut found).await?;
     found.pop().map(Json).ok_or(ApiError::NotFound)
 }
 
@@ -768,6 +1024,7 @@ async fn delete_for(
         .execute(&mut *transaction)
         .await?;
         super::sharing::remove_links(&mut transaction, team, ids).await?;
+        views::forget(&mut transaction, team, ids).await?;
         if let Some(access) = caller {
             for id in ids {
                 let item = ("Replay", id.as_str());
@@ -813,7 +1070,7 @@ pub async fn check_exists(context: &Context, team: TeamId, id: &str) -> Result<(
     }
 }
 
-async fn existing(
+pub async fn existing(
     context: &Context,
     team: TeamId,
     ids: &[String],

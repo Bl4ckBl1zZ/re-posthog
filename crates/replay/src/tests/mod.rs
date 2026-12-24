@@ -15,6 +15,7 @@ mod session;
 mod sharing;
 mod sizes;
 mod storing;
+mod views;
 
 use std::sync::Arc;
 use std::time::Duration;

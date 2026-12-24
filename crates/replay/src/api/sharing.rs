@@ -41,6 +41,8 @@ pub struct RecordingSharing {
     /// The link lets in only who gives its password, which it has from PostHog. A new link
     /// of the same recording has the same one.
     password_required: bool,
+    /// Whether the link also shows the console and the requests.
+    show_inspector: bool,
 }
 
 /// The caller must be able to see the recording too.
@@ -64,14 +66,18 @@ async fn state(
 ) -> sqlx::Result<RecordingSharing> {
     let found = sqlx::query_as(
         "SELECT enabled AND team_id IN (SELECT id FROM public_teams) AS enabled, \
-         token AS access_token, created_at, needs_password AS password_required \
+         token AS access_token, created_at, needs_password AS password_required, \
+         coalesce(settings -> 'showInspector' = 'true', false) AS show_inspector \
          FROM shared_links WHERE team_id = $1 AND recording_session_id = $2 \
          AND (expires_at IS NULL OR expires_at > now()) \
          ORDER BY expires_at IS NOT NULL, created_at DESC, token LIMIT 1",
     );
     let found = found.bind(team).bind(session_id);
     let found = found.fetch_optional(connection).await?;
-    Ok(found.unwrap_or_default())
+    Ok(found.unwrap_or(RecordingSharing {
+        show_inspector: true,
+        ..RecordingSharing::default()
+    }))
 }
 
 /// Whether a recording is shared, and its link.
@@ -97,6 +103,8 @@ pub struct ShareRecording {
     enabled: bool,
     /// `false` lets in everybody who has the link.
     password_required: Option<bool>,
+    /// Whether the link also shows the console and the requests. They do for a new one.
+    show_inspector: Option<bool>,
 }
 
 /// Shares a recording, or stops that. The link stays the same.
@@ -133,6 +141,7 @@ pub async fn renew(
     let body = ShareRecording {
         enabled: true,
         password_required: None,
+        show_inspector: None,
     };
     write(&context, &access, &session_id, &body, true).await
 }
@@ -226,7 +235,20 @@ async fn write(
         .execute(&mut *transaction)
         .await?;
     }
-    if renew || before.enabled != enabled || body.password_required.is_some() {
+    if let Some(shown) = body.show_inspector {
+        sqlx::query(
+            "UPDATE shared_links \
+             SET settings = settings || jsonb_build_object('showInspector', $3::boolean) \
+             WHERE team_id = $1 AND recording_session_id = $2",
+        )
+        .bind(team)
+        .bind(session_id)
+        .bind(shown)
+        .execute(&mut *transaction)
+        .await?;
+    }
+    let is_changed = body.password_required.is_some() || body.show_inspector.is_some();
+    if renew || before.enabled != enabled || is_changed {
         let detail = json!({"changes": ["sharing"], "enabled": enabled});
         let item = ("Replay", session_id);
         record(&mut transaction, access, item, "updated", detail).await?;
