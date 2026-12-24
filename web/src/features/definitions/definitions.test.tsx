@@ -93,6 +93,27 @@ test('the page of an event has its properties, its uses and its events', async (
   expect(screen.getByRole('link', { name: 'View recordings' }).getAttribute('href')).toContain('/project/1/replay?events=')
 })
 
+test('sets the owner and the primary property of an event', async () => {
+  const { user, world } = renderApp(`${ORDER}?edit=true`)
+  const panel = within(await screen.findByRole('dialog', { name: /order placed/i }))
+  await user.click(panel.getByRole('combobox', { name: 'Owner' }))
+  const [, first] = await screen.findAllByRole('option')
+  if (!first) throw new Error('There are no members.')
+  await user.click(first)
+  await user.click(panel.getByRole('button', { name: 'Primary property: none' }))
+  await user.click(await screen.findByRole('option', { name: /amount/i }))
+  await user.click(panel.getByRole('button', { name: 'Save' }))
+  const path = '/api/projects/1/event_definitions/event-order%20placed/'
+  await waitFor(() => expect(sent(world, 'PATCH', path)[0]).toMatchObject({ owner: expect.any(Number) as number, primary_property: 'amount' }))
+  await waitFor(() => expect(screen.queryByText('No owner')).toBeNull())
+})
+
+test('some events have a primary property from the start', async () => {
+  renderApp(`${EVENTS}/event-%24pageview`)
+  expect(await screen.findByText('Built-in')).toBeTruthy()
+  expect(screen.getByText('No owner')).toBeTruthy()
+})
+
 test('an event that is gone', async () => {
   renderApp(`${EVENTS}/gone`)
   expect(await screen.findByRole('heading', { name: 'Event not found' })).toBeTruthy()

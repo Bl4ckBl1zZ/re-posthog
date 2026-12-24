@@ -27,7 +27,7 @@ compiler and of the tests is that of the round.
 | 93 destinations of an action | partly | Listed on the page. "New destination" opens an empty one: its page cannot take an action from the address |
 | 94 matching events | done | At once, last 24 hours, also unsaved. Unsaved ones show the newest 50 |
 | 95 duplicate an action | done | A filled form, nothing is stored before Save |
-| 96 page of an event or property | partly | See "still different" |
+| 96 page of an event or property | partly | Owner and primary property are there now. The number of queries in 30 days is not: nothing records it, see "Wanted from others". No pictures, as agreed |
 | 97 link to a definition | done | Also to its open editor, with `?edit=true` |
 | 98 properties of an event | done | In the list and on the page, with examples of the newest event |
 | 99 recordings with an event | done | |
@@ -49,22 +49,24 @@ Asked for by the lane `parts`: `event_definitions/?search=` finds each word by i
 |---|---|
 | Cohorts | One export instead of two; "Calculate now" is ours |
 | Cohort | No "Email this cohort" and no real-time cohorts (products that do not exist here). Columns of the persons cannot be chosen |
-| New cohort | Name and description are fields below the title, as `SceneHeader` cannot start in the state of editing. No area to drop a file on |
+| New cohort | No area to drop a file on |
 | Criteria | Same choices and names. The choice of the criterion is a plain list without groups. Rows are built as before: one control below the other, not a sentence |
 | Actions | - |
-| Action | Name of a new one as in "New cohort". Tags are saved at once, not with the form |
+| Action | Tags are saved at once, not with the form |
 | Event definitions | - |
 | Property definitions | - |
-| Page of an event or property | No number of queries of the last 30 days, no owner, no pictures, no main property. "Edit" opens the panel (104) |
+| Page of an event or property | No number of queries of the last 30 days, no pictures. "Edit" opens the panel (104) |
 | Ingestion warnings | Says what to do about each, which is ours |
 | History | Events and properties are two tabs; PostHog mixes them in one list |
 
 ## Changes of the API
 
-`web/openapi.json` and `schema.d.ts` were not touched. They have to be made anew in the round. No migration: 0066 is free.
+`web/openapi.json` and `schema.d.ts` were not touched. They have to be made anew in the round.
+Migration `postgres/0066_event_owners.sql`: `owner` and `primary_property` of `event_definitions`.
 
 - `POST event_definitions/`, `POST event_definitions/bulk_update/`, `POST property_definitions/bulk_update/`
 - `GET event_definitions/tags/`, `GET property_definitions/tags/`
+- `event_definitions/`: rows have `owner` and `primary_property`, and `PATCH` takes them. The owner must be a member of the organisation
 - `GET event_definitions/:id/references/`, `GET actions/:id/references/`
 - `event_definitions/`: `search` takes words in any order
 - `property_definitions/`: `verified`, `tags`, `ordering`, `exclude_core_properties`
@@ -77,9 +79,20 @@ Asked for by the lane `parts`: `event_definitions/?search=` finds each word by i
 
 - **people**: columns in `persons/export/`, for "Export important columns for users" (77). The mock of `persons/` should let filters of type
   `cohort` through; until then the persons of a cohort are empty in the e2e pictures. The unit tests answer by themselves.
-- **parts**: `SceneHeader` that starts with the name in editing, for new things.
+- **whoever may change `crates/query/src/engine.rs`** (the lanes `insights` and `people` do now): count for each query that is really
+  calculated, not taken from the cache, which events it names. Collected in memory and added once a minute to a small table with project, event,
+  day and number, this costs next to nothing. The page then only sums up 30 rows. It starts at 0, as there is no past to count.
+- **shell**: `app/kinds.ts` leads recents of `event_definition` and `property_definition` to the list with `?q=`. They have pages now:
+  `data-management/events/<id>` and `data-management/properties/<id>`.
+- **replay**: PostHog shows the value of the primary property beside the event in the list of a recording. It is `primary_property` of
+  `event_definitions/`; those of the libraries are in `features/definitions/primary-property.tsx` (`builtInPrimary`).
 - **destinations** (no lane): an action in the address of `destinations/new` (93).
 - **nobody yet**: `GET /api/projects/:id/tags/`, which `TagEditor` asks for. Not made here, as it is about all kinds of things.
+
+## Stars, recents and folders (asked for by `shell`)
+
+Pages of a cohort, an action, an event and a property call `useRecent` and have `StarButton`. Cohorts and actions also have `FolderOf` and
+"Move to another folder" in the panel. Events and properties have none of the two, as they are in no folder, neither in PostHog nor in `kinds.ts`.
 
 ## `docs/differences.md`
 
@@ -92,6 +105,7 @@ Asked for by the lane `parts`: `event_definitions/?search=` finds each word by i
 - Everything from other lanes: `components/scene`, `back-link`, `bulk-bar`, `filter-bar`, `tag-editor`, `lib/labels`, `lib/shortcuts`, `lib/list-memory`
   (parts), `app/star`, `app/folders` (shell), `features/persons/person-card` (people), `features/discussion` (settings), `features/insights/links`
   (insights), `event_filters` in the search of the replay list (replay). This branch does not compile without them.
+- `startEditing` of `SceneHeader` (parts, da7f85ab) and `FolderOf` (shell).
 - `ref` as a prop of `StarButton` and `MoveToFolder`: a text, while React has its own meaning for the name.
 - `exactOptionalPropertyTypes`, and the union of `PropertyFilter` in `features/actions/steps.ts`.
 
@@ -100,6 +114,7 @@ Asked for by the lane `parts`: `event_definitions/?search=` finds each word by i
 - `name ILIKE ALL($2)` with an empty list, which must find everything.
 
 **Tests**
+- New cohorts and actions have no form any more: the name is the box in the head, and Save takes over what is typed there.
 - Names of buttons in tables ("More", "Expand", boxes), headings that have a button inside, and dialogs in dialogs ("Discard the selection?").
 - Old tests elsewhere that look for "Upload a list", "Create cohort", "Create action", "Save changes" or "Group 1".
 

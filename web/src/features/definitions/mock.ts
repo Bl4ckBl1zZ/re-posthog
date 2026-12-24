@@ -40,7 +40,10 @@ export const mock: MockFeature = (world) => {
     ({ params }: MockRequest) => {
       const { id = '' } = params
       if (byId.get(id) === null || !id.includes('-')) throw fail(404, 'not_found', 'Not found.')
-      return made.get(id) ?? { ...base, id, name: id.slice(id.indexOf('-') + 1), ...extra(id), ...byId.get(id) }
+      const change = byId.get(id) as { owner?: number | null } | undefined
+      // It takes an id, and gives back who that is.
+      const owner = change?.owner ? { owner: AUTHOR } : {}
+      return { ...(made.get(id) ?? { ...base, id, name: id.slice(id.indexOf('-') + 1), ...extra(id) }), ...change, ...owner }
     }
   const many = ({ body }: MockRequest) => {
     const { ids, tags_action: action, tags = [], ...rest } = body as { ids: string[]; tags_action?: string; tags?: string[] }

@@ -249,6 +249,45 @@ async fn definitions() {
 }
 
 #[tokio::test]
+async fn events_have_an_owner_and_a_primary_property() {
+    let api = Api::new().await;
+    api.sql("INSERT INTO event_definitions (project_id, name) VALUES ($P, 'buy')")
+        .await;
+    let event = api.get("event_definitions").await["results"][0].clone();
+    assert_eq!(
+        (&event["owner"], &event["primary_property"]),
+        (&Value::Null, &Value::Null)
+    );
+    let path = format!("event_definitions/{}", event["id"].as_str().unwrap());
+    let change = json!({"owner": 1, "primary_property": " amount "});
+    let (status, changed) = api.call("PATCH", &path, change).await;
+    assert_eq!(status, 200, "{changed}");
+    assert_eq!(
+        (&changed["owner"]["email"], &changed["primary_property"]),
+        (&json!("user1@example.com"), &json!("amount"))
+    );
+    // Whatever is not named stays.
+    api.call("PATCH", &path, json!({"verified": true})).await;
+    let event = api.get(&path).await;
+    assert_eq!(
+        (&event["owner"]["id"], &event["primary_property"]),
+        (&json!(1), &json!("amount"))
+    );
+    for wrong in [
+        json!({"owner": 99_999}),
+        json!({"primary_property": "x".repeat(201)}),
+    ] {
+        assert_eq!(api.call("PATCH", &path, wrong).await.0, 400);
+    }
+    let none = json!({"owner": null, "primary_property": ""});
+    let (_, event) = api.call("PATCH", &path, none).await;
+    assert_eq!(
+        (&event["owner"], &event["primary_property"], &event["verified"]),
+        (&Value::Null, &Value::Null, &json!(true))
+    );
+}
+
+#[tokio::test]
 async fn events_can_be_described_before_they_are_seen() {
     let api = Api::new().await;
     let new = json!({"name": " signed_up ", "description": "New account", "tags": ["Growth"]});

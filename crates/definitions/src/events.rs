@@ -4,16 +4,17 @@ use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use app_core::http::{Input, Page, PageQuery, Params, QueryOf, contains_pattern};
 use app_core::ids::{ProjectId, TeamId};
+use app_core::user_json;
 use axum::Json;
 use axum::extract::{OriginalUri, State};
 use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use crate::{clean_tags, names};
+use crate::{clean_tags, names, present};
 
 const TAG: &str = "definitions";
 pub const READ: Scope = Scope::read("event_definition");
@@ -33,11 +34,21 @@ pub struct EventDefinition {
     pub created_at: Option<DateTime<Utc>>,
     /// Rounded down to the hour.
     pub last_seen_at: Option<DateTime<Utc>>,
+    /// Who to ask about it.
+    #[schema(value_type = Option<Object>)]
+    pub owner: Option<Value>,
+    /// The property whose value says most about one of these events.
+    pub primary_property: Option<String>,
 }
 
 macro_rules! columns {
     () => {
-        "id, name, description, tags, verified, hidden, first_seen_at AS created_at, last_seen_at"
+        concat!(
+            "id, name, description, tags, verified, hidden, first_seen_at AS created_at, ",
+            "last_seen_at, primary_property, ",
+            user_json!("event_definitions.owner"),
+            " AS owner"
+        )
     };
 }
 
@@ -260,6 +271,14 @@ pub struct EventDefinitionChange {
     pub tags: Option<Vec<String>>,
     pub verified: Option<bool>,
     pub hidden: Option<bool>,
+    /// The id of a member of the organization, or null for nobody.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<i64>)]
+    pub owner: Option<Option<i64>>,
+    /// The name of a property, or null for none.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<String>)]
+    pub primary_property: Option<Option<String>>,
 }
 
 #[utoipa::path(patch, path = "/api/projects/{team_id}/event_definitions/{id}",
@@ -275,11 +294,38 @@ pub async fn update(
     Input(change): Input<EventDefinitionChange>,
 ) -> Result<Json<EventDefinition>, ApiError> {
     let access = context.auth.team(&headers, TeamId(team), WRITE).await?;
+    let property = change.primary_property.map(|name| {
+        let name = name.map(|name| name.trim().to_owned());
+        name.filter(|name| !name.is_empty())
+    });
+    if let Some(Some(name)) = &property
+        && (name.chars().count() > 200 || name.contains('\0'))
+    {
+        let detail = "Must have at most 200 characters.";
+        return Err(ApiError::invalid("primary_property", detail));
+    }
     let mut transaction = context.postgres.begin().await?;
+    if let Some(Some(owner)) = change.owner {
+        let is_member: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM organization_members
+             WHERE organization_id = $1 AND user_id = $2)",
+        )
+        .bind(access.team.organization_id)
+        .bind(owner)
+        .fetch_one(&mut *transaction)
+        .await?;
+        if !is_member {
+            let detail = "There is no such member in this organization.";
+            return Err(ApiError::invalid("owner", detail));
+        }
+    }
     let row: EventDefinition = sqlx::query_as(concat!(
         "UPDATE event_definitions SET description = coalesce($3, description), ",
         "tags = coalesce($4, tags), verified = coalesce($5, verified), ",
-        "hidden = coalesce($6, hidden) WHERE project_id = $1 AND id = $2 RETURNING ",
+        "hidden = coalesce($6, hidden), ",
+        "owner = CASE WHEN $7 THEN $8 ELSE owner END, ",
+        "primary_property = CASE WHEN $9 THEN $10 ELSE primary_property END ",
+        "WHERE project_id = $1 AND id = $2 RETURNING ",
         columns!()
     ))
     .bind(access.team.project_id)
@@ -288,6 +334,10 @@ pub async fn update(
     .bind(change.tags.map(clean_tags).transpose()?)
     .bind(change.verified)
     .bind(change.hidden)
+    .bind(change.owner.is_some())
+    .bind(change.owner.flatten())
+    .bind(property.is_some())
+    .bind(property.flatten())
     .fetch_one(&mut *transaction)
     .await?;
     let entry = Entry {

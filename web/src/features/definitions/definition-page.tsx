@@ -5,7 +5,7 @@ import { type ReactNode, useState } from 'react'
 
 import { ApiError } from '@/api/request'
 import { useTeamId } from '@/app/session'
-import { useRecent } from '@/app/star'
+import { StarButton, useRecent } from '@/app/star'
 import { BackLink } from '@/components/back-link'
 import { Badge } from '@/components/badge'
 import { Button, LinkButton } from '@/components/button'
@@ -13,14 +13,15 @@ import { SceneHeader } from '@/components/scene'
 import { EmptyState, ErrorState, LoadingState } from '@/components/states'
 import { Tooltip } from '@/components/tooltip'
 import { TEXT_LINK } from '@/features/auth/layout'
-import { describeEvent } from '@/lib/labels'
+import { describeEvent, propertyLabel } from '@/lib/labels'
 
-import { definitionQuery, type EventDefinition, eventReferencesQuery, type Kind, type PropertyDefinition } from './api'
+import { authorName, definitionQuery, type EventDefinition, eventReferencesQuery, type Kind, type PropertyDefinition } from './api'
 import { DefinitionIcon, labelOf, TagList } from './definition-name'
 import { DefinitionPanel, statusOf, statusText } from './definition-panel'
 import { DeleteDefinition } from './delete-definition'
 import { TopProperties } from './event-properties'
 import { MatchingEvents } from './matching-events'
+import { builtInPrimary } from './primary-property'
 import { ReferencesTable } from './references'
 import { Divider, Section } from './section'
 import { Seen } from './seen'
@@ -55,8 +56,10 @@ export function EventDefinitionPage() {
               <Fact title="Last seen" help="This is the last time this event was ingested. Event timestamps can be historical, so it may not match the timestamp of the latest event.">
                 {item.last_seen_at === null ? '-' : <Seen value={item.last_seen_at} />}
               </Fact>
+              <Fact title="Owner">{item.owner ? authorName(item.owner) : <span className="font-normal text-muted italic">No owner</span>}</Fact>
             </>
           }
+          afterStatus={<PrimaryProperty event={item.name} value={item.primary_property ?? null} />}
         >
           <TopProperties event={item.name} />
           <Divider />
@@ -146,6 +149,24 @@ const LOOKS = {
   visible: { tone: undefined, icon: Eye, label: 'Visible' },
 } as const
 
+function PrimaryProperty({ event, value }: { event: string; value: string | null }) {
+  const builtIn = builtInPrimary(event)
+  const name = builtIn ?? value
+  return (
+    <Fact title="Primary property">
+      {name === null ? (
+        '-'
+      ) : (
+        <span className="flex flex-wrap items-center gap-1.5">
+          <span className="wrap-anywhere">{propertyLabel(name)}</span>
+          {builtIn !== null && <Badge>Built-in</Badge>}
+        </span>
+      )}
+      <p className="mt-1 text-xs font-normal text-muted italic">The one property that best sums up an event of this name.</p>
+    </Fact>
+  )
+}
+
 interface ViewProps {
   kind: Kind
   item: EventDefinition | PropertyDefinition
@@ -181,6 +202,12 @@ function View({ kind, item, isEditing, onEdit, facts, afterStatus, children }: V
         }
         actions={
           <>
+            <StarButton
+              type={isEvent ? 'event_definition' : 'property_definition'}
+              ref={item.id}
+              name={label}
+              href={`/project/${teamId}/data-management/${isEvent ? 'events' : 'properties'}/${encodeURIComponent(item.id)}`}
+            />
             {isEvent && (
               <LinkButton
                 size="sm"

@@ -60,10 +60,19 @@ test('makes an action from clicks', async () => {
   await user.type(screen.getByRole('searchbox', { name: 'Element matches HTML selector' }), 'a.buy')
   await user.click(screen.getByRole('button', { name: 'Save' }))
   expect(await screen.findByText('This project already has an action with this name.')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: /^Signed up/ }))
   await user.type(screen.getByRole('textbox', { name: 'Name' }), ' 2')
   await user.click(screen.getByRole('button', { name: 'Save' }))
   expect(await screen.findByRole('heading', { level: 1, name: /Signed up 2/ })).toBeTruthy()
   expect(actions(world).items.at(-1)?.steps).toEqual([{ event: '$autocapture', text: 'Buy', text_matching: 'contains', selector: 'a.buy' }])
+})
+
+test('a new action needs a name', async () => {
+  const { user, world } = renderApp('/project/1/actions/new')
+  await screen.findByRole('textbox', { name: 'Name' })
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(await screen.findByText('Enter a name for the action.')).toBeTruthy()
+  expect(sent(world, 'POST', '/api/projects/1/actions/')).toEqual([])
 })
 
 test('a copy is only a form until it is saved', async () => {

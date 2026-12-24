@@ -4,14 +4,12 @@ import { ChartLine, CirclePlay, Copy, Folder, MousePointerClick, Pin, PinOff, Tr
 import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
-import { MoveToFolder } from '@/app/folders'
+import { FolderOf, MoveToFolder } from '@/app/folders'
 import { useTeamId } from '@/app/session'
 import { StarButton, useRecent } from '@/app/star'
 import { BackLink } from '@/components/back-link'
 import { Banner } from '@/components/banner'
 import { Button, LinkButton } from '@/components/button'
-import { Field, TextArea, TextField } from '@/components/field'
-import { Form } from '@/components/form'
 import { isComplete } from '@/components/property-filter'
 import { SceneHeader, ScenePanel, ScenePanelAction, ScenePanelSection } from '@/components/scene'
 import { ErrorState, LoadingState } from '@/components/states'
@@ -21,8 +19,8 @@ import { toast } from '@/components/toast'
 import { UnsavedGuard } from '@/components/unsaved-guard'
 import { authorName } from '@/features/definitions/api'
 import { ReferencesTable } from '@/features/definitions/references'
+import { useSaveKey } from '@/features/definitions/use-save-key'
 import { History } from '@/features/discussion'
-import { useShortcut } from '@/lib/shortcuts'
 import { useEdits } from '@/lib/use-edits'
 
 import { type Action, actionQuery, actionReferencesQuery, type ActionStep, createAction, updateAction } from './api'
@@ -98,15 +96,21 @@ function NewAction({ start, tags: startTags, isCopy = false }: { start: Values; 
     },
   })
   const isBroken = incomplete(values.steps)
+  const [isNameless, setNameless] = useState(false)
   const save = () => {
-    if (!isBroken && !create.isPending) create.mutate({ ...values, tags })
+    if (isBroken || create.isPending) return
+    setNameless(values.name === '')
+    if (values.name !== '') create.mutate({ ...values, tags })
   }
-  useShortcut('mod+alt+s', 'Save', save)
+  useSaveKey(save)
   return (
     <>
       <SceneHeader
-        name="New action"
-        canEdit={false}
+        name={values.name}
+        startEditing
+        onRename={async (name) => edit({ name })}
+        description={values.description}
+        onDescribe={async (description) => edit({ description })}
         icon={<MousePointerClick size={20} aria-hidden />}
         back={<Back />}
         actions={
@@ -121,26 +125,18 @@ function NewAction({ start, tags: startTags, isCopy = false }: { start: Values; 
         }
       />
       <div className="flex flex-col gap-4">
-        <Form error={create.error} onSubmit={save}>
-          <div className="flex max-w-xl flex-col gap-4">
-            <TextField label="Name" name="name" required autoFocus={!isCopy} maxLength={400} value={values.name} onValueChange={(name) => edit({ name })} />
-            <Field label="Description" name="description">
-              <TextArea
-                rows={2}
-                placeholder="Enter description (optional)"
-                value={values.description}
-                onChange={(event) => edit({ description: event.currentTarget.value })}
-              />
-            </Field>
-            <TagEditor
-              tags={tags}
-              onChange={(next) => {
-                setTags(next)
-                return Promise.resolve()
-              }}
-            />
-          </div>
-        </Form>
+        {isNameless && values.name === '' ? (
+          <Banner tone="danger">Enter a name for the action.</Banner>
+        ) : (
+          create.error && <Banner tone="danger">{create.error.message}</Banner>
+        )}
+        <TagEditor
+          tags={tags}
+          onChange={(next) => {
+            setTags(next)
+            return Promise.resolve()
+          }}
+        />
         <MatchGroups steps={values.steps} onChange={(steps) => edit({ steps })} />
         <Collapse title="Matching events" description="Recent events that match this action.">
           <MatchingEvents teamId={teamId} saved={null} steps={values.steps} isComplete={!isBroken} />
@@ -193,7 +189,7 @@ function EditAction({ action }: { action: Action }) {
   const save = () => {
     if (canSave) saving.mutate(changed)
   }
-  useShortcut('mod+alt+s', 'Save', save, { enabled: canSave })
+  useSaveKey(save)
   const isPinned = action.pinned_at !== null
   return (
     <>
@@ -234,7 +230,8 @@ function EditAction({ action }: { action: Action }) {
           <p className="px-1.5 text-muted">
             Changed <TimeAgo value={action.updated_at} />
           </p>
-          <ScenePanelAction icon={<Folder size={16} aria-hidden />} label="Move to a folder" onClick={() => setMoving(true)} />
+          <FolderOf type="action" ref={String(id)} name={name} href={`/project/${teamId}/actions/${id}`} />
+          <ScenePanelAction icon={<Folder size={16} aria-hidden />} label="Move to another folder" onClick={() => setMoving(true)} />
         </ScenePanelSection>
         <ScenePanelSection>
           <LinkButton

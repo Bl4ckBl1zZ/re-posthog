@@ -21,6 +21,10 @@ export interface Definition {
 export interface EventDefinition extends Definition {
   created_at: string | null
   last_seen_at: string | null
+  /** Who to ask about it. */
+  owner?: Author | null
+  /** The property whose value says most about one of these events. */
+  primary_property?: string | null
 }
 
 export interface PropertyDefinition extends Definition {
@@ -29,6 +33,9 @@ export interface PropertyDefinition extends Definition {
 
 export type DefinitionChange = Partial<Pick<Definition, 'description' | 'tags' | 'verified' | 'hidden'>> & {
   property_type?: PropertyType | null
+  /** The id of a member, only for events. */
+  owner?: number | null
+  primary_property?: string | null
 }
 
 export type Kind = 'event_definitions' | 'property_definitions'

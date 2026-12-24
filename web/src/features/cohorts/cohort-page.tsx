@@ -4,7 +4,7 @@ import { Boxes, CirclePlay, Copy, Folder, History as HistoryIcon, LoaderCircle, 
 import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
-import { MoveToFolder } from '@/app/folders'
+import { FolderOf, MoveToFolder } from '@/app/folders'
 import { useTeamId } from '@/app/session'
 import { StarButton, useRecent } from '@/app/star'
 import { BackLink } from '@/components/back-link'
@@ -22,9 +22,9 @@ import { Tooltip } from '@/components/tooltip'
 import { UnsavedGuard } from '@/components/unsaved-guard'
 import { authorName } from '@/features/definitions/api'
 import { Divider, Section, TableBox } from '@/features/definitions/section'
+import { useSaveKey } from '@/features/definitions/use-save-key'
 import { History } from '@/features/discussion'
 import { formatNumber } from '@/lib/format'
-import { useShortcut } from '@/lib/shortcuts'
 import { useEdits } from '@/lib/use-edits'
 
 import { AddPersons } from './add-persons'
@@ -143,7 +143,7 @@ function Details({ cohort }: { cohort: Cohort }) {
   const save = () => {
     if (canSave) saving.mutate(changed)
   }
-  useShortcut('mod+alt+s', 'Save', save, { enabled: canSave })
+  useSaveKey(save)
   const openTab = (next: 'overview' | 'history') =>
     void setSearch({ search: { tab: next === 'history' ? next : undefined }, replace: true })
   return (
@@ -182,7 +182,8 @@ function Details({ cohort }: { cohort: Cohort }) {
             Created <TimeAgo value={cohort.created_at} />
             {cohort.created_by && ` by ${authorName(cohort.created_by)}`}
           </p>
-          <ScenePanelAction icon={<Folder size={16} aria-hidden />} label="Move to a folder" onClick={() => setMoving(true)} />
+          <FolderOf type="cohort" ref={String(id)} name={cohort.name} href={`/project/${teamId}/cohorts/${id}`} />
+          <ScenePanelAction icon={<Folder size={16} aria-hidden />} label="Move to another folder" onClick={() => setMoving(true)} />
         </ScenePanelSection>
         <ScenePanelSection>
           <LinkButton

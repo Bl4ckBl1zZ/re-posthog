@@ -6,16 +6,15 @@ import { useState } from 'react'
 import { useMutation } from '@/api/mutation'
 import { useTeamId } from '@/app/session'
 import { BackLink } from '@/components/back-link'
+import { Banner } from '@/components/banner'
 import { Button, LinkButton } from '@/components/button'
-import { Field, TextArea, TextField } from '@/components/field'
-import { Form } from '@/components/form'
 import { SceneHeader } from '@/components/scene'
 import { Select } from '@/components/select'
 import { Switch } from '@/components/switch'
 import { toast } from '@/components/toast'
 import { UnsavedGuard } from '@/components/unsaved-guard'
 import { Divider, Section } from '@/features/definitions/section'
-import { useShortcut } from '@/lib/shortcuts'
+import { useSaveKey } from '@/features/definitions/use-save-key'
 
 import { type CohortChange, createCohort } from './api'
 import { type Groups, isReady, newCriterion } from './criteria'
@@ -82,8 +81,11 @@ export function NewCohortPage() {
   const tooLarge = csvProblem(file)
   const byCriteria = !isStatic || source === 'criteria'
   const canSave = byCriteria ? isReady(groups) : tooLarge === undefined && (file !== null || chosen.size > 0)
+  const [isNameless, setNameless] = useState(false)
   const save = () => {
     if (!canSave || create.isPending) return
+    setNameless(name === '')
+    if (name === '') return
     const filters = { properties: groups, ...(withoutTests && { filterTestAccounts: true }) }
     create.mutate({
       name,
@@ -93,13 +95,16 @@ export function NewCohortPage() {
       list: byCriteria ? null : file,
     })
   }
-  useShortcut('mod+alt+s', 'Save', save)
+  useSaveKey(save)
   const isDirty = name !== '' || description !== '' || file !== null || chosen.size > 0
   return (
     <>
       <SceneHeader
-        name="New cohort"
-        canEdit={false}
+        name={name}
+        startEditing
+        onRename={async (next) => setName(next)}
+        description={description}
+        onDescribe={async (next) => setDescription(next)}
         icon={<Boxes size={20} aria-hidden />}
         back={
           <BackLink to="/project/$teamId/cohorts" memoryKey="cohorts">
@@ -117,19 +122,11 @@ export function NewCohortPage() {
           </>
         }
       />
-      <Form error={create.error} onSubmit={save}>
-        <div className="flex max-w-3xl flex-col gap-4">
-          <TextField label="Name" name="name" required maxLength={400} value={name} onValueChange={setName} />
-          <Field label="Description" name="description">
-            <TextArea
-              rows={2}
-              placeholder="Enter description (optional)"
-              value={description}
-              onChange={(event) => setDescription(event.currentTarget.value)}
-            />
-          </Field>
-        </div>
-      </Form>
+      {isNameless && name === '' ? (
+        <Banner tone="danger">Enter a name for the cohort.</Banner>
+      ) : (
+        create.error && <Banner tone="danger">{create.error.message}</Banner>
+      )}
       <div className="mt-4 flex max-w-3xl flex-col gap-4">
         <div className="flex flex-col gap-1.5">
           <Select

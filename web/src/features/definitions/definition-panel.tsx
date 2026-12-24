@@ -22,6 +22,8 @@ import {
   type PropertyType,
 } from './api'
 import { labelOf, TYPES } from './definition-name'
+import { OwnerSelect } from './owner-select'
+import { PrimaryPropertyField } from './primary-property'
 import { refreshDefinitions } from './refresh'
 
 export type Status = 'verified' | 'visible' | 'hidden'
@@ -60,6 +62,10 @@ function Editor({ kind, item, onClose }: PanelProps & { item: EventDefinition | 
   const [tags, setTags] = useState(item.tags)
   const [status, setStatus] = useState(statusOf(item))
   const [type, setType] = useState<PropertyType | 'unknown' | null>('property_type' in item ? (item.property_type ?? 'unknown') : null)
+  const isEvent = kind === 'event_definitions'
+  const event = isEvent ? (item as EventDefinition) : null
+  const [owner, setOwner] = useState(event?.owner?.id ?? null)
+  const [primary, setPrimary] = useState(event?.primary_property ?? null)
   const known = useQuery(definitionTagsQuery(teamId, kind))
   const save = useMutation({
     mutationFn: (change: DefinitionChange) => changeDefinition(teamId, kind, item.id, change),
@@ -84,6 +90,8 @@ function Editor({ kind, item, onClose }: PanelProps & { item: EventDefinition | 
           verified: status === 'verified',
           hidden: status === 'hidden',
           ...(type !== null && { property_type: type === 'unknown' ? null : type }),
+          ...(event && owner !== (event.owner?.id ?? null) && { owner }),
+          ...(event && primary !== (event.primary_property ?? null) && { primary_property: primary }),
         })
       }
     >
@@ -114,6 +122,14 @@ function Editor({ kind, item, onClose }: PanelProps & { item: EventDefinition | 
       <Field label="Status">
         <Select aria-label="Status" options={states} value={status} onChange={setStatus} />
       </Field>
+      {event && (
+        <>
+          <Field label="Owner" name="owner">
+            <OwnerSelect value={owner} current={event.owner ?? null} onChange={setOwner} />
+          </Field>
+          <PrimaryPropertyField event={item.name} value={primary} onChange={setPrimary} />
+        </>
+      )}
       {type !== null && (
         <Field label="Property type" name="property_type" hint="Decides how filters compare it, also for past events.">
           <Select options={TYPES} value={type} onChange={setType} />
