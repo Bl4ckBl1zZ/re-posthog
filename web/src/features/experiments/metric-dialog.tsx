@@ -1,6 +1,7 @@
 import { X } from 'lucide-react'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useId, useState } from 'react'
 
+import { type QuerySpec, useQueryRun } from '@/api/query'
 import { useTeamId } from '@/app/session'
 import { Banner } from '@/components/banner'
 import { Button, IconButton } from '@/components/button'
@@ -9,13 +10,18 @@ import { Field, Input, TextField } from '@/components/field'
 import { Form } from '@/components/form'
 import { PropertyFilterEditor } from '@/components/property-filter'
 import { KeyPicker } from '@/components/property-filter/key-picker'
+import { RadioGroup } from '@/components/radio-group'
 import { Select } from '@/components/select'
 import { type Entity, EventPicker } from '@/components/series/event-picker'
 import { SeriesEditor } from '@/components/series/series-editor'
-import { isEditableSeries } from '@/components/series/series'
+import { isEditableSeries, isSeriesComplete, seriesName } from '@/components/series/series'
+import { Checkbox } from '@/components/switch'
+import { formatNumber } from '@/lib/format'
+import { useSettled } from '@/lib/use-settled'
 
-import type { AnyMetric, Breakdown, Metric, Node, TimeUnit } from './api'
-import { afterEdit, isOld, METRIC_TYPES, metricProblem, newMetric, remake } from './metric'
+import type { AnyMetric, Breakdown, Limits, Metric, Node, TimeUnit, ValueFormat } from './api'
+import { afterEdit, canHaveThreshold, isOld, METRIC_TYPES, metricProblem, newMetric, nodesOf, remake, withType } from './metric'
+import { formatAs, isShare } from './results'
 
 interface MetricDialogProps {
   open: boolean
@@ -25,6 +31,7 @@ interface MetricDialogProps {
   /** A name is needed where the metric is found by it. */
   named?: boolean
   onSave: (metric: Metric) => void
+  saveLabel?: string
   pending: boolean
   error: Error | null
 }
@@ -39,11 +46,9 @@ export function MetricDialog({ open, onOpenChange, title, ...form }: MetricDialo
 
 type MetricFormProps = Omit<MetricDialogProps, 'open' | 'onOpenChange' | 'title'> & { onCancel: () => void }
 
-function MetricForm({ metric: saved, named = false, onSave, onCancel, pending, error }: MetricFormProps) {
-  const teamId = useTeamId()
+function MetricForm({ metric: saved, named = false, onSave, saveLabel = 'Save metric', onCancel, pending, error }: MetricFormProps) {
   const [metric, setMetric] = useState<Metric>(saved === null ? newMetric('funnel') : isOld(saved) ? remake(saved) : saved)
   const [problem, setProblem] = useState<string | null>(null)
-  const type = METRIC_TYPES.find(({ value }) => value === metric.metric_type)
   return (
     <Form<{ name: string }>
       error={problem === null ? error : new Error(problem)}
@@ -62,34 +67,199 @@ function MetricForm({ metric: saved, named = false, onSave, onCancel, pending, e
         </Banner>
       )}
       <TextField label="Name" name="name" defaultValue={saved?.name ?? ''} required={named} {...(!named && { hint: 'Without one, it is named after its events.' })} />
-      <div className="flex flex-wrap gap-4">
-        <div className="min-w-48 flex-1">
-          <Field label="Type" hint={type?.description}>
-            <Select options={METRIC_TYPES} value={metric.metric_type} onChange={(next) => setMetric(newMetric(next, metric))} />
-          </Field>
-        </div>
-        <div className="min-w-48 flex-1">
-          <Field label="Better is">
-            <Select
-              options={[
-                { value: 'increase', label: 'More' },
-                { value: 'decrease', label: 'Less' },
-              ]}
-              value={metric.goal ?? 'increase'}
-              onChange={(goal) => setMetric({ ...metric, goal })}
-            />
-          </Field>
-        </div>
-      </div>
-      <MetricFields teamId={teamId} metric={metric} onChange={setMetric} />
-      <Breakdowns teamId={teamId} metric={metric} onChange={setMetric} />
+      <MetricEditor metric={metric} onChange={setMetric} />
       <DialogActions>
         <Button onClick={onCancel}>Cancel</Button>
         <Button type="submit" variant="primary" loading={pending}>
-          Save metric
+          {saveLabel}
         </Button>
       </DialogActions>
     </Form>
+  )
+}
+
+/** All about a metric but its name. The page or the dialog around it keeps and saves it. */
+export function MetricEditor({ metric, onChange }: { metric: Metric; onChange: (metric: Metric) => void }) {
+  const teamId = useTeamId()
+  const name = useId()
+  return (
+    <>
+      <RadioGroup
+        label="Metric type"
+        name={name}
+        options={METRIC_TYPES.map(({ value, label, description }) => ({ value, label, hint: description }))}
+        value={metric.metric_type}
+        onChange={(type) => onChange(withType(metric, type))}
+      />
+      <p className="text-xs text-muted">Counts only after the exposure event of the experiment, so that all variants are compared fairly.</p>
+      <MetricFields teamId={teamId} metric={metric} onChange={onChange} />
+      <RecentActivity teamId={teamId} metric={metric} />
+      <Field label="Goal" hint="Which direction is an improvement.">
+        <Select
+          options={[
+            { value: 'increase', label: 'Increase' },
+            { value: 'decrease', label: 'Decrease' },
+          ]}
+          value={metric.goal ?? 'increase'}
+          onChange={(goal) => onChange({ ...metric, goal })}
+        />
+      </Field>
+      {metric.metric_type === 'mean' && metric.threshold === undefined && (
+        <Outliers label="Outlier handling" value={metric} onChange={(limits) => onChange({ ...withoutLimits(metric), ...limits })} />
+      )}
+      {metric.metric_type === 'ratio' && (
+        <>
+          <Outliers
+            label="Outlier handling of the numerator"
+            value={metric.numerator_outlier_handling ?? {}}
+            onChange={(limits) => {
+              const { numerator_outlier_handling: _before, ...rest } = metric
+              onChange(Object.keys(limits).length === 0 ? rest : { ...rest, numerator_outlier_handling: limits })
+            }}
+          />
+          <Outliers
+            label="Outlier handling of the denominator"
+            value={metric.denominator_outlier_handling ?? {}}
+            onChange={(limits) => {
+              const { denominator_outlier_handling: _before, ...rest } = metric
+              onChange(Object.keys(limits).length === 0 ? rest : { ...rest, denominator_outlier_handling: limits })
+            }}
+          />
+        </>
+      )}
+      {metric.metric_type !== 'retention' && <Window metric={metric} onChange={onChange} />}
+      {!isShare(metric) && (
+        <Field label="Value format" hint="Results show the value in this format. The calculation stays the same.">
+          <Select
+            options={FORMATS}
+            value={metric.value_format?.type ?? 'number'}
+            onChange={(type) => {
+              const { value_format: _before, ...rest } = metric
+              onChange(type === 'number' ? rest : { ...rest, value_format: { type } })
+            }}
+          />
+        </Field>
+      )}
+      <Breakdowns teamId={teamId} metric={metric} onChange={onChange} />
+    </>
+  )
+}
+
+const FORMATS: { value: ValueFormat | 'number'; label: string; description?: string }[] = [
+  { value: 'number', label: 'Number' },
+  ...(
+    [
+      ['currency', 'Currency', 12.5],
+      ['duration', 'Duration in seconds', 2431],
+      ['duration_ms', 'Duration in milliseconds', 1500],
+      ['percentage_scaled', 'Percentage from 0 to 1', 0.25],
+      ['percentage', 'Percentage from 0 to 100', 25],
+    ] as const
+  ).map(([value, label, example]) => ({ value, label, description: `${formatNumber(example)} → ${formatAs(value, example)}` })),
+]
+
+const withoutLimits = <Kind extends Limits>(metric: Kind): Omit<Kind, keyof Limits> => {
+  const { lower_bound_percentile: _lower, upper_bound_percentile: _upper, ignore_zeros: _zeros, ...rest } = metric
+  return rest
+}
+
+interface OutliersProps {
+  label: string
+  value: Limits
+  /** Gets only what is set. */
+  onChange: (limits: Limits) => void
+}
+
+/** Values of a person beyond a percentile count as the value there, so that a few people do not decide the result. */
+function Outliers({ label, value, onChange }: OutliersProps) {
+  const { lower_bound_percentile: lower, upper_bound_percentile: upper, ignore_zeros: zeros } = value
+  const set = (next: { lower?: number | undefined; upper?: number | undefined; zeros?: boolean | undefined }) => {
+    const all = { lower, upper, zeros, ...next }
+    onChange({
+      ...(all.lower !== undefined && { lower_bound_percentile: all.lower }),
+      ...(all.upper !== undefined && { upper_bound_percentile: all.upper }),
+      ...(all.zeros && all.upper !== undefined && { ignore_zeros: true }),
+    })
+  }
+  const bound = (name: string, at: number | undefined, usual: number, change: (next: number | undefined) => void) => (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="w-44">
+        <Checkbox label={`${name} bound percentile`} checked={at !== undefined} onChange={(checked) => change(checked ? usual : undefined)} />
+      </span>
+      {at !== undefined && (
+        <>
+          <span className="w-24">
+            <Input
+              type="number"
+              min={0}
+              max={100}
+              step="any"
+              aria-label={`${name} bound of ${label.toLowerCase()} in percent`}
+              value={String(Number((at * 100).toFixed(4)))}
+              onValueChange={(text) => change(Math.max(0, Math.min(100, Number(text) || 0)) / 100)}
+            />
+          </span>
+          <span aria-hidden>%</span>
+        </>
+      )}
+    </div>
+  )
+  return (
+    <Group label={label}>
+      <p className="text-xs text-muted">Values beyond these percentiles are set to the value at the percentile.</p>
+      {bound('Lower', lower, 0.05, (next) => set({ lower: next }))}
+      {bound('Upper', upper, 0.95, (next) => set({ upper: next }))}
+      {upper !== undefined && (
+        <Checkbox
+          label="Ignore zeros when calculating the upper bound"
+          hint="For values such as revenue, where most people have none."
+          checked={zeros ?? false}
+          onChange={(next) => set({ zeros: next })}
+        />
+      )}
+    </Group>
+  )
+}
+
+/** Whether data arrives at all: how often its events happened lately. */
+function RecentActivity({ teamId, metric }: { teamId: number; metric: Metric }) {
+  const nodes = nodesOf(metric)
+  const series = nodes.every(isSeriesComplete)
+    ? nodes.map(({ math: _math, math_property: _property, math_property_type: _type, math_hogql: _hogql, ...node }) => ({ ...node, math: 'total' }))
+    : null
+  // Not for each letter of a filter.
+  const settled = useSettled(JSON.stringify(series), 500)
+  const nodesToAsk = JSON.parse(settled) as object[] | null
+  const spec: QuerySpec | null =
+    nodesToAsk === null || nodesToAsk.length === 0
+      ? null
+      : { query: { kind: 'TrendsQuery', series: nodesToAsk, dateRange: { date_from: '-14d' }, trendsFilter: { display: 'BoldNumber' } } }
+  const run = useQueryRun<{ aggregated_value?: number; count?: number }[]>(teamId, spec)
+  if (spec === null) return null
+  const counts = run.data?.results
+  return (
+    <section aria-label="Recent activity" aria-busy={run.isRunning} className="rounded-md border border-line px-3 py-2">
+      <h3 className="font-medium">Recent activity</h3>
+      {run.error ? (
+        <p className="text-muted">The events could not be counted: {run.error.message}</p>
+      ) : !counts ? (
+        <p className="text-muted">Counting events…</p>
+      ) : (
+        <ul>
+          {nodes.map((node, index) => {
+            const result = counts[index]
+            const count = result?.aggregated_value ?? result?.count ?? 0
+            return (
+              <li key={index}>
+                <strong className="tabular-nums">{formatNumber(count)}</strong> {node.kind === 'ActionsNode' ? 'actions' : 'events'} in the past 14 days
+                <span className="text-muted"> · {seriesName(node)}</span>
+                {count === 0 && <span className="text-warning"> – nothing arrives, so there would be no result</span>}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </section>
   )
 }
 
@@ -104,22 +274,16 @@ function MetricFields({ teamId, metric, onChange }: FieldsProps) {
     case 'mean':
       return (
         <>
-          <Measure teamId={teamId} label="Event" node={metric.source} onChange={(source) => onChange({ ...metric, source })} />
-          <Field label="Limit very large values" hint="So that a few people do not decide the result.">
-            <Select
-              options={[
-                { value: 'none', label: 'No limit' },
-                { value: '0.99', label: 'At the 99th percentile' },
-                { value: '0.95', label: 'At the 95th percentile' },
-              ]}
-              value={String(metric.upper_bound_percentile ?? 'none')}
-              onChange={(value) => {
-                const { upper_bound_percentile: _before, ...rest } = metric
-                onChange(value === 'none' ? rest : { ...rest, upper_bound_percentile: Number(value) })
-              }}
-            />
-          </Field>
-          <Window metric={metric} onChange={onChange} />
+          <Measure
+            teamId={teamId}
+            label="Event"
+            node={metric.source}
+            onChange={(source) => {
+              const { threshold: _threshold, ...rest } = metric
+              onChange(canHaveThreshold(source.math) ? { ...metric, source } : { ...rest, source })
+            }}
+          />
+          {canHaveThreshold(metric.source.math) && <Threshold metric={metric} onChange={onChange} />}
         </>
       )
     case 'quantile':
@@ -142,7 +306,6 @@ function MetricFields({ teamId, metric, onChange }: FieldsProps) {
           <Field label="Percentile" hint="This share of the events is not above the value.">
             <Select options={PERCENTILES} value={String(metric.quantile)} onChange={(value) => onChange({ ...metric, quantile: Number(value) })} />
           </Field>
-          <Window metric={metric} onChange={onChange} />
         </>
       )
     case 'funnel':
@@ -169,7 +332,6 @@ function MetricFields({ teamId, metric, onChange }: FieldsProps) {
               onChange={(funnel_order_type) => onChange({ ...metric, funnel_order_type })}
             />
           </Field>
-          <Window metric={metric} onChange={onChange} />
         </>
       )
     case 'ratio':
@@ -177,12 +339,40 @@ function MetricFields({ teamId, metric, onChange }: FieldsProps) {
         <>
           <Measure teamId={teamId} label="Numerator" node={metric.numerator} onChange={(numerator) => onChange({ ...metric, numerator })} />
           <Measure teamId={teamId} label="Denominator" node={metric.denominator} onChange={(denominator) => onChange({ ...metric, denominator })} />
-          <Window metric={metric} onChange={onChange} />
         </>
       )
     case 'retention':
       return <RetentionFields teamId={teamId} metric={metric} onChange={onChange} />
   }
+}
+
+function Threshold({ metric, onChange }: { metric: Extract<Metric, { metric_type: 'mean' }>; onChange: (metric: Metric) => void }) {
+  const { threshold, ...rest } = metric
+  return (
+    <div className="flex flex-col gap-2">
+      <Checkbox
+        label="Set a threshold"
+        hint="Reports the percentage of users whose value reaches or exceeds it, not the average value."
+        checked={threshold !== undefined}
+        onChange={(checked) => {
+          const { value_format: _format, ...plain } = withoutLimits(rest)
+          onChange(checked ? { ...plain, threshold: 1 } : rest)
+        }}
+      />
+      {threshold !== undefined && (
+        <span className="w-32 pl-6.5">
+          <Input
+            type="number"
+            min={0}
+            step="any"
+            aria-label="Threshold"
+            value={Number.isNaN(threshold) ? '' : String(threshold)}
+            onValueChange={(text) => onChange({ ...metric, threshold: text === '' ? NaN : Number(text) })}
+          />
+        </span>
+      )}
+    </div>
+  )
 }
 
 function Group({ label, children }: { label: string; children: ReactNode }) {
@@ -305,14 +495,14 @@ const toCount = (text: string) => Math.max(0, Math.min(9999, Math.floor(Number(t
 function Window({ metric, onChange }: Omit<FieldsProps, 'teamId'>) {
   const { conversion_window: length, conversion_window_unit: unit, ...rest } = metric
   return (
-    <Group label="Time to count">
+    <Group label="Conversion window">
       <div className="flex flex-wrap items-center gap-2">
         <div className="w-64">
           <Select
-            aria-label="Time to count"
+            aria-label="Conversion window"
             options={[
-              { value: 'all', label: 'Until the experiment ends' },
-              { value: 'window', label: 'For some time after the exposure' },
+              { value: 'all', label: 'Experiment duration' },
+              { value: 'window', label: 'Time from the exposure' },
             ]}
             value={length === undefined ? 'all' : 'window'}
             onChange={(value) =>
@@ -359,7 +549,7 @@ function Breakdowns({ teamId, metric, onChange }: FieldsProps) {
     onChange((next.length === 0 ? rest : { ...rest, breakdownFilter: { breakdowns: next } }))
   }
   return (
-    <Group label="Results by (optional)">
+    <Group label="Breakdowns (optional)">
       {breakdowns.map(({ property }, index) => (
         <div key={`${property}-${index}`} className="flex items-center gap-2">
           <span className="font-mono text-xs">{property}</span>

@@ -1,8 +1,8 @@
 import { getRouteApi } from '@tanstack/react-router'
-import { Archive, ArchiveRestore, ChartLine, ClipboardList, Copy, CopyPlus, FolderInput, Pencil, Trash2, Undo2 } from 'lucide-react'
-import { type ReactNode, useState } from 'react'
+import { Archive, ArchiveRestore, ChartLine, ClipboardList, Copy, CopyPlus, Pencil, Trash2, Undo2 } from 'lucide-react'
+import type { ReactNode } from 'react'
 
-import { MoveToFolder } from '@/app/folders'
+import { FolderOf } from '@/app/folders'
 import { useCurrentProject } from '@/app/session'
 import { StarButton, useRecent } from '@/app/star'
 import { Banner } from '@/components/banner'
@@ -47,7 +47,6 @@ function Page({ flag, teamId }: { flag: FeatureFlag; teamId: number }) {
   const { tab = 'overview' } = route.useSearch()
   const navigate = route.useNavigate()
   const change = useFlagChange()
-  const [moving, setMoving] = useState(false)
   const actions = useFlagActions({
     onDeleted: () => void navigate({ to: '/project/$teamId/feature_flags', params: { teamId }, search: {} }),
   })
@@ -103,6 +102,11 @@ function Page({ flag, teamId }: { flag: FeatureFlag; teamId: number }) {
         <ScenePanelSection title="Tags">
           <TagEditor tags={flag.tags} canEdit={canEdit} onChange={(tags) => save({ tags })} />
         </ScenePanelSection>
+        {!flag.deleted && (
+          <ScenePanelSection title="Folder">
+            <FolderOf type="feature_flag" ref={ref} name={flag.key} href={`/project/${teamId}/feature_flags/${ref}`} />
+          </ScenePanelSection>
+        )}
         <ScenePanelSection title="About">
           <p className="px-1.5 py-1 text-muted">
             Created <TimeAgo value={flag.created_at} />
@@ -112,7 +116,6 @@ function Page({ flag, teamId }: { flag: FeatureFlag; teamId: number }) {
         <ScenePanelSection>
           <ScenePanelAction icon={<CopyPlus size={14} aria-hidden />} label="Duplicate" onClick={() => actions.duplicate(flag)} />
           <ScenePanelAction icon={<Copy size={14} aria-hidden />} label="Copy key" onClick={() => copyKey(flag.key)} />
-          {!flag.deleted && <ScenePanelAction icon={<FolderInput size={14} aria-hidden />} label="Move to folder" onClick={() => setMoving(true)} />}
           <ScenePanelAction icon={<ChartLine size={14} aria-hidden />} label="Try out in Insights" href={insightOfFlag(teamId, flag.key)} />
           {!flag.deleted && !isConfig && (
             <ScenePanelAction icon={<ClipboardList size={14} aria-hidden />} label="Create survey" href={surveyOfFlag(teamId, flag.id)} />
@@ -139,7 +142,6 @@ function Page({ flag, teamId }: { flag: FeatureFlag; teamId: number }) {
       <Banners flag={flag} teamId={teamId} actions={actions} onUsage={() => setTab('usage')} />
       <Tabs<FlagTab> label="Parts of this flag" value={tabs.some(({ value }) => value === tab) ? tab : 'overview'} onChange={setTab} tabs={tabs} />
       {actions.dialogs}
-      <MoveToFolder type="feature_flag" ref={ref} open={moving} onClose={() => setMoving(false)} />
     </>
   )
 }

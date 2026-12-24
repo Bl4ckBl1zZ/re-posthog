@@ -4,16 +4,21 @@ import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { useTeamId } from '@/app/session'
+import { Banner } from '@/components/banner'
 import { Button, IconButton } from '@/components/button'
 import { ConfirmDialog, Dialog, DialogActions } from '@/components/dialog'
-import { TextField } from '@/components/field'
+import { Field, TextField } from '@/components/field'
 import { Form } from '@/components/form'
 import { Panel } from '@/components/page'
 import { EmptyState } from '@/components/states'
 import { type Column, DataTable } from '@/components/table'
 import { toast } from '@/components/toast'
+import { Percentage } from '@/features/flags/conditions'
 
 import { deleteHoldout, type Holdout, holdoutsQuery, keys, saveHoldout } from './api'
+
+/** At the start, so that a holdout that is saved in a hurry does not stop every experiment. */
+const FEW = 5
 
 export function Holdouts() {
   const teamId = useTeamId()
@@ -21,6 +26,7 @@ export function Holdouts() {
   const holdouts = useQuery(holdoutsQuery(teamId))
   const [editing, setEditing] = useState<Holdout | 'new' | null>(null)
   const [deleting, setDeleting] = useState<Holdout | null>(null)
+  const [share, setShare] = useState(FEW)
   const changed = async () => {
     await Promise.all([
       client.invalidateQueries({ queryKey: keys.holdouts(teamId) }),
@@ -46,17 +52,16 @@ export function Holdouts() {
   })
   const open = (next: Holdout | 'new') => {
     save.reset()
+    setShare(next === 'new' ? FEW : (next.filters[0]?.rollout_percentage ?? FEW))
     setEditing(next)
   }
   const columns: Column<Holdout>[] = [
     { id: 'name', header: 'Name', cell: ({ name }) => name, sortValue: ({ name }) => name },
-    { id: 'share', header: 'Kept out', align: 'right', cell: ({ filters }) => `${filters[0]?.rollout_percentage ?? 0}%` },
     { id: 'description', header: 'Description', belowOnPhone: true, cell: ({ description }) => description },
+    { id: 'share', header: 'Rollout Percentage', cell: ({ filters }) => `${filters[0]?.rollout_percentage ?? 0} %` },
     {
       id: 'actions',
       header: 'Actions',
-      hideHeader: true,
-      align: 'right',
       cell: (holdout) => (
         <span className="inline-flex">
           <IconButton label={`Edit ${holdout.name}`} icon={<Pencil size={14} aria-hidden />} onClick={() => open(holdout)} />
@@ -67,47 +72,59 @@ export function Holdouts() {
   ]
   const current = editing === 'new' ? null : editing
   return (
-    <Panel
-      flush
-      title="Holdouts"
-      description="People who see none of the experiments that use the holdout. They show what all your changes do together."
-      actions={
-        <Button icon={<Plus size={14} aria-hidden />} onClick={() => open('new')}>
+    <div className="flex flex-col gap-4">
+      <Banner>
+        Holdouts are stable groups of users excluded from experiment variations. They act as a baseline, helping you see how users behave
+        without any changes applied. This lets you directly compare their behavior to those exposed to the experiment variations. Once a
+        holdout is configured, you can apply it to a draft of an experiment.
+      </Banner>
+      <div>
+        <Button variant="primary" icon={<Plus size={14} aria-hidden />} onClick={() => open('new')}>
           New holdout
         </Button>
-      }
-    >
-      <DataTable
-        label="Holdouts"
-        columns={columns}
-        rows={holdouts.data?.results}
-        rowKey={(row) => row.id}
-        error={holdouts.error}
-        onRetry={() => void holdouts.refetch()}
-        empty={<EmptyState title="No holdouts">Choose one for a draft to keep some people out of it.</EmptyState>}
-      />
-      <Dialog open={editing !== null} onOpenChange={(next) => !next && setEditing(null)} title={current ? 'Edit holdout' : 'New holdout'}>
-        <Form<{ name: string; description: string; share: string }>
-          error={save.error}
-          onSubmit={({ share, ...rest }) => save.mutate({ ...rest, share: Number(share) })}
-        >
-          <TextField label="Name" name="name" required defaultValue={current?.name ?? ''} />
+      </div>
+      <Panel flush>
+        <DataTable
+          label="Holdouts"
+          columns={columns}
+          rows={holdouts.data?.results}
+          rowKey={(row) => row.id}
+          error={holdouts.error}
+          onRetry={() => void holdouts.refetch()}
+          empty={<EmptyState title="You have not created any holdouts yet." />}
+        />
+      </Panel>
+      <Dialog open={editing !== null} onOpenChange={(next) => !next && setEditing(null)} title={current ? 'Edit holdout' : 'Add holdout'}>
+        <Form<{ name: string; description: string }> error={save.error} onSubmit={({ name, description }) => save.mutate({ name, description, share })}>
+          <TextField label="Name" name="name" placeholder="e.g. 'Frontend holdout group 1'" required defaultValue={current?.name ?? ''} />
           <TextField label="Description" name="description" defaultValue={current?.description ?? ''} />
-          <TextField
-            label="Share of people kept out, in percent"
-            name="share"
-            type="number"
-            min={0}
-            max={100}
-            step="any"
-            required
-            defaultValue={String(current?.filters[0]?.rollout_percentage ?? 5)}
-            {...(current && { hint: 'Changes the flags of all experiments with this holdout, also of those that run.' })}
-          />
+          <Banner tone={current ? 'warning' : 'info'}>
+            {current
+              ? 'This changes the flags of all experiments with this holdout, also of those that run.'
+              : 'Specify the percentage population that should be included in this holdout group. This is stable across experiments.'}
+          </Banner>
+          <div className="flex flex-wrap items-end gap-3">
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              aria-label="Roll out to, as a slider"
+              value={Number.isNaN(share) ? 0 : share}
+              onChange={(event) => setShare(Number(event.target.value))}
+              className="h-8 min-w-40 flex-1 cursor-pointer accent-accent"
+            />
+            <Field label="Roll out to">
+              <Percentage value={share} onChange={setShare} />
+            </Field>
+            <span className="pb-1.5">
+              of <b>total users.</b>
+            </span>
+          </div>
           <DialogActions>
             <Button onClick={() => setEditing(null)}>Cancel</Button>
-            <Button type="submit" variant="primary" loading={save.isPending}>
-              Save holdout
+            <Button type="submit" variant="primary" loading={save.isPending} disabledReason={Number.isNaN(share) ? 'Enter a percentage' : undefined}>
+              {current ? 'Update' : 'Save'}
             </Button>
           </DialogActions>
         </Form>
@@ -116,13 +133,14 @@ export function Holdouts() {
         open={deleting !== null}
         onOpenChange={(next) => !next && setDeleting(null)}
         title="Delete this holdout?"
-        confirmLabel="Delete holdout"
+        confirmLabel="Delete"
         pending={remove.isPending}
         error={remove.error}
         onConfirm={() => deleting && remove.mutate(deleting)}
       >
-        Its people take part in the experiments from then on, also in those that run now.
+        Are you sure you want to delete the holdout <b>“{deleting?.name}”</b>? Its people take part in the experiments from then on, also in
+        those that run now. This action cannot be undone.
       </ConfirmDialog>
-    </Panel>
+    </div>
   )
 }

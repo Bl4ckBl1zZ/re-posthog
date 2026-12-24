@@ -1,61 +1,19 @@
-import { Ellipsis, Pencil, Trash2 } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 
 import { useQueryRun } from '@/api/query'
 import { useTeamId } from '@/app/session'
 import { Badge } from '@/components/badge'
 import { Banner } from '@/components/banner'
-import { Button, IconButton } from '@/components/button'
-import { Menu, MenuItem } from '@/components/menu'
+import { Button } from '@/components/button'
 import { QueryView } from '@/components/query-view'
 import { type Column, DataTable } from '@/components/table'
+import { cx } from '@/lib/cx'
 import { formatNumber } from '@/lib/format'
 
-import { type AnyMetric, type ComparedVariant, type Experiment, type Metric, type MetricResult, metricSpec, type VariantResult } from './api'
+import { type ComparedVariant, type Experiment, type Metric, type MetricResult, resultSpec, type VariantResult } from './api'
 import { History } from './history'
-import { isOld, metricName } from './metric'
+import { metricName } from './metric'
 import { changeOf, formatChance, formatChange, formatMetric, formatP, intervalOf, valueOf, verdict, whyNot } from './results'
-
-interface MetricCardProps {
-  experiment: Experiment
-  metric: AnyMetric
-  shared: boolean
-  onEdit: () => void
-  onRemove: () => void
-}
-
-/** A metric with the result of each variant. */
-export function MetricCard({ experiment, metric, shared, onEdit, onRemove }: MetricCardProps) {
-  const name = metricName(metric)
-  return (
-    <section aria-label={name} className="min-w-0 rounded-lg border border-line bg-surface">
-      <div className="flex items-center gap-2 border-b border-line px-4 py-2">
-        <h3 className="min-w-0 flex-1 font-medium wrap-anywhere">{name}</h3>
-        {metric.goal === 'decrease' && <Badge>Less is better</Badge>}
-        {shared && <Badge>Shared</Badge>}
-        <Menu align="end" trigger={<IconButton label={`More for ${name}`} icon={<Ellipsis size={14} aria-hidden />} />}>
-          {!shared && (
-            <MenuItem icon={<Pencil size={14} aria-hidden />} onSelect={onEdit}>
-              {isOld(metric) ? 'Replace' : 'Edit'}
-            </MenuItem>
-          )}
-          <MenuItem danger icon={<Trash2 size={14} aria-hidden />} onSelect={onRemove}>
-            Remove
-          </MenuItem>
-        </Menu>
-      </div>
-      {isOld(metric) ? (
-        <OldMetricNote>
-          {shared ? 'Replace it in the list of shared metrics.' : 'Replace it with a new one, which starts with the same events.'}
-        </OldMetricNote>
-      ) : experiment.start_date === null ? (
-        <p className="px-4 py-3 text-muted">Results are here once the experiment runs.</p>
-      ) : (
-        <MetricResults experiment={experiment} metric={metric} />
-      )}
-    </section>
-  )
-}
 
 /** In place of numbers. */
 export function OldMetricNote({ children }: { children?: ReactNode }) {
@@ -71,29 +29,14 @@ export function MetricResults({ experiment, metric }: { experiment: Experiment; 
   const teamId = useTeamId()
   const [byDay, setByDay] = useState(false)
   const relative = isRelative(experiment)
-  const { exposure_criteria, stats_config, excluded_variants, end_date, start_date } = experiment
-  const run = useQueryRun<MetricResult>(teamId, {
-    query: {
-      ...metricSpec(experiment.id, metric).query,
-      // The server reads these from the experiment. Here they say that the result is another one.
-      settings: { exposure_criteria, stats_config, excluded_variants, start_date, end_date },
-    },
-  })
+  const run = useQueryRun<MetricResult>(teamId, resultSpec(experiment, metric))
   return (
     <>
       <QueryView run={run} minHeight="9rem">
         {({ results }) => (
           <>
             <ResultTable metric={metric} result={results} relative={relative} />
-            {(results.breakdown_results ?? []).map(({ breakdown_value: value, baseline, variants }) => {
-              const part = value.map((name) => (name === NO_VALUE ? '(none)' : name)).join(', ')
-              return (
-                <section key={part} aria-label={part} className="border-t border-line pt-2">
-                  <h4 className="px-4 text-xs font-medium">{part}</h4>
-                  <ResultTable metric={metric} result={{ baseline, variant_results: variants }} relative={relative} part={part} />
-                </section>
-              )
-            })}
+            <ResultParts metric={metric} result={results} relative={relative} />
           </>
         )}
       </QueryView>
@@ -117,9 +60,22 @@ export function MetricResults({ experiment, metric }: { experiment: Experiment; 
   )
 }
 
+/** The same for parts of the people. */
+export function ResultParts({ metric, result, relative }: { metric: Metric; result: MetricResult; relative: boolean }) {
+  return (result.breakdown_results ?? []).map(({ breakdown_value: value, baseline, variants }) => {
+    const part = value.map((name) => (name === NO_VALUE ? '(none)' : name)).join(', ')
+    return (
+      <section key={part} aria-label={part} className="border-t border-line pt-2">
+        <p className="px-4 text-xs font-medium">{part}</p>
+        <ResultTable metric={metric} result={{ baseline, variant_results: variants }} relative={relative} part={part} />
+      </section>
+    )
+  })
+}
+
 const NO_VALUE = '$$_posthog_breakdown_null_$$'
 
-function isRelative({ stats_config: config }: Experiment) {
+export function isRelative({ stats_config: config }: Experiment) {
   const own = (config.method === 'frequentist' ? config.frequentist : config.bayesian) as { difference_type?: string } | undefined
   return own?.difference_type !== 'ABSOLUTE'
 }
@@ -172,7 +128,7 @@ export function ResultTable({ metric, result, relative, part }: ResultTableProps
                 {formatChange(interval[0], relative)} to {formatChange(interval[1], relative)}
               </span>
             </span>
-            <IntervalBar interval={interval} reach={reach} />
+            <IntervalBar interval={interval} reach={reach} verdict={verdict(metric, other)} />
           </span>
         )
       },
@@ -200,12 +156,12 @@ function Verdict({ metric, row }: { metric: Metric; row: ComparedVariant | undef
 }
 
 /** Where the difference most likely is. The numbers stand next to it. */
-function IntervalBar({ interval: [low, high], reach }: { interval: [number, number]; reach: number }) {
+export function IntervalBar({ interval: [low, high], reach, verdict: found }: { interval: [number, number]; reach: number; verdict: ReturnType<typeof verdict> }) {
   const place = (value: number) => (reach === 0 ? 50 : 50 + (value / reach) * 50)
   return (
     <span aria-hidden className="relative block h-2 w-full rounded-sm bg-sunken">
       <span
-        className="absolute inset-y-0 min-w-0.5 rounded-sm bg-accent"
+        className={cx('absolute inset-y-0 min-w-0.5 rounded-sm', found === 'better' ? 'bg-success' : found === 'worse' ? 'bg-danger' : 'bg-accent')}
         style={{ left: `${place(low)}%`, width: `${place(high) - place(low)}%` }}
       />
       <span className="absolute -inset-y-0.5 left-1/2 w-px bg-muted" />

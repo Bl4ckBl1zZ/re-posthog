@@ -38,9 +38,19 @@ export function EarlyAccessPage() {
   const [text, setText] = useState(search.search ?? '')
   const settled = useSettled(text.trim())
   useEffect(() => {
-    void navigate({ search: (before) => ({ ...before, search: settled === '' ? undefined : settled }), replace: true })
+    const next = settled === '' ? undefined : settled
+    // Not again for the same one, or it would take back what was remembered.
+    void navigate({ search: (before) => (before.search === next ? before : { ...before, search: next }), replace: true })
   }, [settled, navigate])
-  useListMemory({ key: 'early-access', search, navigate, keep: ['search'] })
+  useListMemory({
+    key: 'early-access',
+    search,
+    navigate: (next) => {
+      setText(next.search ?? '')
+      void navigate({ search: next, replace: true })
+    },
+    keep: ['search'],
+  })
   useShortcut('mod+n', 'New early access feature', () => void goto({ to: '/project/$teamId/early_access_features/new', params: { teamId } }), {
     group: 'Early access features',
   })
