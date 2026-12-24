@@ -51,11 +51,11 @@ fn invalid(detail: impl Into<String>) -> ApiError {
     ApiError::invalid("metric", detail)
 }
 
-fn text(value: &str) -> String {
+pub fn text(value: &str) -> String {
     Expr::from(value).to_string()
 }
 
-fn time(value: DateTime<Utc>) -> String {
+pub fn time(value: DateTime<Utc>) -> String {
     Expr::from(value).to_string()
 }
 
@@ -298,6 +298,25 @@ impl Plan<'_> {
             "WITH {} SELECT entity_id AS person_id FROM exposures",
             self.exposures(0, false, None)?
         ))
+    }
+
+    /// The table `exposures`, whose `entity_id` is a person. `None` if the flag is for groups.
+    pub fn exposures_of_people(&self) -> Result<Option<String>> {
+        match self.group {
+            Some(_) => Ok(None),
+            None => self.exposures(0, false, None).map(Some),
+        }
+    }
+
+    /// Events with a session, of the 24 hours after somebody in `people` saw a variant.
+    pub fn first_day(&self) -> String {
+        const DAY: i64 = 24 * 60 * 60;
+        format!(
+            "{} AND events.timestamp >= people.first_time \
+             AND events.timestamp < people.first_time + toIntervalSecond({DAY}) \
+             AND notEmpty(events.$session_id)",
+            self.between(0, DAY)
+        )
     }
 
     /// Rows of variant, with breakdowns their values, people, sum, sum of squares, and more

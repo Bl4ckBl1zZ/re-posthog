@@ -120,7 +120,7 @@ async fn actions(
 
 impl Subject {
     /// `until`: as it was at this time.
-    fn plan<'a>(
+    pub fn plan<'a>(
         &'a self,
         criteria: &'a Criteria,
         start: DateTime<Utc>,
@@ -161,7 +161,13 @@ impl Subject {
         enabled.then(|| days.unwrap_or(14).clamp(1, 30))
     }
 
-    async fn run(&self, context: &Context, hogql: &str) -> Result<QueryResponse, ApiError> {
+    /// Reads the actions with these ids, which the queries need.
+    pub async fn load_actions(&mut self, context: &Context, ids: &[i64]) -> Result<(), ApiError> {
+        self.actions = actions(context, self.team().project_id, ids).await?;
+        Ok(())
+    }
+
+    pub async fn run(&self, context: &Context, hogql: &str) -> Result<QueryResponse, ApiError> {
         let request = QueryRequest {
             query: json!({"kind": "HogQLQuery", "query": hogql}),
             filters_override: None,
@@ -207,7 +213,7 @@ pub async fn participants(
     Ok(ids.filter_map(|id| id.parse().ok()).collect())
 }
 
-fn criteria_of(experiment: &Experiment) -> Result<Criteria, ApiError> {
+pub fn criteria_of(experiment: &Experiment) -> Result<Criteria, ApiError> {
     Criteria::parse(&experiment.exposure_criteria)
         .map_err(|error| ApiError::invalid("exposure_criteria", error))
 }
