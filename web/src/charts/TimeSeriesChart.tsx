@@ -1,10 +1,12 @@
-import { useMemo } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import type { Display } from './series/layout'
 import { SeriesChart, type SeriesExtras } from './series/SeriesChart'
 import { cumulate, toSeries } from './series/trends'
 import { useTimeAxis } from './series/useTimeAxis'
 import type {
   Annotation,
+  AnnotationPlace,
+  AnnotationStyle,
   ChartProps,
   GoalLine,
   Interval,
@@ -33,6 +35,11 @@ export interface TimeSeriesChartProps extends ChartProps, TimeProps, LegendProps
   log?: boolean
   goalLines?: readonly GoalLine[]
   annotations?: readonly Annotation[]
+  annotationStyle?: AnnotationStyle | undefined
+  /** Draws the marks of notes in place of the chart, also below a period without one while the mouse is there. */
+  annotationSlot?: ((place: AnnotationPlace) => ReactNode) | undefined
+  /** The starts of the first and the last period that somebody dragged over. */
+  onZoom?: ((from: string, to: string) => void) | undefined
   format?: ValueFormat
   /** An extra line in the tooltip of one value. */
   detail?: (resultIndex: number, index: number) => string | undefined
@@ -48,6 +55,8 @@ export function TimeSeriesChart({
   cumulative = false,
   goalLines,
   annotations,
+  annotationSlot,
+  onZoom,
   onPointClick,
   ...rest
 }: TimeSeriesChartProps) {
@@ -62,8 +71,9 @@ export function TimeSeriesChart({
       .filter(({ compare_label }) => (compare_label === 'previous') === previous)
       .reduce<string[] | undefined>((longest, { days }) => (days.length > (longest?.length ?? 0) ? days : longest), undefined)
   const previousDays = days(true)
+  const own = days(false) ?? previousDays ?? []
   const time = { timezone, ...(weekStart === undefined ? {} : { weekStart }), ...(computedAt ? { computedAt } : {}) }
-  const { axis, marks } = useTimeAxis(days(false) ?? previousDays ?? [], previousDays, interval, time, rest.locale, annotations)
+  const { axis, marks } = useTimeAxis(own, previousDays, interval, time, rest.locale, annotations)
   return (
     <SeriesChart
       {...rest}
@@ -71,6 +81,8 @@ export function TimeSeriesChart({
       axis={axis}
       annotations={marks}
       goals={goalLines}
+      markSlot={annotationSlot && ((index, title, notes) => annotationSlot({ day: own[index]!, title, notes }))}
+      onZoom={onZoom && ((from, to) => onZoom(own[from]!, own[to]!))}
       onPick={
         onPointClick &&
         ((resultIndex, index) => {

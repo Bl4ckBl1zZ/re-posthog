@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import { cell } from './core/csv'
 import { formatDuration, formatShare, formatValue } from './core/format'
 import { textWidth, truncate } from './core/measure'
@@ -11,13 +11,26 @@ import { MarkPlot, type Mark } from './ui/Plot'
 export type PathsPoint =
   | { kind: 'link'; link: PathsLink }
   /** `id` includes the step, as in the result. */
-  | { kind: 'node'; id: string; name: string; step: number; value: number }
+  | ({ kind: 'node' } & PathsNode)
+
+export interface PathsNode {
+  id: string
+  name: string
+  step: number
+  value: number
+  /** Those of them who went no further. */
+  ended: number
+  /** Milliseconds from the step before, or null at the first one. */
+  average: number | null
+}
 
 export interface PathsChartProps extends ChartProps {
   results: readonly PathsLink[]
   /** Addresses are written whole, also when all of them begin with the same. */
   wholeAddresses?: boolean
   onPointClick?: (point: PathsPoint) => void
+  /** A button beside a place, such as a menu. */
+  nodeSlot?: ((node: PathsNode) => ReactNode) | undefined
 }
 
 const measure = (text: string) => textWidth(text)
@@ -44,7 +57,7 @@ export function commonOrigin(results: readonly PathsLink[]): string {
 }
 
 /** The way people move through steps. Heights are amounts. */
-export function PathsChart({ results, wholeAddresses = false, onPointClick, ...props }: PathsChartProps) {
+export function PathsChart({ results, wholeAddresses = false, onPointClick, nodeSlot, ...props }: PathsChartProps) {
   const { locale } = props
   const height = props.height ?? 420
   const steps = useMemo(() => new Set(results.flatMap(({ source, target }) => [parseInt(source), parseInt(target)])).size, [results])
@@ -71,11 +84,13 @@ export function PathsChart({ results, wholeAddresses = false, onPointClick, ...p
       {(width, bodyHeight) => {
         const full = Math.max(width, steps * COLUMN)
         const tall = full > width ? bodyHeight - 14 : bodyHeight
-        const room = full / steps - NODE - 16
+        /** For the button beside a name. */
+        const side = nodeSlot ? 24 : 0
+        const room = full / steps - NODE - 16 - side
         const { nodes, links } = layoutPaths(results, {
           left: 0,
           // The last column's names stand to its right as well.
-          right: full - room - NODE - 8,
+          right: full - room - NODE - 8 - side,
           top: 4,
           bottom: tall - 4,
           gap: 18,
@@ -88,6 +103,12 @@ export function PathsChart({ results, wholeAddresses = false, onPointClick, ...p
           marks.push(mark)
           outlines.push(path)
           connected.push(new Set(related))
+        }
+        const factOf = ({ id, name, step, value, ended }: PathNode): PathsNode => {
+          const before = links.filter(({ target }) => target.id === id)
+          const came = before.reduce((sum, link) => sum + link.value, 0)
+          const time = before.reduce((sum, link) => sum + link.value * results[link.index]!.average_conversion_time, 0)
+          return { id, name, step, value, ended, average: came > 0 ? time / came : null }
         }
         const box = (node: PathNode) => `M${node.x} ${node.y}h${NODE}v${node.height}h${-NODE}z`
         for (const link of links) {
@@ -125,7 +146,7 @@ export function PathsChart({ results, wholeAddresses = false, onPointClick, ...p
           )
         }
         for (const node of nodes) {
-          const { id, name, step, value, ended } = node
+          const { name, step, value, ended } = node
           add(
             {
               x: node.x,
@@ -141,13 +162,13 @@ export function PathsChart({ results, wholeAddresses = false, onPointClick, ...p
                   { key: 'ended', label: 'Went no further', value: count(ended) },
                 ],
               }),
-              pick: () => onPointClick?.({ kind: 'node', id, name, step, value }),
+              pick: () => onPointClick?.({ kind: 'node', ...factOf(node) }),
             },
             box(node),
             links.filter(({ source, target }) => source === node || target === node),
           )
         }
-        return (
+        const plot = (
           <MarkPlot
             width={full}
             height={tall}
@@ -187,6 +208,21 @@ export function PathsChart({ results, wholeAddresses = false, onPointClick, ...p
               })}
             </svg>
           </MarkPlot>
+        )
+        if (!nodeSlot) return plot
+        return (
+          <div className="chart-with-marks" style={{ width: full }}>
+            {plot}
+            {nodes.map((node) => {
+              const tail = ` ${count(node.value)}`
+              const name = truncate(short(node.name), room - measure(tail), measure, true)
+              return (
+                <span key={node.id} className="chart-spot" data-no-export style={{ left: node.x + NODE + 9 + measure(name + tail), top: node.y + node.height / 2 }}>
+                  {nodeSlot(factOf(node))}
+                </span>
+              )
+            })}
+          </div>
         )
       }}
     </Frame>

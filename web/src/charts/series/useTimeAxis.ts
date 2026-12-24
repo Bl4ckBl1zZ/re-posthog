@@ -39,7 +39,7 @@ export function useTimeAxis(
         incompleteFrom: incompleteFrom(buckets, interval, timezone, now),
       },
       marks: annotations
-        .map(({ date, content }) => ({ index: bucketOf(date, buckets, interval, timezone), text: content }))
+        .map((note) => ({ index: bucketOf(note.date, buckets, interval, timezone), text: note.content, note }))
         .filter(({ index }) => index >= 0),
     }
   }, [text, interval, timezone, weekStart, locale, now, annotations])

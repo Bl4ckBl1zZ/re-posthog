@@ -104,7 +104,13 @@ export function RetentionTable(props: RetentionProps) {
             {cohorts.map(({ size, counts, values, incompleteFrom }, cohort) => (
               <tr key={cohort}>
                 <th scope="row" title={name(cohort)}>
-                  <span className="chart-clip">{name(cohort)}</span>
+                  {onPointClick && size > 0 ? (
+                    <button type="button" className="chart-clip" onClick={() => onPointClick({ result: results[cohort]!, cohort, period: 0, count: size })}>
+                      {name(cohort)}
+                    </button>
+                  ) : (
+                    <span className="chart-clip">{name(cohort)}</span>
+                  )}
                 </th>
                 <td>{number(size)}</td>
                 {periods.map((period, index) => {

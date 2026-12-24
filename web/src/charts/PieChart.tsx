@@ -16,6 +16,12 @@ export interface PieChartProps extends ChartProps, LegendProps {
   results: readonly TrendResult[]
   /** A ring with the total in the middle. */
   donut?: boolean
+  /** The names of the larger slices beside them. Default true. */
+  names?: boolean
+  /** The sum of all, in the middle of a ring or below a circle. Default for a ring only. */
+  total?: boolean | undefined
+  /** The value of each slice in place of its share. */
+  showValues?: boolean
   format?: ValueFormat
   /** Not called for the slice that groups the smallest values. */
   onPointClick?: (point: TrendPoint) => void
@@ -36,7 +42,7 @@ interface Slice {
   index: number | null
 }
 
-export function PieChart({ results, donut = false, format, onPointClick, ...props }: PieChartProps) {
+export function PieChart({ results, donut = false, names = true, total: hasTotal = donut, showValues = false, format, onPointClick, ...props }: PieChartProps) {
   const { locale } = props
   const id = useId()
   const values = useMemo(() => {
@@ -97,7 +103,8 @@ export function PieChart({ results, donut = false, format, onPointClick, ...prop
         grouped > 0 && 'The table lists the smaller values',
       ]}
     >
-      {(width, height) => {
+      {(width, whole) => {
+        const height = hasTotal && !donut ? Math.max(80, whole - 34) : whole
         const radius = Math.max(20, Math.min(height / 2 - 22, width / 2 - 90))
         const inner = donut ? radius * 0.62 : 0
         const cx = width / 2
@@ -140,12 +147,12 @@ export function PieChart({ results, donut = false, format, onPointClick, ...prop
         return (
           <MarkPlot
             width={width}
-            height={height}
+            height={whole}
             label={`${props.title}. ${visible.length} parts of ${text(total)}.`}
             marks={marks}
             pickable={!!onPointClick}
           >
-            <svg width={width} height={height} aria-hidden="true">
+            <svg width={width} height={whole} aria-hidden="true">
               <Textures id={id} slots={visible.map(({ slot }) => slot)} />
               {arcs.map(({ slice, d }) => (
                 <path
@@ -163,15 +170,21 @@ export function PieChart({ results, donut = false, format, onPointClick, ...prop
                 const x = cx + Math.sin(middle) * (radius + 8)
                 const y = cy - Math.cos(middle) * (radius + 10)
                 const right = Math.sin(middle) >= 0
-                const share = formatShare(slice.value / total, locale)
+                const share = showValues ? text(slice.value) : formatShare(slice.value / total, locale)
                 const room = (right ? width - x : x) - measure(` ${share}`) - 6
                 return (
                   <text key={slice.key} x={x} y={y} textAnchor={right ? 'start' : 'end'} dominantBaseline="central">
-                    {truncate(slice.label, Math.max(0, room), measure)} {share}
+                    {names && `${truncate(slice.label, Math.max(0, room), measure)} `}
+                    {share}
                   </text>
                 )
               })}
-              {donut && (
+              {hasTotal && !donut && (
+                <text x={cx} y={whole - 14} textAnchor="middle" style={{ fontSize: 24, fontWeight: 600 }}>
+                  {text(total)}
+                </text>
+              )}
+              {hasTotal && donut && (
                 <text
                   x={cx}
                   y={cy}

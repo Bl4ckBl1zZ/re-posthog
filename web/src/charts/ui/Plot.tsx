@@ -43,6 +43,10 @@ export interface PlotProps<F> {
   /** SVG over the drawing for what is in focus. */
   overlay?: (focus: F) => ReactNode
   onPick?: ((focus: F) => void) | undefined
+  /** What a drag of the mouse from one place to another means. Without it, dragging does nothing. */
+  onDrag?: ((from: number, to: number) => void) | undefined
+  /** Between which places it can be dragged. */
+  dragArea?: { left: number; right: number; top: number; bottom: number } | undefined
   /** A focus is dropped when this changes, since it may point at data that is gone. */
   source: unknown
   children: ReactNode
@@ -59,12 +63,17 @@ export function Plot<F>({
   anchor,
   overlay,
   onPick,
+  onDrag,
+  dragArea,
   source,
   children,
 }: PlotProps<F>) {
   const root = useRef<HTMLDivElement>(null)
   const pin = useRef<HTMLSpanElement>(null)
   const hint = useId()
+  const [drag, setDrag] = useState<{ from: number; to: number } | null>(null)
+  /** The click that ends a drag is none. */
+  const wasDragged = useRef(false)
   const [state, setState] = useState<{ focus: F; source: unknown; keyboard: boolean } | null>(null)
   const current = state && state.source === source ? state : null
   const focus = current ? current.focus : null
@@ -73,12 +82,36 @@ export function Plot<F>({
     const rect = root.current!.getBoundingClientRect()
     return hit(event.clientX - rect.x, event.clientY - rect.y)
   }
+  const across = (event: PointerEvent) => {
+    const { left, right } = dragArea!
+    return Math.min(right, Math.max(left, event.clientX - root.current!.getBoundingClientRect().x))
+  }
+  const press = (event: PointerEvent<HTMLDivElement>) => {
+    wasDragged.current = false
+    point(event)
+    // A finger scrolls the page.
+    if (!onDrag || !dragArea || event.button !== 0 || event.pointerType !== 'mouse') return
+    const x = across(event)
+    setDrag({ from: x, to: x })
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+  }
+  const release = () => {
+    if (!drag) return
+    setDrag(null)
+    if (!isWide(drag)) return
+    wasDragged.current = true
+    onDrag?.(Math.min(drag.from, drag.to), Math.max(drag.from, drag.to))
+  }
   const point = (event: PointerEvent) => {
+    if (drag) setDrag({ ...drag, to: across(event) })
     const next = at(event)
     setState(next === null ? null : { focus: next, source, keyboard: false })
   }
   const key = (event: KeyboardEvent) => {
-    if (event.key === 'Escape') return setState(null)
+    if (event.key === 'Escape') {
+      setDrag(null)
+      return setState(null)
+    }
     if ((event.key === 'Enter' || event.key === ' ') && focus !== null) {
       event.preventDefault()
       return onPick?.(focus)
@@ -108,11 +141,14 @@ export function Plot<F>({
       aria-describedby={hint}
       tabIndex={0}
       onPointerMove={point}
-      onPointerDown={point}
+      onPointerDown={press}
+      onPointerUp={release}
+      onPointerCancel={() => setDrag(null)}
       onPointerLeave={() => setState((now) => (now?.keyboard ? now : null))}
       onBlur={() => setState(null)}
       onKeyDown={key}
       onClick={(event) => {
+        if (wasDragged.current) return
         const target = at(event)
         if (target !== null) onPick?.(target)
       }}
@@ -122,6 +158,14 @@ export function Plot<F>({
         <svg className="chart-overlay" width={width} height={height} aria-hidden="true" data-no-export>
           {overlay(focus)}
         </svg>
+      )}
+      {drag && dragArea && isWide(drag) && (
+        <span
+          aria-hidden="true"
+          className="chart-drag"
+          data-no-export
+          style={{ left: Math.min(drag.from, drag.to), width: Math.abs(drag.to - drag.from), top: dragArea.top, height: dragArea.bottom - dragArea.top }}
+        />
       )}
       <span id={hint} className="chart-hidden">
         Use the arrow keys to read values{onPick ? ' and Enter to see who is behind them' : ''}. The table button shows
@@ -141,6 +185,9 @@ export function Plot<F>({
     </div>
   )
 }
+
+/** Less is a click with an unsteady hand. */
+const isWide = ({ from, to }: { from: number; to: number }) => Math.abs(to - from) > 8
 
 function spoken({ title, rows, notes = [] }: Tip): string {
   const active = rows.find((row) => row.active)

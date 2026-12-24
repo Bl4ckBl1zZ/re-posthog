@@ -238,6 +238,18 @@ export interface Annotation {
   content: string
 }
 
+/** How notes are drawn: marks below the chart, a line through it as well, or marks only while the mouse is on the chart. */
+export type AnnotationStyle = 'markers' | 'lines' | 'hover'
+
+/** A period of a chart where the parent draws the mark of notes itself, to make them there. */
+export interface AnnotationPlace {
+  /** The start of the period, as in the result. */
+  day: string
+  title: string
+  /** Those in this period. */
+  notes: readonly Annotation[]
+}
+
 export type LegendPosition = 'top' | 'bottom' | 'left' | 'right'
 
 /** Props every chart takes. */

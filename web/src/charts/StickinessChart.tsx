@@ -23,7 +23,9 @@ export interface StickinessChartProps extends ChartProps, LegendProps, Pick<Seri
    * many periods or more. Only changes the words, and those only without `labels`.
    */
   cumulative?: boolean
-  display?: 'line' | 'bar'
+  display?: 'line' | 'bar' | 'area'
+  /** Areas on top of each other. */
+  stacked?: boolean
   /** Curves instead of straight lines between the points. */
   smooth?: boolean
   onPointClick?: (point: StickinessPoint) => void

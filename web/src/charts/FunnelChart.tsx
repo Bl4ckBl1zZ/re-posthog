@@ -1,4 +1,4 @@
-import { useId, useMemo } from 'react'
+import { useId, useMemo, type ReactNode } from 'react'
 import { barPath } from './BarChart'
 import { cell, type TableData } from './core/csv'
 import { formatDuration, formatShare, formatValue } from './core/format'
@@ -24,13 +24,15 @@ export interface FunnelChartProps extends ChartProps, LegendProps {
   order?: string | undefined
   /** `converted` tells whether the filled bar or the drop-off was clicked. */
   onPointClick?: (point: FunnelPoint) => void
+  /** A button beside the name of a step, by its place from 0. */
+  stepSlot?: ((step: number) => ReactNode) | undefined
 }
 
 const measure = (text: string) => textWidth(text)
 const NONE: readonly number[] = []
 
 /** Conversion per step. The hatched part of a bar is who dropped off. */
-export function FunnelChart({ results, optional = NONE, direction = 'right', reference = 'first', order, onPointClick, ...props }: FunnelChartProps) {
+export function FunnelChart({ results, optional = NONE, direction = 'right', reference = 'first', order, onPointClick, stepSlot, ...props }: FunnelChartProps) {
   const { locale } = props
   const id = useId()
   const { names, groups } = useMemo(() => {
@@ -151,7 +153,10 @@ export function FunnelChart({ results, optional = NONE, direction = 'right', ref
       {(width, height) => {
         const marks: Mark[] = []
         const bars: { key: string; track: string; drop: string; fill: string; slot: number; color: string | undefined; faded: boolean }[] = []
-        const labels: React.ReactNode[] = []
+        const labels: ReactNode[] = []
+        /** Where the names of the steps end. */
+        const spots: { left: number; top: number }[] = []
+        const side = stepSlot ? 26 : 0
         let size: { width: number; height: number }
         if (direction === 'right') {
           const least = Math.max(130, visible.length * 10 + 40)
@@ -212,10 +217,12 @@ export function FunnelChart({ results, optional = NONE, direction = 'right', ref
             const previousText = (text: string) =>
               measure(`Previous ${text}`) <= pitch - 12 ? `Previous ${text}` : `Prev. ${text.split(' · ')[0]}`
             const room = pitch - 12
+            const title = truncate(`${index + 1}. ${name}`, (room - side) / 1.06, measure)
+            spots.push({ left: x + measure(title) * 1.06 + 4, top: bottom + 14 })
             labels.push(
               <g key={index}>
                 <text x={x} y={bottom + 18} style={{ fontWeight: 600 }}>
-                  {truncate(`${index + 1}. ${name}`, room / 1.06, measure)}
+                  {title}
                 </text>
                 <text x={x} y={bottom + 35}>
                   {truncate(rateOf(all), room, measure)}
@@ -248,9 +255,11 @@ export function FunnelChart({ results, optional = NONE, direction = 'right', ref
           const span = Math.max(40, width - room - 14 - left)
           names.forEach((name, index) => {
             const y = index * rowHeight
+            const title = truncate(`${index + 1}. ${name}`, (width - side) / 1.06, measure)
+            spots.push({ left: measure(title) * 1.06 + 4, top: y + 10 })
             labels.push(
               <text key={index} x={0} y={y + 14} style={{ fontWeight: 600 }}>
-                {truncate(`${index + 1}. ${name}`, width / 1.06, measure)}
+                {title}
               </text>,
             )
             visible.forEach((group, bar) => {
@@ -291,7 +300,7 @@ export function FunnelChart({ results, optional = NONE, direction = 'right', ref
             })
           })
         }
-        return (
+        const plot = (
           <MarkPlot
             {...size}
             label={`${props.title}. ${names.length} steps. ${summary}.`}
@@ -316,6 +325,17 @@ export function FunnelChart({ results, optional = NONE, direction = 'right', ref
               {labels}
             </svg>
           </MarkPlot>
+        )
+        if (!stepSlot) return plot
+        return (
+          <div className="chart-with-marks" style={{ width: size.width }}>
+            {plot}
+            {spots.map((spot, step) => (
+              <span key={step} className="chart-spot" data-no-export style={spot}>
+                {stepSlot(step)}
+              </span>
+            ))}
+          </div>
         )
       }}
     </Frame>
