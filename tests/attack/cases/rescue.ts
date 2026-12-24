@@ -49,22 +49,22 @@ async function run({ stack, client, world }: Setting) {
   /** What was answered with 200, and what was sent and has no answer: that may be there or not, but not twice. */
   const known = { events: new Set<string>(), logs: new Set<string>() };
   const open = { events: new Set<string>(), logs: new Set<string>() };
-  const upload = (of: Kind, ids: string[], bytes: number): [string, Buffer] => {
+  const upload = (which: Kind, ids: string[], bytes: number): [string, Buffer] => {
     // Text that cannot be packed, so that the log grows.
     const text = () => randomBytes(Math.ceil(bytes / 2)).toString("hex");
-    if (of === "events") return ["/batch/", gzipSync(JSON.stringify({ api_key: token, batch: ids.map((uuid) => ({ event: `rescue ${mark}`, uuid, distinct_id: `rescue-${mark}`, timestamp: new Date().toISOString(), properties: { text: text() } })) }))];
+    if (which === "events") return ["/batch/", gzipSync(JSON.stringify({ api_key: token, batch: ids.map((uuid) => ({ event: `rescue ${mark}`, uuid, distinct_id: `rescue-${mark}`, timestamp: new Date().toISOString(), properties: { text: text() } })) }))];
     const time = `${Date.now()}000001`;
     return ["/i/v1/logs", gzipSync(JSON.stringify({ resourceLogs: [{ resource: { attributes: [{ key: "service.name", value: { stringValue: `rescue-${mark}` } }] }, scopeLogs: [{ logRecords: ids.map((id) => ({ timeUnixNano: time, severityText: "INFO", body: { stringValue: `${id} ${text()}` } })) }] }] }))];
   };
   /** Sends the same again until there is an answer, as an SDK does. Its status, or 0 at the end. */
-  const send = async (of: Kind, many: number, bytes: number, end: number, isEnough = () => false) => {
+  const send = async (which: Kind, many: number, bytes: number, end: number, isEnough = () => false) => {
     const ids = Array.from({ length: many }, () => randomUUID());
-    const [path, body] = upload(of, ids, bytes);
-    ids.forEach((id) => open[of].add(id));
+    const [path, body] = upload(which, ids, bytes);
+    ids.forEach((id) => open[which].add(id));
     while (Date.now() < end) {
       const { status } = await client.send({ method: "POST", path, headers, body });
       if (status === 200) {
-        ids.forEach((id) => (open[of].delete(id), known[of].add(id)));
+        ids.forEach((id) => (open[which].delete(id), known[which].add(id)));
         return 200;
       }
       if (isEnough()) return status;
@@ -72,17 +72,17 @@ async function run({ stack, client, world }: Setting) {
     }
     return 0;
   };
-  const stored = async (of: Kind) => of === "events"
+  const stored = async (which: Kind) => which === "events"
     ? rows(`SELECT toString(uuid) FROM analytics.events FINAL WHERE team_id = ${team} AND event = 'rescue ${mark}'`)
     : (await rows(`SELECT substring(body, 1, 36) FROM analytics.logs WHERE team_id = ${team} AND service_name = 'rescue-${mark}'`));
-  const missing = async (of: Kind) => {
-    const there = new Set(await stored(of));
-    return [...known[of]].filter((id) => !there.has(id));
+  const missing = async (which: Kind) => {
+    const there = new Set(await stored(which));
+    return [...known[which]].filter((id) => !there.has(id));
   };
 
   const allMissing = async () => (await missing("events")).length + (await missing("logs")).length;
   const soon = () => Date.now() + 60_000;
-  for (let n = 0; n < BEFORE; n += 100) for (const of of ["events", "logs"] as const) await send(of, 100, 200, soon());
+  for (let n = 0; n < BEFORE; n += 100) for (const which of ["events", "logs"] as const) await send(which, 100, 200, soon());
   for (let n = 0; n < 120 && ((await missing("events")).length || (await missing("logs")).length); n++) await sleep(500);
   const early = (await missing("events")).length + (await missing("logs")).length;
   if (early || known.events.size !== BEFORE || known.logs.size !== BEFORE) return { problems: [`rescue: the old version does not store ordinary uploads, so this shows nothing: ${early} missing`], facts };
@@ -153,7 +153,7 @@ async function run({ stack, client, world }: Setting) {
   const fresh = left ? undefined : Date.now();
   if (fresh !== undefined) {
     await stack.ready("app", 120).catch(() => undefined);
-    for (const of of ["events", "logs"] as const) await send(of, 10, 200, fresh + 120_000);
+    for (const which of ["events", "logs"] as const) await send(which, 10, 200, fresh + 120_000);
     if (known.events.size + known.logs.size) for (let n = 0; n < 240 && (await missing("events")).length + (await missing("logs")).length; n++) await sleep(500);
   }
   // Late doubles.
@@ -164,14 +164,14 @@ async function run({ stack, client, world }: Setting) {
   say("the new version", `${left ? `after ${passed} s ${left} acknowledged ones are still missing` : `everything acknowledged is stored after ${passed} s`}, killed ${ended} times, at most ${most.toFixed(0)} MB`);
   if (left || ended) problems.push(`rescue: the new version does not get past it: ${left} missing, killed ${ended} times`);
 
-  for (const of of ["events", "logs"] as const) {
-    const all = await stored(of);
-    const lost = (await missing(of)).length;
+  for (const which of ["events", "logs"] as const) {
+    const all = await stored(which);
+    const lost = (await missing(which)).length;
     const doubled = all.length - new Set(all).size;
-    const strange = all.filter((id) => !known[of].has(id) && !open[of].has(id)).length;
-    const unanswered = all.filter((id) => open[of].has(id)).length;
-    say(`${of} at the end`, `${known[of].size} acknowledged, ${lost} missing, ${doubled} doubled, ${unanswered} of ${open[of].size} without an answer are there too, ${strange} nobody sent`);
-    if (lost || doubled || strange) problems.push(`rescue: ${of}: ${lost} missing, ${doubled} doubled, ${strange} nobody sent`);
+    const strange = all.filter((id) => !known[which].has(id) && !open[which].has(id)).length;
+    const unanswered = all.filter((id) => open[which].has(id)).length;
+    say(`${which} at the end`, `${known[which].size} acknowledged, ${lost} missing, ${doubled} doubled, ${unanswered} of ${open[which].size} without an answer are there too, ${strange} nobody sent`);
+    if (lost || doubled || strange) problems.push(`rescue: ${which}: ${lost} missing, ${doubled} doubled, ${strange} nobody sent`);
   }
   // What a member sees, and not only what is in the tables.
   const asked = await client.send({
@@ -239,7 +239,7 @@ async function run({ stack, client, world }: Setting) {
     };
     const stuckSince = async (before: number) => {
       // Some more that are acknowledged behind the upload.
-      for (const of of ["events", "logs"] as const) await send(of, 10, 200, soon());
+      for (const which of ["events", "logs"] as const) await send(which, 10, 200, soon());
       for (let n = 0; n < 150 && (await stack.crashes("app")) - before < KILLS; n++) await sleep(1000);
       const kills = (await stack.crashes("app")) - before;
       say("the old version", `killed ${kills} times, ${await allMissing()} acknowledged ones are not stored`);
@@ -267,7 +267,7 @@ async function run({ stack, client, world }: Setting) {
     if (more.left || itself !== `${poison.length}\t${poison.length}`) problems.push("rescue: with the memory that the page says not everything gets stored");
     const before = await stack.crashes("app");
     await type("back", app + blocks[2]!);
-    for (const of of ["events", "logs"] as const) await send(of, 10, 200, soon());
+    for (const which of ["events", "logs"] as const) await send(which, 10, 200, soon());
     const back = await arrive(60);
     const killed = (await stack.crashes("app")) - before;
     say("back at 768 MB", `${back.left} new ones are missing after ${back.seconds} s, killed ${killed} times`);
@@ -288,10 +288,10 @@ async function run({ stack, client, world }: Setting) {
     const says = /THE LOG IS MISSING/.test(await stack.logs("app", 20_000));
     const kept = await stack.typed(`${app}docker run --rm --user 65532:65532 --volumes-from $app --entrypoint ls "$(docker inspect -f '{{.Image}}' "$(docker compose ps -q postgres)")" /data/log-stuck`).then((text) => text.trim().split("\n").filter(Boolean).length, () => 0);
     const lost = await allMissing();
-    for (const of of ["events", "logs"] as const) {
+    for (const which of ["events", "logs"] as const) {
       // This way loses what was not stored, as the page says. Only the rest counts from here.
-      known[of] = new Set([...known[of]].filter((id) => there[of].has(id)));
-      await send(of, 10, 200, soon());
+      known[which] = new Set([...known[which]].filter((id) => there[which].has(id)));
+      await send(which, 10, 200, soon());
     }
     const last = await arrive(60);
     say("after the last resort", `${lost} acknowledged ones are lost, as the page says; the app ${says ? "said" : "did not say"} THE LOG IS MISSING; ${kept} files in log-stuck; of those stored before and of new ones ${last.left} are missing after ${last.seconds} s`);
