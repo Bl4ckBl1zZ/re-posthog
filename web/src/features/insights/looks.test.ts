@@ -2,6 +2,7 @@ import { expect, test } from 'vitest'
 
 import type { TrendResult } from '@/charts'
 
+import { hideIn, storedHidden } from './hidden'
 import { customizationsOf, customize, customizeBy, hiddenOf, withLooks } from './looks'
 import { defaultQuery, drawnLike, type InsightQuery, runnable, type TrendsFilter } from './query'
 
@@ -69,8 +70,28 @@ test('any colour is drawn, and text that is none is not', () => {
   expect(colour('url(#x)')).toEqual({ slot: 6 })
 })
 
-test('a stored legend has its place only if it is switched on, and lines are straight unless told otherwise', () => {
-  expect(drawnLike({ showLegend: true, legendPosition: 'left', chartStyle: { curve: 'smooth' } })).toEqual({ smooth: true, legendPosition: 'left' })
-  expect(drawnLike({ legendPosition: 'left', chartStyle: null })).toEqual({ smooth: false })
-  expect(drawnLike({ showLegend: true, legendPosition: 'middle' })).toEqual({ smooth: false })
+test('a stored legend has its place only if it is switched on, and lines are curves unless told otherwise', () => {
+  expect(drawnLike({ showLegend: true, legendPosition: 'left', chartStyle: { curve: 'linear' } })).toEqual({ smooth: false, legendPosition: 'left' })
+  expect(drawnLike({ legendPosition: 'left', chartStyle: null })).toEqual({ smooth: true })
+  expect(drawnLike({ showLegend: true, legendPosition: 'middle' })).toEqual({ smooth: true })
+})
+
+test('boxes in the table keep what is hidden in the insight', () => {
+  const query = trends({ display: 'ActionsLineGraph' })
+  const [first, second] = plain.map((one) => `[${one.order},null]`)
+  const hidden = hideIn(query, plain, [second!])
+  expect(stored(hidden)).toEqual({ '{"series":1}': { assignmentBy: 'value', hidden: true } })
+  expect(storedHidden(hidden, plain)).toEqual([second])
+  expect(hideIn(hidden, plain, []).trendsFilter).toEqual({ display: 'ActionsLineGraph' })
+  expect(storedHidden(hideIn(hidden, plain, [first!]), plain)).toEqual([first])
+  // A single number has nothing to hide.
+  expect(storedHidden({ ...hidden, trendsFilter: { ...hidden.trendsFilter, display: 'BoldNumber' } }, plain)).toEqual([])
+})
+
+test('stickiness keeps its looks in a filter of its own', () => {
+  const query = defaultQuery('StickinessQuery')
+  const results = plain.map((one) => ({ ...one, days: [1, 2] })) as unknown as TrendResult[]
+  const next = customize(query, results, 0, { color: 'preset-3' })
+  expect(next.stickinessFilter).toEqual({ resultCustomizations: { '{"series":0}': { assignmentBy: 'value', color: 'preset-3' } } })
+  expect(next).not.toHaveProperty('trendsFilter')
 })

@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 
 import { readFunnel } from '@/charts/funnel'
 
-import { hiddenInFunnel, withFunnelColors, withStepColors } from './funnel-looks'
+import { chosenInFunnel, customizeFunnel, hiddenInFunnel, withFunnelColors, withHiddenValues, withStepColors } from './funnel-looks'
 
 const step = (order: number, breakdown_value: string | string[]) => ({ name: `Step ${order}`, order, count: 5, average_conversion_time: null, median_conversion_time: null, breakdown_value })
 const steps = [
@@ -36,4 +36,19 @@ test('hides the values that were hidden', () => {
   // One value has no legend to show it again.
   expect(hiddenInFunnel(filter, steps.slice(0, 1))).toEqual([])
   expect(hiddenInFunnel({}, steps)).toEqual([])
+})
+
+test('a colour is chosen and taken back under the same name', () => {
+  const value = { breakdown_value: 'Chrome' }
+  const red = customizeFunnel({ funnelVizType: 'steps' }, value, { color: 'preset-5' })
+  expect(chosenInFunnel(red, value)).toMatchObject({ color: 'preset-5' })
+  expect(customizeFunnel(red, value, { color: undefined })).toEqual({ funnelVizType: 'steps' })
+})
+
+test('hidden values are written in the list of PostHog, and the older form of them goes', () => {
+  const values = steps.map(([first]) => first!)
+  const next = withHiddenValues(filter, values, new Set(['[0,"Safari"]']))
+  expect(next.hiddenLegendBreakdowns).toEqual(['Safari'])
+  expect(hiddenInFunnel(next, steps)).toEqual(['[0,"Safari"]'])
+  expect(withHiddenValues(next, values, new Set())).not.toHaveProperty('hiddenLegendBreakdowns')
 })

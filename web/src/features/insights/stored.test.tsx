@@ -1,9 +1,10 @@
-import { act, cleanup } from '@testing-library/react'
+import { act, waitFor } from '@testing-library/react'
+import { Component, type ReactNode, useEffect, useState } from 'react'
 import { expect, test, vi } from 'vitest'
 
 import type { QueryNode } from '@/api/query'
 import { completeGroups, toGroups } from '@/components/property-filter/groups'
-import { renderWithData } from '@/testing/render'
+import { renderInProject } from '@/testing/render'
 
 import stored from '../../../../fixtures/insights/stored.json'
 import refused from '../../../../fixtures/insights/stored-refused.json'
@@ -65,23 +66,43 @@ function fieldsOf(value: unknown, path = ''): string[] {
 }
 const ofEachForm = [...new Map(insights.map((item) => [[...new Set(fieldsOf(item[1]))].sort().join(), item])).values()]
 
+/** Tells which editor broke, so that the others are still tried. */
+class Guard extends Component<{ onBreak: (error: unknown) => void; children: ReactNode }, { isBroken: boolean }> {
+  override state = { isBroken: false }
+  static getDerivedStateFromError() {
+    return { isBroken: true }
+  }
+  override componentDidCatch(error: unknown) {
+    this.props.onBreak(error)
+  }
+  override render() {
+    return this.state.isBroken ? null : this.props.children
+  }
+}
+
 test('the editor shows every form of query, and changes nothing by itself', async () => {
   const wrong: string[] = []
   const onChange = vi.fn()
-  const editor = (id: string, query: InsightQuery) => <QueryEditor key={id} teamId={1} query={query} onChange={onChange} />
+  const show: { next?: (index: number) => void } = {}
   // One page for all, as a page for each would take minutes.
-  let page: ReturnType<typeof renderWithData> | null = null
-  for (const [index, [id, query]] of ofEachForm.entries()) {
+  function Editors() {
+    const [index, setIndex] = useState(0)
+    useEffect(() => {
+      show.next = setIndex
+    }, [])
+    const [id, query] = ofEachForm[index]!
+    return (
+      <Guard key={id} onBreak={(error) => wrong.push(`${id}: ${String(error).slice(0, 200)}`)}>
+        <QueryEditor teamId={1} query={query} onChange={onChange} />
+      </Guard>
+    )
+  }
+  renderInProject(<Editors />)
+  await waitFor(() => expect(show.next).toBeDefined())
+  for (const [index, [id]] of ofEachForm.entries()) {
     // Without a pause nothing is freed, and the test needs more than 2 GB.
-    if (index % 20 === 19) await act(() => new Promise((done) => setTimeout(done)))
-    try {
-      if (page) page.rerender(editor(id, query))
-      else page = renderWithData(editor(id, query))
-    } catch (error) {
-      wrong.push(`${id}: ${String(error).slice(0, 200)}`)
-      cleanup()
-      page = null
-    }
+    if (index % 20 === 19) await act(() => new Promise<void>((done) => setTimeout(done)))
+    act(() => show.next?.(index))
     if (onChange.mock.calls.length > 0) wrong.push(`${id} was changed`)
     onChange.mockClear()
   }
