@@ -353,7 +353,8 @@ export function BreakdownTile({ place, label, choices, splits, withGraph = false
   const graphs = search.graphs?.split(',') ?? []
   const asGraph = withGraph && graphs.includes(place)
   useExported(breakdown.title, table)
-  const insight = asGraph && breakdown.property ? graphOf(breakdown, search) : insightOf(breakdown, search)
+  const query = asGraph && breakdown.property ? graphOf(breakdown, search) : insightOf(breakdown, search)
+  const insight = query ? newInsightLink(teamId, query, { name: breakdown.title }) : undefined
   const show = (graph: boolean) => {
     const rest = graphs.filter((one) => one !== place)
     change({ graphs: (graph ? [...rest, place] : rest).join(',') || undefined })
@@ -391,7 +392,7 @@ export function BreakdownTile({ place, label, choices, splits, withGraph = false
       buttons={
         <>
           <CopyTable title={breakdown.title} table={table} />
-          {insight && <InsightLink href={newInsightLink(teamId, insight, { name: breakdown.title })} />}
+          {insight !== undefined && <InsightLink href={insight} />}
           {breakdown.id !== 'Map' && <MoreButton title={breakdown.title} onClick={() => setLarge(true)} />}
         </>
       }
@@ -400,7 +401,7 @@ export function BreakdownTile({ place, label, choices, splits, withGraph = false
         <BreakdownContent breakdown={breakdown} search={search} place={place} asGraph={asGraph} onTable={setTable} />
       </WhenSeen>
       {isLarge && (
-        <LargeView title={breakdown.title} onClose={() => setLarge(false)}>
+        <LargeView title={breakdown.title} insight={insight} onClose={() => setLarge(false)}>
           {(onTable) => <BreakdownContent isLarge breakdown={breakdown} search={search} place={place} asGraph={asGraph} onTable={onTable} />}
         </LargeView>
       )}
@@ -414,7 +415,8 @@ export function SingleTile({ breakdown, search, isFixed = false, className }: { 
   const [table, setTable] = useState<TileTable | null>(null)
   const [isLarge, setLarge] = useState(false)
   useExported(breakdown.title, table)
-  const insight = insightOf(breakdown, search)
+  const query = insightOf(breakdown, search)
+  const insight = query ? newInsightLink(teamId, query, { name: breakdown.title }) : undefined
   const content = { breakdown, search, isFixed }
   return (
     <WebTile
@@ -424,7 +426,7 @@ export function SingleTile({ breakdown, search, isFixed = false, className }: { 
       buttons={
         <>
           <CopyTable title={breakdown.title} table={table} />
-          {insight && <InsightLink href={newInsightLink(teamId, insight, { name: breakdown.title })} />}
+          {insight !== undefined && <InsightLink href={insight} />}
           <MoreButton title={breakdown.title} onClick={() => setLarge(true)} />
         </>
       }
@@ -433,7 +435,7 @@ export function SingleTile({ breakdown, search, isFixed = false, className }: { 
         <BreakdownContent {...content} onTable={setTable} />
       </WhenSeen>
       {isLarge && (
-        <LargeView title={breakdown.title} withFilters={!isFixed} onClose={() => setLarge(false)}>
+        <LargeView title={breakdown.title} withFilters={!isFixed} insight={insight} onClose={() => setLarge(false)}>
           {(onTable) => <BreakdownContent isLarge {...content} onTable={onTable} />}
         </LargeView>
       )}

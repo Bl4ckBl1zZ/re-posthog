@@ -5,7 +5,7 @@ import { FilterBar } from '@/components/filter-bar'
 
 import type { TileTable } from './exports'
 import { rangeOf } from './search'
-import { CopyTable } from './tile'
+import { CopyTable, InsightLink } from './tile'
 import { useWebState } from './use-search'
 import { WideDialog } from './wide-dialog'
 
@@ -13,12 +13,14 @@ interface LargeViewProps {
   title: string
   /** A report is about one page, which stays. */
   withFilters?: boolean
+  /** The same question in the editor of insights. */
+  insight?: string | undefined
   onClose: () => void
   children: (onTable: (table: TileTable | null) => void) => ReactNode
 }
 
 /** One tile over the page, with everything in it. Its dates and filters are those of the page. */
-export function LargeView({ title, withFilters = true, onClose, children }: LargeViewProps) {
+export function LargeView({ title, withFilters = true, insight, onClose, children }: LargeViewProps) {
   const { search, change } = useWebState()
   const [table, setTable] = useState<TileTable | null>(null)
   return (
@@ -42,6 +44,11 @@ export function LargeView({ title, withFilters = true, onClose, children }: Larg
           </span>
         </div>
         <div className="min-w-0 rounded-md border border-line bg-surface">{children(setTable)}</div>
+        {insight !== undefined && (
+          <div className="flex justify-end">
+            <InsightLink href={insight} />
+          </div>
+        )}
       </div>
     </WideDialog>
   )

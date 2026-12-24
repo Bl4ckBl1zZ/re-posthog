@@ -206,6 +206,7 @@ function ChartTile() {
   const [table, setTable] = useState<TileTable | null>(null)
   const [isLarge, setLarge] = useState(false)
   const chart = chartOf(search)
+  const insight = newInsightLink(teamId, chart.query(search), { name: chart.title })
   useExported(chart.title, table)
   return (
     <WebTile
@@ -215,14 +216,14 @@ function ChartTile() {
       buttons={
         <>
           <CopyTable title={chart.title} table={table} />
-          <InsightLink href={newInsightLink(teamId, chart.query(search), { name: chart.title })} />
+          <InsightLink href={insight} />
           <MoreButton title={chart.title} onClick={() => setLarge(true)} />
         </>
       }
     >
       <VisitsChart chart={chart} search={search} height={300} onTable={setTable} />
       {isLarge && (
-        <LargeView title={chart.title} onClose={() => setLarge(false)}>
+        <LargeView title={chart.title} insight={insight} onClose={() => setLarge(false)}>
           {(onTable) => <VisitsChart chart={chart} search={search} height={520} onTable={onTable} />}
         </LargeView>
       )}
