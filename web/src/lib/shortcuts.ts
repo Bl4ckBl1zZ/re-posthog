@@ -1,7 +1,7 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react'
 
 export interface Shortcut {
-  /** `mod+n`, `shift+r`, `/`, or one after the other: `g then d`. */
+  /** `mod+n`, `shift+r`, `/`, or any number one after the other: `g then d`, `s then q then l`. */
   keys: string
   label: string
   group: string
@@ -11,9 +11,9 @@ export interface Shortcut {
 /** The last one is the innermost: a part of a page wins over the page, and that over the frame. */
 let shortcuts: readonly Shortcut[] = []
 const listeners = new Set<() => void>()
-/** How long the second key may take. */
+/** How long the next key may take. */
 const PATIENCE = 1500
-let started: { stroke: string; until: number } | null = null
+let started: { strokes: string[]; until: number } | null = null
 
 const isMac = () => /Mac|iPhone|iPad/.test(navigator.userAgent)
 
@@ -61,17 +61,22 @@ function onKeyDown(event: KeyboardEvent) {
   // Control on a Mac, and the Windows key elsewhere, belong to the system.
   if (isMac() ? event.ctrlKey : event.metaKey) return
   const stroke = strokeOf(event)
-  const first = started && started.until > Date.now() ? started.stroke : null
+  const strokes = [...(started && started.until > Date.now() ? started.strokes : []), stroke]
   started = null
-  const newestFirst = shortcuts.toReversed()
-  const found =
-    (first !== null && newestFirst.find(({ keys }) => strokesOf(keys).join(' ') === `${first} ${stroke}`)) ||
-    newestFirst.find(({ keys }) => normalize(keys) === stroke && !/\sthen\s/i.test(keys))
-  if (found) {
-    event.preventDefault()
-    found.run()
-  } else if (shortcuts.some(({ keys }) => strokesOf(keys).length > 1 && strokesOf(keys)[0] === stroke)) {
-    started = { stroke, until: Date.now() + PATIENCE }
+  const newestFirst = shortcuts.toReversed().map((shortcut) => ({ shortcut, line: strokesOf(shortcut.keys).join(' ') }))
+  // What was pressed before counts as long as it leads somewhere. Else the last keys begin anew.
+  for (let from = 0; from < strokes.length; from += 1) {
+    const line = strokes.slice(from).join(' ')
+    const found = newestFirst.find((one) => one.line === line)
+    if (found) {
+      event.preventDefault()
+      found.shortcut.run()
+      return
+    }
+    if (newestFirst.some((one) => one.line.startsWith(`${line} `))) {
+      started = { strokes: strokes.slice(from), until: Date.now() + PATIENCE }
+      return
+    }
   }
 }
 
