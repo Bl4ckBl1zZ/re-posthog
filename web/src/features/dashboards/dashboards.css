@@ -1,22 +1,77 @@
 @import 'react-grid-layout/css/styles.css';
 
+/* The place that a tile falls to while it is dragged. */
 .dashboard-grid .react-grid-item.react-grid-placeholder {
+  border: 2px dashed var(--color-accent);
   border-radius: var(--radius-lg);
-  background: var(--color-accent);
+  background: var(--color-accent-soft);
+  opacity: 0.7;
 }
 .dashboard-grid .react-grid-item > .react-resizable-handle {
-  z-index: 1;
-  opacity: 1;
+  z-index: 2;
 }
 .dashboard-grid .react-grid-item > .react-resizable-handle::after {
   border-color: var(--color-muted);
 }
+/* The whole edge can be pulled, not only its middle. */
+.dashboard-grid .react-grid-item > .react-resizable-handle-e,
+.dashboard-grid .react-grid-item > .react-resizable-handle-w {
+  top: 24px;
+  height: calc(100% - 48px);
+  width: 8px;
+  margin-top: 0;
+  transform: none;
+}
+.dashboard-grid .react-grid-item > .react-resizable-handle-s {
+  left: 24px;
+  width: calc(100% - 48px);
+  height: 8px;
+  margin-left: 0;
+  transform: none;
+}
+.dashboard-grid .react-grid-item > .react-resizable-handle-e::after,
+.dashboard-grid .react-grid-item > .react-resizable-handle-w::after {
+  top: calc(50% - 10px);
+  right: 2px;
+  bottom: auto;
+  width: 0;
+  height: 20px;
+  border-bottom: 0;
+}
+.dashboard-grid .react-grid-item > .react-resizable-handle-s::after {
+  left: calc(50% - 10px);
+  right: auto;
+  bottom: 2px;
+  width: 20px;
+  height: 0;
+  border-right: 0;
+}
 .dashboard-grid[data-editing] .dashboard-tile-handle {
   cursor: grab;
+}
+.dashboard-grid .react-draggable-dragging .dashboard-tile-handle {
+  cursor: grabbing;
+}
+/* A place to drop a tile in a group that has none. */
+.dashboard-grid-empty .react-grid-layout {
+  min-height: 96px;
+}
+.dashboard-tile-grip {
+  opacity: 0;
+}
+section:hover > .dashboard-tile-corner .dashboard-tile-grip,
+section:focus-within > .dashboard-tile-corner .dashboard-tile-grip {
+  opacity: 1;
 }
 @media (prefers-reduced-motion: reduce) {
   .react-grid-layout,
   .dashboard-grid .react-grid-item {
     transition: none;
+  }
+}
+@media print {
+  /* A tile is not cut by the end of a page where that can be avoided. */
+  .dashboard-grid .react-grid-item {
+    break-inside: avoid;
   }
 }

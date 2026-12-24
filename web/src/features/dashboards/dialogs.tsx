@@ -11,119 +11,36 @@ import { ConfirmDialog, Dialog, DialogActions } from '@/components/dialog'
 import { Field, TextArea, TextField } from '@/components/field'
 import { Form } from '@/components/form'
 import { Badge } from '@/components/badge'
-import { RadioGroup } from '@/components/radio-group'
+import { Menu, MenuItem } from '@/components/menu'
 import { Select } from '@/components/select'
-import { EmptyState, ErrorState, LoadingState } from '@/components/states'
+import { EmptyState } from '@/components/states'
 import { Switch } from '@/components/switch'
 import { DataTable } from '@/components/table'
 import { TimeAgo } from '@/components/time'
 import { toast } from '@/components/toast'
+import { newInsightLink } from '@/features/insights/links'
+import { defaultQuery, type InsightKind } from '@/features/insights/query'
 import { useSettled } from '@/lib/use-settled'
 
 import {
-  createDashboard,
-  type Dashboard,
+  copyDashboardToProject,
   dashboardsKey,
   dashboardsQuery,
-  deletedDashboardsQuery,
   type DashboardSummary,
-  type DashboardTemplate,
+  deletedDashboardsQuery,
   insightsQuery,
   type InsightSummary,
-  type NewDashboard,
   restoreDashboards,
-  templatesQuery,
   type TileButton,
+  type TileInsight,
 } from './api'
 import { insightName, kindOf } from './names'
+import { useCreate } from './new-dashboard'
+import { useOtherProjects } from './templates-dialog'
 
 interface OpenProps {
   open: boolean
   onClose: () => void
-}
-
-/** Makes a dashboard and goes to it. */
-function useCreate(onDone: () => void) {
-  const teamId = useTeamId()
-  const client = useQueryClient()
-  const navigate = useNavigate()
-  return useMutation({
-    mutationFn: (body: NewDashboard) => createDashboard(teamId, body),
-    onSuccess: async ({ id }) => {
-      void client.invalidateQueries({ queryKey: dashboardsKey(teamId) })
-      onDone()
-      await navigate({ to: '/project/$teamId/dashboard/$dashboardId', params: { teamId, dashboardId: id } })
-    },
-  })
-}
-
-const BLANK = 'blank'
-
-export function NewDashboardDialog({ open, onClose }: OpenProps) {
-  const teamId = useTeamId()
-  const templates = useQuery({ ...templatesQuery(teamId), enabled: open })
-  const [chosen, setChosen] = useState(BLANK)
-  const create = useCreate(onClose)
-  const template = templates.data?.results.find(({ id }) => id === chosen)
-  const variables = template?.variables ?? []
-  return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()} title="New dashboard">
-      <Form<Record<string, string>>
-        error={create.error}
-        onSubmit={({ name = '', template: _, ...events }) => {
-          if (!template) return create.mutate({ name })
-          const picked = variables.flatMap(({ id }) => {
-            const event = events[`event ${id}`]?.trim()
-            return event ? [[id, { kind: 'EventsNode', event, name: event, math: 'dau' }] as const] : []
-          })
-          create.mutate({
-            ...(name !== '' && { name }),
-            use_template: template.id,
-            template_variables: Object.fromEntries(picked),
-          })
-        }}
-      >
-        {templates.error && <ErrorState error={templates.error} onRetry={() => void templates.refetch()} />}
-        <RadioGroup
-          label="Start with"
-          name="template"
-          value={chosen}
-          onChange={setChosen}
-          options={[
-            { value: BLANK, label: 'An empty dashboard' },
-            ...(templates.data?.results ?? []).map(({ id, template_name, dashboard_description }: DashboardTemplate) => ({
-              value: id,
-              label: template_name,
-              hint: dashboard_description,
-            })),
-          ]}
-        />
-        {variables.map(({ id, name, description, default: usual }) => (
-          <TextField
-            key={`${chosen} ${id}`}
-            label={`Event: ${name}`}
-            name={`event ${id}`}
-            defaultValue={usual?.event ?? ''}
-            hint={description}
-          />
-        ))}
-        <TextField
-          key={chosen}
-          label="Name"
-          name="name"
-          required
-          maxLength={400}
-          defaultValue={template?.template_name ?? ''}
-        />
-        <DialogActions>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary" loading={create.isPending}>
-            Create dashboard
-          </Button>
-        </DialogActions>
-      </Form>
-    </Dialog>
-  )
 }
 
 export function DuplicateDialog({ dashboard, open, onClose }: OpenProps & { dashboard: Pick<DashboardSummary, 'id' | 'name'> }) {
@@ -146,73 +63,6 @@ export function DuplicateDialog({ dashboard, open, onClose }: OpenProps & { dash
           <Button onClick={onClose}>Cancel</Button>
           <Button type="submit" variant="primary" loading={create.isPending}>
             Duplicate
-          </Button>
-        </DialogActions>
-      </Form>
-    </Dialog>
-  )
-}
-
-/** Comma-separated names, as the server keeps them. */
-const toTags = (text: string) => [...new Set(text.split(',').map((tag) => tag.trim().toLowerCase()))].filter((tag) => tag !== '')
-
-interface DetailsDialogProps extends OpenProps {
-  dashboard: Dashboard
-  pending: boolean
-  error: Error | null
-  onSave: (change: { name?: string; description?: string; tags?: string[] }) => void
-}
-
-export function DetailsDialog({ dashboard, pending, error, onSave, open, onClose }: DetailsDialogProps) {
-  return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()} title="Name, description and tags">
-      <Form<{ name: string; description: string; tags: string }>
-        error={error}
-        onSubmit={({ name, description, tags }) => {
-          const next = toTags(tags)
-          // Only what was changed, or the edits of a colleague are undone.
-          onSave({
-            ...(name !== dashboard.name && { name }),
-            ...(description !== dashboard.description && { description }),
-            ...(next.join() !== dashboard.tags.join() && { tags: next }),
-          })
-        }}
-      >
-        <TextField label="Name" name="name" required maxLength={400} defaultValue={dashboard.name} />
-        <Field label="Description" name="description">
-          <TextArea defaultValue={dashboard.description} rows={3} />
-        </Field>
-        <TextField label="Tags" name="tags" defaultValue={dashboard.tags.join(', ')} hint="With commas between them." />
-        <DialogActions>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary" loading={pending}>
-            Save
-          </Button>
-        </DialogActions>
-      </Form>
-    </Dialog>
-  )
-}
-
-interface TextDialogProps extends OpenProps {
-  body: string
-  isNew: boolean
-  pending: boolean
-  error: Error | null
-  onSave: (body: string) => void
-}
-
-export function TextDialog({ body, isNew, pending, error, onSave, open, onClose }: TextDialogProps) {
-  return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()} title={isNew ? 'Add text' : 'Edit text'}>
-      <Form<{ body: string }> error={error} onSubmit={({ body: next }) => onSave(next)}>
-        <Field label="Text" name="body" hint="Markdown: # heading, **bold**, *italic*, - list, [link](https://…)">
-          <TextArea defaultValue={body} rows={8} required maxLength={4000} />
-        </Field>
-        <DialogActions>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary" loading={pending}>
-            {isNew ? 'Add text' : 'Save'}
           </Button>
         </DialogActions>
       </Form>
@@ -402,58 +252,207 @@ export function GroupDialog({ title, pending, error, onSave, open, onClose }: Gr
   )
 }
 
+const NEW_KINDS: { label: string; kind: InsightKind | 'sql' }[] = [
+  { label: 'Trend', kind: 'TrendsQuery' },
+  { label: 'Funnel', kind: 'FunnelsQuery' },
+  { label: 'Retention', kind: 'RetentionQuery' },
+]
+const MORE_KINDS: typeof NEW_KINDS = [
+  { label: 'Paths', kind: 'PathsQuery' },
+  { label: 'Stickiness', kind: 'StickinessQuery' },
+  { label: 'Lifecycle', kind: 'LifecycleQuery' },
+  { label: 'SQL', kind: 'sql' },
+]
+
 interface AddInsightDialogProps extends OpenProps {
+  dashboardId: number
   present: ReadonlySet<number>
   onAdd: (insight: InsightSummary) => void
+  onRemove: (insight: InsightSummary) => void
   pending: boolean
 }
 
-export function AddInsightDialog({ open, onClose, present, onAdd, pending }: AddInsightDialogProps) {
+/** Puts insights on a dashboard: a new one, or those that are there already. */
+export function AddInsightDialog({ open, onClose, dashboardId, present, onAdd, onRemove, pending }: AddInsightDialogProps) {
   const teamId = useTeamId()
+  const navigate = useNavigate()
   const [search, setSearch] = useState('')
   const insights = useQuery({ ...insightsQuery(teamId, useSettled(search.trim())), enabled: open })
-  const rows = insights.data?.results
+  const make = (kind: InsightKind | 'sql') => {
+    const query = kind === 'sql' ? { kind: 'HogQLQuery', query: '' } : defaultQuery(kind)
+    onClose()
+    void navigate({ href: newInsightLink(teamId, query, { dashboard: dashboardId }) })
+  }
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()} title="Add an insight">
-      <div className="flex flex-col gap-3">
-        <TextField label="Search insights" value={search} onValueChange={setSearch} />
-        {insights.error ? (
-          <ErrorState error={insights.error} onRetry={() => void insights.refetch()} />
-        ) : !rows ? (
-          <LoadingState />
-        ) : rows.length === 0 ? (
-          <EmptyState title="No insights found">Make one under Insights first, then add it here.</EmptyState>
-        ) : (
-          <ul className="flex flex-col rounded-md border border-line">
-            {rows.map((insight) => {
-              const name = insightName(insight)
-              return (
-                <li key={insight.id} className="flex items-center gap-2 border-b border-line px-3 py-1.5 last:border-0">
-                  <span className="min-w-0 flex-1 truncate" title={name}>
-                    {name}
-                  </span>
-                  <Badge>{kindOf(insight.query)}</Badge>
-                  {present.has(insight.id) ? (
-                    <span className="flex h-7 items-center gap-1 px-2 text-xs text-muted">
-                      <Check size={14} aria-hidden /> Added
-                    </span>
-                  ) : (
-                    <Button
-                      size="sm"
-                      aria-label={`Add ${name}`}
-                      icon={<Plus size={14} aria-hidden />}
-                      disabled={pending}
-                      onClick={() => onAdd(insight)}
-                    >
-                      Add
-                    </Button>
-                  )}
-                </li>
-              )
-            })}
-          </ul>
-        )}
+    <Dialog open={open} size="lg" onOpenChange={(next) => !next && onClose()} title="Add insight to dashboard">
+      <div className="flex flex-col gap-4">
+        <section aria-label="Create a new insight" className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-sunken p-3">
+          <div className="min-w-48 flex-1">
+            <h3 className="font-medium">Create a new insight</h3>
+            <p className="text-muted">Once it is saved, it is on this dashboard.</p>
+          </div>
+          {NEW_KINDS.map(({ label, kind }) => (
+            <Button key={kind} onClick={() => make(kind)}>
+              {label}
+            </Button>
+          ))}
+          <Menu align="end" trigger={<Button>More</Button>}>
+            {MORE_KINDS.map(({ label, kind }) => (
+              <MenuItem key={kind} onSelect={() => make(kind)}>
+                {label}
+              </MenuItem>
+            ))}
+          </Menu>
+        </section>
+        <TextField label="Search insights" value={search} onValueChange={setSearch} placeholder="Name, description or tag" />
+        <DataTable<InsightSummary>
+          label="Saved insights"
+          rows={insights.data?.results}
+          rowKey={({ id }) => id}
+          error={insights.error}
+          onRetry={() => void insights.refetch()}
+          empty={<EmptyState title="No insights found">{search.trim() === '' ? 'Create the first one above.' : 'Try another word, or create it above.'}</EmptyState>}
+          columns={[
+            {
+              id: 'name',
+              header: 'Name',
+              cell: (insight) => (
+                <span className="flex flex-col">
+                  <span className="font-medium wrap-anywhere">{insightName(insight)}</span>
+                  {insight.description && <span className="line-clamp-2 text-muted">{insight.description}</span>}
+                </span>
+              ),
+            },
+            { id: 'kind', header: 'Type', belowOnPhone: true, cell: ({ query }) => <Badge>{kindOf(query)}</Badge> },
+            { id: 'changed', header: 'Last changed', belowOnPhone: true, cell: ({ last_modified_at }) => <TimeAgo value={last_modified_at} /> },
+            {
+              id: 'add',
+              header: 'Actions',
+              hideHeader: true,
+              align: 'right',
+              cell: (insight) =>
+                present.has(insight.id) ? (
+                  <Button size="sm" aria-label={`Remove ${insightName(insight)}`} icon={<Check size={14} aria-hidden />} disabled={pending} onClick={() => onRemove(insight)}>
+                    Added
+                  </Button>
+                ) : (
+                  <Button size="sm" aria-label={`Add ${insightName(insight)}`} icon={<Plus size={14} aria-hidden />} disabled={pending} onClick={() => onAdd(insight)}>
+                    Add
+                  </Button>
+                ),
+            },
+          ]}
+        />
       </div>
+    </Dialog>
+  )
+}
+
+interface RenameTileDialogProps {
+  insight: TileInsight
+  pending: boolean
+  error: Error | null
+  onSave: (change: { name?: string; description?: string }) => void
+  onClose: () => void
+}
+
+/** The name of the insight itself, so it is the same everywhere. */
+export function RenameTileDialog({ insight, pending, error, onSave, onClose }: RenameTileDialogProps) {
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()} title="Rename insight" description="The insight has this name everywhere, also on other dashboards.">
+      <Form<{ name: string; description: string }>
+        error={error}
+        onSubmit={({ name, description }) => {
+          const change = { ...(name !== insight.name && { name }), ...(description !== insight.description && { description }) }
+          if (Object.keys(change).length === 0) onClose()
+          else onSave(change)
+        }}
+      >
+        <TextField label="Name" name="name" autoFocus maxLength={400} defaultValue={insight.name} placeholder={insightName(insight)} />
+        <Field label="Description" name="description">
+          <TextArea defaultValue={insight.description} rows={3} />
+        </Field>
+        <DialogActions>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button type="submit" variant="primary" loading={pending}>
+            Save
+          </Button>
+        </DialogActions>
+      </Form>
+    </Dialog>
+  )
+}
+
+interface DeleteInsightDialogProps {
+  insight: TileInsight
+  /** The one that is open, which needs no word. */
+  dashboardId: number
+  pending: boolean
+  error: Error | null
+  onConfirm: () => void
+  onClose: () => void
+}
+
+/** Deletes the insight of a tile, and says where else it is shown. */
+export function DeleteInsightDialog({ insight, dashboardId, pending, error, onConfirm, onClose }: DeleteInsightDialogProps) {
+  const others = (insight.dashboard_tiles ?? []).filter((tile) => tile.dashboard_id !== dashboardId)
+  const { data } = useQuery({ ...dashboardsQuery(useTeamId()), enabled: others.length > 0 })
+  const nameOf = (id: number) => data?.results.find((item) => item.id === id)?.name || `dashboard ${id}`
+  return (
+    <ConfirmDialog
+      open
+      onOpenChange={(open) => !open && onClose()}
+      title="Delete insight everywhere?"
+      confirmLabel="Delete insight"
+      pending={pending}
+      error={error}
+      onConfirm={onConfirm}
+    >
+      <p>{insightName(insight)} is deleted, not only taken off this dashboard.</p>
+      {others.length > 0 && (
+        <>
+          <p className="mt-2">It disappears from these dashboards too:</p>
+          <ul className="list-disc pl-5">
+            {others.map(({ id, dashboard_id }) => (
+              <li key={id} className="wrap-anywhere">
+                {nameOf(dashboard_id)}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </ConfirmDialog>
+  )
+}
+
+/** Makes the same dashboard in another project. */
+export function CopyToProjectDialog({ dashboard, onClose }: { dashboard: Pick<DashboardSummary, 'id' | 'name'>; onClose: () => void }) {
+  const teamId = useTeamId()
+  const navigate = useNavigate()
+  const projects = useOtherProjects()
+  const [target, setTarget] = useState<string | null>(null)
+  const copy = useMutation({
+    mutationFn: (to: number) => copyDashboardToProject(teamId, dashboard.id, to),
+    onSuccess: async ({ id }, to) => {
+      onClose()
+      toast.success('The dashboard was copied', 'This is the new one, in the other project.')
+      await navigate({ to: '/project/$teamId/dashboard/$dashboardId', params: { teamId: to, dashboardId: id } })
+    },
+  })
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()} title="Copy to another project" description={`Copies ${dashboard.name || 'this dashboard'} with its insights, texts and lists.`}>
+      <Form error={copy.error} onSubmit={() => target !== null && copy.mutate(Number(target))}>
+        <Field label="Project">
+          <Combobox options={projects} value={target} onChange={setTarget} />
+        </Field>
+        <p className="text-muted">Cohorts and actions belong to a project. Insights that use them have to be changed there.</p>
+        <DialogActions>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button type="submit" variant="primary" disabled={target === null} loading={copy.isPending}>
+            Copy
+          </Button>
+        </DialogActions>
+      </Form>
     </Dialog>
   )
 }

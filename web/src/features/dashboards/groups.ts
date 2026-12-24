@@ -10,8 +10,11 @@ export interface Band {
   places: Placed[]
 }
 
-/** Below each other in the order of their first tiles, or one tab for each group. */
-export function bandsOf(places: readonly Placed[], tiles: readonly Pick<Tile, 'id' | 'group_key'>[], tabs = false): Band[] {
+/**
+ * Below each other in the order of their first tiles, or one tab for each group. `empty` are groups that are shown
+ * without a tile too, at the end.
+ */
+export function bandsOf(places: readonly Placed[], tiles: readonly Pick<Tile, 'id' | 'group_key'>[], tabs = false, empty: readonly string[] = []): Band[] {
   const groups = new Map(tiles.map(({ id, group_key }) => [id, group_key ?? null]))
   const bands: Band[] = []
   let loose = 0
@@ -25,9 +28,11 @@ export function bandsOf(places: readonly Placed[], tiles: readonly Pick<Tile, 'i
     }
     band.places.push(place)
   }
+  for (const group of empty) if (!bands.some((band) => band.group === group)) bands.push({ key: `group ${group}`, group, places: [] })
   // The first tab is the one that is open, and that is for the groups somebody has made.
   if (tabs) bands.sort((a, b) => Number(a.group === null) - Number(b.group === null))
   return bands.map((band) => {
+    if (band.places.length === 0) return band
     const top = Math.min(...band.places.map(({ y }) => y))
     return { ...band, places: band.places.map((place) => ({ ...place, y: place.y - top })) }
   })
@@ -41,6 +46,17 @@ export function stack(bands: readonly Band[]): Placed[] {
     top += Math.max(0, ...places.map(({ y, h }) => y + h))
     return places.map((place) => ({ ...place, y: place.y + start }))
   })
+}
+
+/** The same bands with one group a place further up or down. Tiles without a group in between count as one place. */
+export function moveBand(bands: readonly Band[], key: string, step: -1 | 1): Band[] {
+  const at = bands.findIndex((band) => band.key === key)
+  const to = at + step
+  if (at < 0 || to < 0 || to >= bands.length) return [...bands]
+  const next = [...bands]
+  const [band] = next.splice(at, 1)
+  next.splice(to, 0, band!)
+  return next
 }
 
 /** What is stored can come from another server, so nothing is taken for granted. */

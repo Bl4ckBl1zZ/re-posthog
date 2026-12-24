@@ -1,33 +1,47 @@
 import './dashboards.css'
 
 import type { ReactNode } from 'react'
-import { GridLayout, useContainerWidth } from 'react-grid-layout'
+import { type EventCallback, GridLayout, horizontalCompactor, noCompactor, useContainerWidth, verticalCompactor } from 'react-grid-layout'
 
+import type { Compaction } from './api'
 import { COLUMNS, GAP, heightOf, inOrder, type Placed, ROW_HEIGHT } from './layout'
 
 /** Narrower than this, tiles stand below each other. */
 const NARROW = 720
+/** What is there to be used or selected does not move the tile. */
+const NOT_BY = 'a,button,input,textarea,select,table,p,li,h2,h3,h4,[role=heading],[role=textbox],[contenteditable=true]'
+
+const COMPACTORS = { vertical: verticalCompactor, horizontal: horizontalCompactor, stable: noCompactor }
 
 interface TileGridProps {
   places: readonly Placed[]
   /** Lets people drag and resize. Not on narrow screens, where the order is that of the wide one. */
   editing?: boolean
+  gap?: number
+  compaction?: Compaction
+  /** Called once, when a tile was let go. */
   onChange?: (places: Placed[]) => void
+  onStart?: () => void
+  /** The name of the grid, so that tiles can be dragged from one to another. */
+  transfer?: string | undefined
   children: (id: number) => ReactNode
 }
 
-export function TileGrid({ places, editing = false, onChange, children }: TileGridProps) {
+export function TileGrid({ places, editing = false, gap = GAP, compaction = 'vertical', onChange, onStart, transfer, children }: TileGridProps) {
   const { width, mounted, containerRef } = useContainerWidth()
   const isNarrow = width < NARROW
   const canMove = editing && !isNarrow
+  const compactor = COMPACTORS[compaction]
+  const stop: EventCallback = (layout) => {
+    if (canMove) onChange?.(compactor.compact(layout, COLUMNS).map(({ i, x, y, w, h }) => ({ id: Number(i), x, y, w, h })))
+  }
   return (
-    // The page must not get shorter while the last tile is made smaller: it would scroll under the pointer.
-    <div ref={containerRef} className={canMove ? 'dashboard-grid pb-[60vh]' : 'dashboard-grid'} data-editing={canMove || undefined}>
+    <div ref={containerRef} className="dashboard-grid" data-editing={canMove || undefined}>
       {!mounted ? null : isNarrow ? (
-        <div className="flex flex-col gap-4">
+        <div className="flex flex-col" style={{ gap }}>
           {inOrder(places).map(({ id, h }) => (
             // The lowest tiles are for one line of text, which can take several here.
-            <div key={id} {...(h > 1 && { style: { height: heightOf(h) } })}>
+            <div key={id} data-tile={id} {...(h > 1 && { style: { height: heightOf(h, gap) } })}>
               {children(id)}
             </div>
           ))}
@@ -36,16 +50,20 @@ export function TileGrid({ places, editing = false, onChange, children }: TileGr
         <GridLayout
           width={width}
           layout={places.map(({ id, ...box }) => ({ i: String(id), ...box, minW: 2, minH: 1 }))}
-          gridConfig={{ cols: COLUMNS, rowHeight: ROW_HEIGHT, margin: [GAP, GAP], containerPadding: [0, 0] }}
-          dragConfig={{ enabled: canMove, handle: '.dashboard-tile-handle', cancel: 'button,a,input' }}
-          resizeConfig={{ enabled: canMove, handles: ['se'] }}
-          onLayoutChange={(layout) => {
-            // Also called after the first drawing, when nobody has moved anything.
-            if (canMove) onChange?.(layout.map(({ i, x, y, w, h }) => ({ id: Number(i), x, y, w, h })))
-          }}
+          gridConfig={{ cols: COLUMNS, rowHeight: ROW_HEIGHT, margin: [gap, gap], containerPadding: [0, 0] }}
+          dragConfig={{ enabled: canMove, bounded: false, handle: '.dashboard-tile-handle', cancel: NOT_BY }}
+          resizeConfig={{ enabled: canMove, handles: ['s', 'e', 'se', 'w', 'sw'] }}
+          compactor={compactor}
+          onDragStart={() => onStart?.()}
+          onResizeStart={() => onStart?.()}
+          onDragStop={stop}
+          onResizeStop={stop}
+          {...(transfer !== undefined && canMove && { transferConfig: { gridId: transfer } })}
         >
           {inOrder(places).map(({ id }) => (
-            <div key={id}>{children(id)}</div>
+            <div key={id} data-tile={id}>
+              {children(id)}
+            </div>
           ))}
         </GridLayout>
       )}

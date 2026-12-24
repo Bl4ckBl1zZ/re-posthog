@@ -451,18 +451,20 @@ function LogsPart({ teamId, config, change }: PartProps) {
 
 interface Kind {
   description: string
+  /** The part of the app that it is about. */
+  product: string
   read: (config: Config) => Settings<unknown>
   Part: (props: PartProps) => ReactNode
 }
 
 const KINDS: Record<string, Kind> = {
-  session_replay_list: { description: 'Recordings of sessions', read: readRecordings, Part: RecordingsPart },
-  error_tracking_list: { description: 'Issues of error tracking', read: readIssues, Part: IssuesPart },
-  activity_events_list: { description: 'Single events with their persons', read: readEvents, Part: EventsPart },
-  experiments_list: { description: 'Experiments and their state', read: readExperiments, Part: ExperimentsPart },
-  experiment_results: { description: 'The metrics of one experiment', read: readExperimentResults, Part: ExperimentPart },
-  survey_results: { description: 'Numbers and answers of one survey', read: readSurvey, Part: SurveyPart },
-  logs_list: { description: 'Lines of the logs', read: readLogs, Part: LogsPart },
+  session_replay_list: { description: 'Recordings of sessions', product: 'Session replay', read: readRecordings, Part: RecordingsPart },
+  error_tracking_list: { description: 'Issues of error tracking', product: 'Errors', read: readIssues, Part: IssuesPart },
+  activity_events_list: { description: 'Single events with their persons', product: 'Events', read: readEvents, Part: EventsPart },
+  experiments_list: { description: 'Experiments and their state', product: 'Experiments', read: readExperiments, Part: ExperimentsPart },
+  experiment_results: { description: 'The metrics of one experiment', product: 'Experiments', read: readExperimentResults, Part: ExperimentPart },
+  survey_results: { description: 'Numbers and answers of one survey', product: 'Surveys', read: readSurvey, Part: SurveyPart },
+  logs_list: { description: 'Lines of the logs', product: 'Logs', read: readLogs, Part: LogsPart },
 }
 
 // --- The dialog --------------------------------------------------------------------------------
@@ -470,8 +472,7 @@ const KINDS: Record<string, Kind> = {
 export interface WidgetDialogProps {
   open: boolean
   onClose: () => void
-  /** `null` for a new one. */
-  widget: TileWidget | null
+  widget: TileWidget
   pending: boolean
   error: Error | null
   onSave: (widget: TileWidget) => void
@@ -481,8 +482,8 @@ const without = (config: Config, keys: ReadonlySet<string>) => Object.fromEntrie
 
 export function WidgetDialog({ open, onClose, widget, pending, error, onSave }: WidgetDialogProps) {
   const teamId = useTeamId()
-  const [type, setType] = useState(widget?.widget_type ?? 'session_replay_list')
-  const [config, setConfig] = useState<Config>(widget?.config ?? {})
+  const type = widget.widget_type
+  const [config, setConfig] = useState<Config>(widget.config ?? {})
   const kind = KINDS[type]
   if (!kind) return null
   const { Part, read } = kind
@@ -492,24 +493,12 @@ export function WidgetDialog({ open, onClose, widget, pending, error, onSave }: 
   const change: Change = (settings) =>
     setConfig((before) => Object.fromEntries(Object.entries({ ...before, ...settings }).filter(([, value]) => value !== undefined)))
   return (
-    <Dialog size="lg" open={open} onOpenChange={(next) => !next && onClose()} title={widget ? `Settings of ${widgetOf(widget).name}` : 'Add a list'}>
+    <Dialog size="lg" open={open} onOpenChange={(next) => !next && onClose()} title={`Settings of ${widgetOf(widget).name}`}>
       <Form<{ name: string }>
         error={error}
-        onSubmit={({ name }) => onSave({ widget_type: type, name: name.trim(), description: widget?.description ?? '', config })}
+        onSubmit={({ name }) => onSave({ widget_type: type, name: name.trim(), description: widget.description, config })}
       >
-        {!widget && (
-          <Field label="List">
-            <Select
-              value={type}
-              options={Object.entries(KINDS).map(([value, { description }]) => ({ value, label: widgetOf({ widget_type: value, name: '' }).name, description }))}
-              onChange={(next) => {
-                setType(next)
-                setConfig({})
-              }}
-            />
-          </Field>
-        )}
-        <TextField label="Name" name="name" maxLength={400} defaultValue={widget?.name ?? ''} placeholder={widgetOf({ widget_type: type, name: '' }).name} />
+        <TextField label="Name" name="name" maxLength={400} defaultValue={widget.name} placeholder={widgetOf({ widget_type: type, name: '' }).name} />
         {unknown.length > 0 && (
           <Banner tone="warning">
             <div className="flex flex-wrap items-center gap-2">
@@ -526,10 +515,81 @@ export function WidgetDialog({ open, onClose, widget, pending, error, onSave }: 
         <DialogActions>
           <Button onClick={onClose}>Cancel</Button>
           <Button type="submit" variant="primary" loading={pending}>
-            {widget ? 'Save' : 'Add list'}
+            Save
           </Button>
         </DialogActions>
       </Form>
+    </Dialog>
+  )
+}
+
+interface AddWidgetsDialogProps {
+  onClose: () => void
+  pending: boolean
+  error: Error | null
+  onSave: (widgets: TileWidget[]) => void
+}
+
+/** Puts one or several lists on a dashboard. What they show is set on each of them later. */
+export function AddWidgetsDialog({ onClose, pending, error, onSave }: AddWidgetsDialogProps) {
+  const [product, setProduct] = useState<string | null>(null)
+  const [chosen, setChosen] = useState<readonly string[]>([])
+  const all = Object.entries(KINDS)
+  const products = [...new Set(all.map(([, kind]) => kind.product))]
+  const chip = (label: string, value: string | null) => (
+    <button
+      key={label}
+      type="button"
+      aria-pressed={product === value}
+      onClick={() => setProduct(value)}
+      className="h-7 rounded-full border border-control px-3 text-xs font-medium hover:bg-sunken aria-pressed:border-accent aria-pressed:bg-accent-soft aria-pressed:text-accent"
+    >
+      {label}
+    </button>
+  )
+  return (
+    <Dialog open size="lg" onOpenChange={(next) => !next && onClose()} title="Add widgets" description="Lists from other parts of the app, next to your insights.">
+      <div className="flex flex-col gap-4">
+        {error && <Banner tone="danger">{error.message}</Banner>}
+        <div role="group" aria-label="Part of the app" className="flex flex-wrap gap-1.5">
+          {chip('All', null)}
+          {products.map((name) => chip(name, name))}
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          {all
+            .filter(([, kind]) => product === null || kind.product === product)
+            .map(([type, kind]) => {
+              const { name } = widgetOf({ widget_type: type, name: '' })
+              const isChosen = chosen.includes(type)
+              return (
+                <button
+                  key={type}
+                  type="button"
+                  role="checkbox"
+                  aria-checked={isChosen}
+                  aria-label={name}
+                  onClick={() => setChosen(isChosen ? chosen.filter((other) => other !== type) : [...chosen, type])}
+                  className="flex flex-col gap-1 rounded-lg border border-line bg-surface p-3 text-left transition-colors hover:border-accent aria-checked:border-accent aria-checked:bg-accent-soft"
+                >
+                  <span className="text-xs text-muted">{kind.product}</span>
+                  <span className="font-medium">{name}</span>
+                  <span className="text-muted">{kind.description}</span>
+                </button>
+              )
+            })}
+        </div>
+        <DialogActions>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button
+            variant="primary"
+            disabled={chosen.length === 0}
+            loading={pending}
+            onClick={() => onSave(chosen.map((widget_type) => ({ widget_type, name: '', description: '', config: {} })))}
+          >
+            {chosen.length > 1 ? `Add ${chosen.length} widgets` : 'Add widget'}
+          </Button>
+        </DialogActions>
+      </div>
     </Dialog>
   )
 }

@@ -1,6 +1,7 @@
 import type { QueryNode } from '@/api/query'
 
 import type { Tile } from './api'
+import { readPicture } from './picture'
 
 type Fields = Record<string, unknown>
 const fields = (value: unknown): Fields => (typeof value === 'object' && value !== null ? (value as Fields) : {})
@@ -79,5 +80,7 @@ export function tileName({ insight, text: words, button_tile, widget }: Pick<Til
   if (insight) return insightName(insight)
   if (button_tile) return `button ${button_tile.text}`
   if (widget) return widgetOf(widget).name
+  const picture = words && readPicture(words.body)
+  if (picture) return `picture ${picture.alt}`.trim()
   return words?.body.slice(0, 40) ?? 'text'
 }
