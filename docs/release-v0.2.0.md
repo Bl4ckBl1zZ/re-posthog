@@ -1,6 +1,6 @@
 # Report on v0.2.0
 
-**The image for ARM64 is built, that for x86-64 is not.** See [the files](#the-files). The server was compiled and [tested](#tests-of-the-server). What is still missing is marked as **OPEN** on this page.
+**The image for ARM64 is built, that for x86-64 is not.** See [the files](#the-files). The [server](#tests-of-the-server) and the [web app](#tests-of-the-web-app) were compiled and tested. What is still missing is marked as **OPEN** on this page.
 
 This page says what is new since [v0.1.1](release-v0.1.1.md), what changes for programs that use the API, and what is not known. What still works in another way than in PostHog is in
 [differences.md](differences.md).
@@ -19,7 +19,7 @@ on a database that has them. The way back is a restore of that backup with the v
 
 ## What is new
 
-"Tried" is **OPEN** for every line.
+Every page was opened in a browser on a real server, see [the tests of the web app](#tests-of-the-web-app). Nobody has tried all of it by hand.
 
 | Part | New |
 |---|---|
@@ -149,20 +149,38 @@ machines of the runs differ by up to twice in speed:
 
 "Last seen" of 100 persons takes 3.6 s, of the people of a group up to 2.4 s. Lists of persons take up to 0.4 s, and of events up to 2 s.
 
+## Tests of the web app
+
+On 24 December 2026, on `95c4251f`, with x86-64, Chromium and made-up data only:
+
+| Suite | Result |
+|---|---|
+| Types and style | Clean |
+| Tests of the web app | 1,428 of 1,428 |
+| Pages in a browser on a fake server, wide and on a phone, light and dark | 704 passed, 20 skipped: they need a mouse or a wide screen, which a phone does not have |
+| In a browser on a real server | **123 of 125**, among them 215 addresses of all pages, wide and on a phone, without a failed request, an error or anything too wide |
+
+The two that failed did not run again, since the hours for it were used up:
+
+- **Many flags at once:** a mistake of the new test. Such changes are only tested on the fake server, and in the tests of the API.
+- **A recording of a real visit** was still loading after 5 s, while other tests used all of the machine. The same test passed some hours before on an older commit, and the other tests that play recordings passed in this run.
+  That it was only slow is likely, and not proven.
+
+The first runs on a real server found four mistakes of the pages. All are fixed in `95c4251f`: web analytics was too wide on phones, the numbers of early access were old, warnings of an experiment stayed after a refresh,
+and the address of a new alert on logs led nowhere.
+
 ## Without a result
 
 These have not run on v0.2.0:
 
 | Suite | Last result |
 |---|---|
-| Compiling, types and style of the web app | See the [status of the web app](ux/status/integration.md) |
 | The image for x86-64, and anything on a real ARM server | Never. The image for ARM64 passed its tests under emulation |
 | Long runs: a month of load, the budget of memory and CPU with 15 million events, `soak`, a million persons | On v0.1.1 or before, see [there](release-v0.1.1.md) |
 | Moving a whole project from PostHog | On v0.1.1 |
-| Tests of the web app and of its pages in a browser | On v0.1.1. About half of the tests of the web app are new or were rewritten |
-| Tests in a browser on a real server | On v0.1.1: 106 of 106. Many were rewritten for the new pages, only by reading |
+| Tagging, archiving and deleting many flags at once, in a browser on a real server | Never. The new test looked for a wrong name and stopped at its first click. It is corrected, and has not run again |
 | An assistant that signs in to `/mcp` | Never |
-| All pictures of the pages | Must be taken again |
+| Browsers other than Chromium, and mails that really arrive | Never |
 
 ## The files
 
@@ -191,9 +209,9 @@ Those of [v0.1.1](release-v0.1.1.md#known-limits) stay. In addition:
   does not have these numbers, so all events of the time are read. 7 days take up to 6 s.
 - **The first page of web analytics over 30 days takes** about 20 s in such a project until all of its tiles are there, as in v0.1.1, and the digest of 30 days takes 12 s the first time.
 - **With 32,000 slow connections of strangers at once, the app used up to 626 of its 768 MB**, more than the 65 % that the test allows, and 1 of 300 requests of others got a 503 and was sent again. No event was lost. v0.1.1 does the same: 582 MB, and 1 of 440 requests.
-- Dragging with the mouse is hardly covered by tests, and must be tried by hand.
+- Of dragging with the mouse, tests cover moving a tile of a dashboard, making it larger, and undoing that. The rest must be tried by hand.
 
 ## Still open
 
-- **OPEN:** the results of the web app, and new pictures
+- **OPEN:** two tests in a browser must run again, see [the tests of the web app](#tests-of-the-web-app)
 - **OPEN:** the image for x86-64, and a tag. The file for ARM64 is in a draft of a release on GitHub, which only members of the repository see
