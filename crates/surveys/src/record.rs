@@ -215,7 +215,9 @@ pub async fn find(
     team: TeamId,
     id: Uuid,
 ) -> Result<Survey, ApiError> {
-    let survey = sqlx::query_as(select!("WHERE s.team_id = $1 AND s.id = $2"))
+    let survey = sqlx::query_as(select!(
+        "WHERE s.team_id = $1 AND s.id = $2 AND s.deleted_at IS NULL"
+    ))
         .bind(team)
         .bind(id)
         .fetch_optional(connection)

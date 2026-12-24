@@ -37,6 +37,7 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(question_labels),
         routes!(all_activity),
         routes!(get, update, replace, delete),
+        routes!(restore),
         routes!(launch),
         routes!(stop),
         routes!(duplicate),
@@ -122,7 +123,7 @@ async fn list(
         ($start:literal, $end:literal) => {
             concat!(
                 $start,
-                "WHERE s.team_id = $1 AND ($2::text IS NULL ",
+                "WHERE s.team_id = $1 AND s.deleted_at IS NULL AND ($2::text IS NULL ",
                 "OR strpos(lower(s.name || ' ' || s.description), lower($2)) > 0) ",
                 "AND ($3::boolean IS NULL OR s.archived = $3) AND ($4::text IS NULL OR s.type = $4) ",
                 "AND ($5::text IS NULL OR $5 = CASE WHEN s.end_date IS NOT NULL THEN 'complete' ",
@@ -275,7 +276,7 @@ async fn replace(
     update(state, params, headers, input).await
 }
 
-/// Deletes a survey and its flags. The events stay.
+/// Deletes a survey and its flags. The events stay, and `restore` brings it back.
 #[utoipa::path(delete, path = "/api/projects/{team_id}/surveys/{id}",
     operation_id = "deleteSurvey", tag = TAG,
     params(("team_id" = i64, Path), ("id" = Uuid, Path)), responses((status = 204)))]
@@ -290,6 +291,25 @@ async fn delete(
     transaction.commit().await?;
     committed(&access.team).await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Brings back a deleted survey. It is a draft or stopped, and has another name if that is taken.
+#[utoipa::path(post, path = "/api/projects/{team_id}/surveys/{id}/restore",
+    operation_id = "restoreSurvey", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = Uuid, Path)),
+    responses((status = 200, body = SurveyView)))]
+async fn restore(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Json<SurveyView>, ApiError> {
+    let access = access(&context, &headers, team, true).await?;
+    let mut transaction = context.postgres.begin().await?;
+    let survey =
+        change::restore(&mut transaction, &context, &access.team, access.user_id, id).await?;
+    transaction.commit().await?;
+    committed(&access.team).await;
+    Ok(Json(survey.show()))
 }
 
 /// Starts a survey now. Changes nothing if it runs.
@@ -437,12 +457,13 @@ async fn duplicate(
 }
 
 /// The same name, or `name (copy)`, `name (copy 2)` and so on.
-async fn free_name(
+pub(crate) async fn free_name(
     connection: &mut sqlx::PgConnection,
     team: TeamId,
     name: &str,
 ) -> Result<String, ApiError> {
-    let taken: Vec<String> = sqlx::query_scalar("SELECT name FROM surveys WHERE team_id = $1")
+    let taken = "SELECT name FROM surveys WHERE team_id = $1 AND deleted_at IS NULL";
+    let taken: Vec<String> = sqlx::query_scalar(taken)
         .bind(team)
         .fetch_all(connection)
         .await?;
@@ -602,11 +623,12 @@ async fn all_stats(
 ) -> Result<Json<GlobalStats>, ApiError> {
     let team = access(&context, &headers, team, false).await?.team;
     let window = Window::parse(&team, query.date_from.as_deref(), query.date_to.as_deref())?;
-    let surveys: Vec<Uuid> =
-        sqlx::query_scalar("SELECT id FROM surveys WHERE team_id = $1 AND NOT archived")
-            .bind(team.id)
-            .fetch_all(&context.postgres)
-            .await?;
+    let counted = "SELECT id FROM surveys WHERE team_id = $1 AND NOT archived \
+                   AND deleted_at IS NULL";
+    let surveys: Vec<Uuid> = sqlx::query_scalar(counted)
+        .bind(team.id)
+        .fetch_all(&context.postgres)
+        .await?;
     let (stats, rates) = results::stats(&context, team.id, &window, &surveys).await?;
     Ok(Json(GlobalStats { stats, rates }))
 }
@@ -913,10 +935,13 @@ async fn question_labels(
 ) -> Result<Json<Value>, ApiError> {
     let team = access(&context, &headers, team, false).await?.team.id;
     let surveys: Vec<(Uuid, String, Option<Value>)> =
-        sqlx::query_as("SELECT id, name, questions FROM surveys WHERE team_id = $1 ORDER BY id")
-            .bind(team)
-            .fetch_all(&context.postgres)
-            .await?;
+        sqlx::query_as(
+            "SELECT id, name, questions FROM surveys \
+             WHERE team_id = $1 AND deleted_at IS NULL ORDER BY id",
+        )
+        .bind(team)
+        .fetch_all(&context.postgres)
+        .await?;
     let mut labels = Vec::new();
     for (survey, name, questions) in &surveys {
         let questions = questions.as_ref().and_then(Value::as_array);

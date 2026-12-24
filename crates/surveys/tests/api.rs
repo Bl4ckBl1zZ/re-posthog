@@ -346,6 +346,40 @@ async fn from_launch_to_archive() {
 }
 
 #[tokio::test]
+async fn a_deleted_one_comes_back() {
+    let api = Api::start().await;
+    let mut wanted = survey("Gone");
+    wanted["targeting_flag_filters"] = json!({"groups": [{"rollout_percentage": 30}]});
+    let (path, created) = api.create(wanted).await;
+    api.ok("POST", &format!("{path}/launch/"), json!({})).await;
+    assert_eq!(api.for_sdk(&api.team).await.len(), 1);
+    assert_eq!(api.call("DELETE", &path, json!(null)).await.0, 204);
+    assert!(api.for_sdk(&api.team).await.is_empty());
+    assert_eq!(api.ok("GET", "/", json!(null)).await["count"], 0);
+    let labels = api.ok("GET", "/question_labels/", json!(null)).await;
+    assert_eq!(labels["labels"], json!([]));
+
+    // Its name was free, and somebody took it.
+    api.create(survey("Gone")).await;
+    let restore = format!("{path}/restore/");
+    let back = api.ok("POST", &restore, json!({})).await;
+    assert_eq!(back["name"], "Gone (copy)");
+    assert_eq!(back["questions"], created["questions"]);
+    for flag in ["targeting_flag", "internal_targeting_flag"] {
+        assert_eq!(back[flag]["key"], created[flag]["key"]);
+        assert_eq!(back[flag]["deleted"], false);
+        assert_eq!(back[flag]["active"], false);
+    }
+    // It ran, and must not be live again without a word.
+    assert!(!back["end_date"].is_null());
+    assert!(api.for_sdk(&api.team).await.is_empty());
+    let again = api.ok("POST", &restore, json!({})).await;
+    assert_eq!(again["name"], "Gone (copy)");
+    api.ok("PATCH", &path, json!({"end_date": null})).await;
+    assert_eq!(api.for_sdk(&api.team).await.len(), 1);
+}
+
+#[tokio::test]
 async fn copies() {
     let api = Api::start().await;
     let mut wanted = survey("Copy me");
@@ -555,6 +589,7 @@ async fn no_access() {
         ("POST", String::new()),
         ("PATCH", path.clone()),
         ("DELETE", path.clone()),
+        ("POST", format!("{path}/restore")),
         ("POST", format!("{path}/launch")),
         ("POST", format!("{path}/stop")),
         ("POST", format!("{path}/duplicate_to_projects")),
