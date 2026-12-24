@@ -419,7 +419,7 @@ async fn an_app_for_one_project_learns_no_other_place() {
     let all = ask().await;
     assert_eq!(all["current_team_id"], app.teams[1]);
     assert_eq!(all["current_organization_id"], json!(app.organization));
-    sqlx::query("UPDATE oauth_grants SET scoped_teams = ARRAY[$2] WHERE user_id = $1")
+    sqlx::query("UPDATE oauth_grants SET scoped_teams = ARRAY[$2::bigint] WHERE user_id = $1")
         .bind(app.person.id)
         .bind(app.teams[0])
         .execute(&server.pool)
