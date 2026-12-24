@@ -24,6 +24,8 @@ export interface PieChartProps extends ChartProps, LegendProps {
   total?: boolean | undefined
   /** The value of each slice in place of its share. */
   showValues?: boolean
+  /** Text on the slices instead of beside them: this alone, on those of at least a tenth. In place of `names` and `labels`. */
+  inside?: 'names' | 'values' | 'none' | undefined
   format?: ValueFormat
   /** Not called for the slice that groups the smallest values. */
   onPointClick?: (point: TrendPoint) => void
@@ -44,7 +46,7 @@ interface Slice {
   index: number | null
 }
 
-export function PieChart({ results, donut = false, names = true, labels = true, total: hasTotal = donut, showValues = false, format, onPointClick, ...props }: PieChartProps) {
+export function PieChart({ results, donut = false, names = true, labels = true, total: hasTotal = donut, showValues = false, inside, format, onPointClick, ...props }: PieChartProps) {
   const { locale } = props
   const id = useId()
   const values = useMemo(() => {
@@ -107,7 +109,7 @@ export function PieChart({ results, donut = false, names = true, labels = true, 
     >
       {(width, whole) => {
         const height = hasTotal && !donut ? Math.max(80, whole - 34) : whole
-        const radius = Math.max(20, Math.min(height / 2 - 22, width / 2 - 90))
+        const radius = Math.max(20, inside ? Math.min(height, width) / 2 - 6 : Math.min(height / 2 - 22, width / 2 - 90))
         const inner = donut ? radius * 0.62 : 0
         const cx = width / 2
         const cy = height / 2
@@ -167,8 +169,25 @@ export function PieChart({ results, donut = false, names = true, labels = true, 
               ))}
               {arcs.map(({ slice, start, end }) => {
                 // Names beside the larger slices, so colour is not the only key.
-                if (!labels || end - start < 0.35) return null
+                if (!inside && (!labels || end - start < 0.35)) return null
                 const middle = (start + end) / 2
+                if (inside) {
+                  if (inside === 'none' || slice.value / total < 0.1) return null
+                  const at = inner + (radius - inner) * 0.72
+                  const own = inside === 'names' ? slice.label : showValues ? text(slice.value) : formatShare(slice.value / total, locale)
+                  return (
+                    <text
+                      key={slice.key}
+                      x={cx + Math.sin(middle) * at}
+                      y={cy - Math.cos(middle) * at}
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                      style={{ fill: '#fff', fontWeight: 600, paintOrder: 'stroke', stroke: 'rgb(0 0 0 / 0.45)', strokeWidth: 2.5 }}
+                    >
+                      {truncate(own, radius, measure)}
+                    </text>
+                  )
+                }
                 const x = cx + Math.sin(middle) * (radius + 8)
                 const y = cy - Math.cos(middle) * (radius + 10)
                 const right = Math.sin(middle) >= 0
