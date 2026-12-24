@@ -111,6 +111,35 @@ fn names(page: &Value) -> Vec<&str> {
     results.map(|row| row["name"].as_str().unwrap()).collect()
 }
 
+/// Each word is looked for by itself, so that nobody has to know how a name is written.
+#[tokio::test]
+async fn finds_each_word_of_a_name() {
+    let api = Api::new().await;
+    api.sql(
+        "INSERT INTO event_definitions (project_id, name, last_seen_at) VALUES
+             ($P, '$pageview', now()), ($P, 'viewed page', now()), ($P, 'page', now()),
+             ($P, '100%_view', now());
+         INSERT INTO property_definitions (project_id, type, name) VALUES
+             ($P, 1, '$pageview_id'), ($P, 1, 'viewed page'), ($P, 1, 'page')",
+    )
+    .await;
+    for (query, events, properties) in [
+        ("page%20view", &["$pageview", "viewed page"][..], &["$pageview_id", "viewed page"][..]),
+        ("VIEW%20%20page%20", &["$pageview", "viewed page"], &["$pageview_id", "viewed page"]),
+        // Exactly this name comes first.
+        ("viewed%20page", &["viewed page"], &["viewed page"]),
+        ("page", &["page", "$pageview", "viewed page"], &["page", "$pageview_id", "viewed page"]),
+        ("%25_%20view", &["100%_view"], &[]),
+        ("view%20nothing", &[], &[]),
+    ] {
+        for (kind, expected) in [("event", events), ("property", properties)] {
+            let page = api.get(&format!("{kind}_definitions?search={query}")).await;
+            assert_eq!(names(&page), expected, "{kind} {query}");
+            assert_eq!(page["count"], expected.len(), "{kind} {query}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn definitions() {
     let api = Api::new().await;
@@ -131,6 +160,8 @@ async fn definitions() {
     for (query, expected) in [
         ("search=BUY", &["buy", "buy_old"][..]),
         ("search=y_o", &["buy_old"]),
+        ("search=old%20buy", &["buy_old"]),
+        ("search=buy%20page", &[]),
         ("event_type=event_posthog", &["$pageview"]),
         ("ordering=-name&limit=1", &["never"]),
         ("property=amount", &["buy"]),

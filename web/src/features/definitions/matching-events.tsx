@@ -1,19 +1,23 @@
-import { useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useState } from 'react'
 
 import type { MoreRows } from '@/api/pages'
-import { useCurrentProject } from '@/app/session'
+import type { QueryAnswer } from '@/api/query'
+import { environmentPath, request } from '@/api/request'
+import { useCurrentProject, useTeamId } from '@/app/session'
 import { EmptyState } from '@/components/states'
 import { type Column, DataTable } from '@/components/table'
 import { TimeAgo } from '@/components/time'
 import { TEXT_LINK } from '@/features/auth/layout'
 import { EventDetails } from '@/features/events/event-details'
-import { DEFAULT_COLUMNS, DEFAULT_RANGE, type EventRow, toText, useEvents } from '@/features/events/explore'
 import { PersonName } from '@/features/persons/person-card'
 import { eventLabel } from '@/lib/labels'
 
 import { TableBox } from './section'
+
+/** The last 24 hours. */
+const SINCE = '-24h'
 
 /** Of an event or an action that is saved. */
 type Which = { event: string } | { action: number; name: string }
@@ -36,7 +40,7 @@ interface EventsTableProps {
   onRetry: () => void
   more?: MoreRows
   /** Where a filter from the details of an event leads to. */
-  search: { event?: string; action?: number; action_name?: string }
+  search?: { event?: string; action?: number; action_name?: string }
 }
 
 /** Newest events, each of which opens with all of its properties. */
@@ -86,47 +90,71 @@ export function EventsTable({ rows, error, onRetry, more, search }: EventsTableP
         eventKey={open}
         onClose={() => setOpen(null)}
         onFilter={(filter) =>
-          void navigate({ to: '/project/$teamId/activity/explore', params: { teamId: team.id }, search: { ...search, filters: [filter] } })
+          void navigate({ to: '/project/$teamId/activity/explore', params: { teamId: team.id }, search: { ...search, date_from: SINCE, filters: [filter] } })
         }
       />
     </>
   )
 }
 
-/** The third and fourth of the columns that the list of events starts with. */
-const [, , PLACE = '', LIBRARY = ''] = DEFAULT_COLUMNS
-const SELECT = ['distinct_id', 'person_id', PLACE, LIBRARY]
+const PAGE = 50
+/** What each row shows. A page of its own begins behind the last event of the one before. */
+const SELECT = ['uuid', 'timestamp', 'event', 'distinct_id', 'person_id', 'coalesce(properties.$current_url, properties.$screen_name)', 'properties.$lib']
 
-const toShown = ({ uuid, timestamp, event, values }: EventRow): ShownEvent => {
-  const [distinctId = '', personId = '', place = '', library = ''] = values.map(toText)
+const toShown = (values: unknown[]): ShownEvent => {
+  const [uuid = '', timestamp = '', event = '', distinctId = '', personId = '', place = '', library = ''] = values.map((value) =>
+    value === null || value === undefined ? '' : String(value),
+  )
   return { uuid, timestamp, event, distinctId, personId: personId || null, place, library }
 }
 
 /** The events of the last 24 hours, the newest first. */
 export function MatchingEvents({ which }: { which: Which }) {
-  const { team } = useCurrentProject()
-  const client = useQueryClient()
-  const event = 'event' in which ? which.event : null
-  const action = 'action' in which ? which.action : null
-  const list = useEvents(
-    team.id,
-    { event, action, properties: [], range: DEFAULT_RANGE, withoutTests: false, sort: null, ascending: false },
-    SELECT,
-  )
-  const search = 'event' in which ? { event: which.event } : { action: which.action, action_name: which.name }
+  const teamId = useTeamId()
+  const query = {
+    kind: 'EventsQuery',
+    select: SELECT,
+    ...('event' in which ? { event: which.event } : { actionId: which.action }),
+    after: SINCE,
+    orderBy: ['timestamp DESC'],
+    limit: PAGE,
+  }
+  const list = useInfiniteQuery({
+    queryKey: ['events', teamId, 'matching', query],
+    queryFn: ({ pageParam, signal }) =>
+      request<QueryAnswer<unknown[][]>>('POST', environmentPath(teamId, 'query/'), {
+        body: { query: { ...query, ...(pageParam !== null && { before: pageParam }) } },
+        signal,
+      }),
+    initialPageParam: null as string | null,
+    getNextPageParam: ({ results, hasMore }) => {
+      const last = results.at(-1)
+      return hasMore && last ? `${String(last[1])}|${String(last[0])}` : null
+    },
+    retry: false,
+    // Each page goes through a day of events. Not again whenever somebody comes back to the tab.
+    refetchOnWindowFocus: false,
+    staleTime: 60_000,
+  })
+  const search = { ...('event' in which ? { event: which.event } : { action: which.action, action_name: which.name }), date_from: SINCE }
   return (
     <>
       <p className="text-muted">
         Events of the last 24 hours.{' '}
-        <Link to="/project/$teamId/activity/explore" params={{ teamId: team.id }} search={search} className={TEXT_LINK}>
+        <Link to="/project/$teamId/activity/explore" params={{ teamId }} search={search} className={TEXT_LINK}>
           Explore events
         </Link>
       </p>
       <EventsTable
-        rows={list.rows?.map(toShown)}
-        error={list.error}
-        onRetry={() => void client.resetQueries({ queryKey: ['events', team.id] })}
-        more={list.more}
+        rows={list.data?.pages.flatMap(({ results }) => results.map(toShown))}
+        error={list.isFetchNextPageError ? null : list.error}
+        onRetry={() => void list.refetch()}
+        more={{
+          hasMore: list.hasNextPage,
+          isLoading: list.isFetchingNextPage,
+          error: list.isFetchNextPageError ? list.error : null,
+          load: () => void list.fetchNextPage(),
+        }}
         search={search}
       />
     </>

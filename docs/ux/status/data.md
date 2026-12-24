@@ -1,0 +1,109 @@
+# Lane `data`: cohorts, actions, data management
+
+Branch `ux/data`. **Nothing here was compiled, type-checked, linted or tested.** It was written and read only. The first run of the
+compiler and of the tests is that of the round.
+
+## Entries of `4-people-replay.md`
+
+| Entry | State | What |
+|---|---|---|
+| 76 recordings of a cohort | done | Row menu and panel of the page. Needs the filter by cohort of the replay list |
+| 77 filter cohorts, export from the list | partly | Type and creator are done. One export with all columns; PostHog also has "important columns", which the server cannot do yet |
+| 78 "Calculate now" | done | Better here, kept |
+| 79 duplicate with criteria | done | As dynamic or as static |
+| 80 people by hand | done | When it is made, and later with "Add users". Who is in it already cannot be chosen. At most 1,000 at once |
+| 81 static from criteria | done | "Criteria · One-time snapshot". The criteria stay readable |
+| 82 test users | done | Switch above the criteria |
+| 83 links in "Used in" | done | Also experiments, which now keep a cohort from being deleted |
+| 84 persons of a cohort | partly | Search, filters, export, card of a person. The columns cannot be chosen |
+| 85 remove a person | done | Asks first |
+| 86 duplicate a group | done | |
+| 87 history of calculations | done | Better here, kept. In the tab "History", with who changed what |
+| 88 undo after deleting | done | Actions and cohorts, also "Restore" on their pages. Playlists belong to the lane `replay` |
+| 89 what uses an action | done | Asks before deleting only if something uses it, and names it. Listed on the page |
+| 90 recordings and insight of an action | done | Row menu and panel. Needs `event_filters` of the replay list |
+| 91 delete and duplicate on the page | done | In the panel |
+| 92 tags and filters of actions | done | |
+| 93 destinations of an action | partly | Listed on the page. "New destination" opens an empty one: its page cannot take an action from the address |
+| 94 matching events | done | At once, last 24 hours, also unsaved. Unsaved ones show the newest 50 |
+| 95 duplicate an action | done | A filled form, nothing is stored before Save |
+| 96 page of an event or property | partly | See "still different" |
+| 97 link to a definition | done | Also to its open editor, with `?edit=true` |
+| 98 properties of an event | done | In the list and on the page, with examples of the newest event |
+| 99 recordings with an event | done | |
+| 100 several definitions | done | Tags, verify, hide. Events only, as in PostHog; the server can do properties too |
+| 101 tags, sorting | done | |
+| 102 create an event | done | |
+| 103 tags are chosen | done | |
+| 104 edit in a panel | done | Better here, kept |
+| 105 stop storing an event | done | When its definition is deleted. Only for admins of the project, and not for events that start with `$` |
+| 106 keys | done | `mod+alt+n`, `mod+alt+f`, and `mod+alt+s` to save |
+
+31 entries: 27 done, 4 partly, none left out.
+
+Asked for by the lane `parts`: `event_definitions/?search=` finds each word by itself. `property_definitions/` did already. Both have a test.
+
+## Pages compared with PostHog
+
+| Page | Still different |
+|---|---|
+| Cohorts | One export instead of two; "Calculate now" is ours |
+| Cohort | No "Email this cohort" and no real-time cohorts (products that do not exist here). Columns of the persons cannot be chosen |
+| New cohort | Name and description are fields below the title, as `SceneHeader` cannot start in the state of editing. No area to drop a file on |
+| Criteria | Same choices and names. The choice of the criterion is a plain list without groups. Rows are built as before: one control below the other, not a sentence |
+| Actions | - |
+| Action | Name of a new one as in "New cohort". Tags are saved at once, not with the form |
+| Event definitions | - |
+| Property definitions | - |
+| Page of an event or property | No number of queries of the last 30 days, no owner, no pictures, no main property. "Edit" opens the panel (104) |
+| Ingestion warnings | Says what to do about each, which is ours |
+| History | Events and properties are two tabs; PostHog mixes them in one list |
+
+## Changes of the API
+
+`web/openapi.json` and `schema.d.ts` were not touched. They have to be made anew in the round. No migration: 0066 is free.
+
+- `POST event_definitions/`, `POST event_definitions/bulk_update/`, `POST property_definitions/bulk_update/`
+- `GET event_definitions/tags/`, `GET property_definitions/tags/`
+- `GET event_definitions/:id/references/`, `GET actions/:id/references/`
+- `event_definitions/`: `search` takes words in any order
+- `property_definitions/`: `verified`, `tags`, `ordering`, `exclude_core_properties`
+- `POST actions/preview/`: `hours` and `limit`; rows have `person_id` and `library`
+- `POST cohorts/`: a static one can have `filters`. Before, they were dropped without a word
+- `GET cohorts/:id/used_in/`: `experiments`
+- `GET cohorts/:id/persons/`: `person_ids`
+
+## Wanted from others
+
+- **people**: columns in `persons/export/`, for "Export important columns for users" (77). The mock of `persons/` should let filters of type
+  `cohort` through; until then the persons of a cohort are empty in the e2e pictures. The unit tests answer by themselves.
+- **parts**: `SceneHeader` that starts with the name in editing, for new things.
+- **destinations** (no lane): an action in the address of `destinations/new` (93).
+- **nobody yet**: `GET /api/projects/:id/tags/`, which `TagEditor` asks for. Not made here, as it is about all kinds of things.
+
+## `docs/differences.md`
+
+- "New rules that drop events cannot be made in the app" changes: an event can be dropped when its definition is deleted. Other rules still cannot.
+- "`actionId`, `actionSteps` and `source` do not work in an `EventsQuery`" looks out of date: `crates/query/src/events_query.rs` reads `actionId`.
+
+## Likely to break in the round
+
+**Compiler**
+- Everything from other lanes: `components/scene`, `back-link`, `bulk-bar`, `filter-bar`, `tag-editor`, `lib/labels`, `lib/shortcuts`, `lib/list-memory`
+  (parts), `app/star`, `app/folders` (shell), `features/persons/person-card` (people), `features/discussion` (settings), `features/insights/links`
+  (insights), `event_filters` in the search of the replay list (replay). This branch does not compile without them.
+- `ref` as a prop of `StarButton` and `MoveToFolder`: a text, while React has its own meaning for the name.
+- `exactOptionalPropertyTypes`, and the union of `PropertyFilter` in `features/actions/steps.ts`.
+
+**Server**
+- The strict jsonpath in `references.rs` and `cohorts/src/actions.rs`, and the new statement for experiments in `usage`.
+- `name ILIKE ALL($2)` with an empty list, which must find everything.
+
+**Tests**
+- Names of buttons in tables ("More", "Expand", boxes), headings that have a button inside, and dialogs in dialogs ("Discard the selection?").
+- Old tests elsewhere that look for "Upload a list", "Create cohort", "Create action", "Save changes" or "Group 1".
+
+**Pictures** of all pages of this lane have to be taken anew. New: `cohort-history`, `cohort-add-users`, `action-delete`, and those of `definitions.spec.ts`.
+
+**Load:** each matching list reads one day of events of one name or action. The preview of unsaved groups runs 0.8 s after the last change, with the
+limits it had before.

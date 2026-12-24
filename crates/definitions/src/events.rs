@@ -44,7 +44,7 @@ macro_rules! columns {
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct Filters {
-    /// In the name.
+    /// Words that are all in the name, in any order: `page view` finds `$pageview`.
     search: Option<String>,
     /// At most 1,000; 100 if not given.
     limit: Option<i64>,
@@ -94,7 +94,7 @@ pub async fn list(
         Some("-created_at") => "first_seen_at DESC NULLS LAST, name",
         Some(_) => return Err(ApiError::invalid("ordering", "Cannot be sorted by this.")),
     };
-    let chosen = "project_id = $1 AND ($2::text IS NULL OR name ILIKE $2) \
+    let chosen = "project_id = $1 AND name ILIKE ALL($2) \
         AND ($3::boolean IS NULL OR starts_with(name, '$') = $3) \
         AND NOT (hidden AND $4) AND ($5::boolean IS NULL OR verified = $5) \
         AND ($6::text[] IS NULL OR tags && $6) AND $7::text IS NOT DISTINCT FROM $7 \
@@ -106,12 +106,14 @@ pub async fn list(
         "SELECT {columns} FROM event_definitions WHERE {chosen} ORDER BY {order} \
          LIMIT $9 OFFSET $10"
     );
-    let (pattern, tags) = (search.map(contains_pattern), names(filters.tags.as_deref()));
+    let words = search.unwrap_or_default().split_whitespace().take(10);
+    let patterns: Vec<_> = words.map(contains_pattern).collect();
+    let tags = names(filters.tags.as_deref());
     macro_rules! bind {
         ($query:expr) => {
             $query
                 .bind(access.team.project_id)
-                .bind(&pattern)
+                .bind(&patterns)
                 .bind(of_type)
                 .bind(filters.exclude_hidden.unwrap_or(false))
                 .bind(filters.verified)

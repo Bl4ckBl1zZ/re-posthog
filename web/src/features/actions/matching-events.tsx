@@ -56,7 +56,6 @@ function Preview({ teamId, steps, isComplete }: { teamId: number; steps: ActionS
         }))}
         error={preview.error}
         onRetry={() => void preview.refetch()}
-        search={{}}
       />
     </>
   )
