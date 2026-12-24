@@ -1392,6 +1392,9 @@ impl Engine {
                 found = Some((plan, answer));
                 break;
             }
+            if !node.is_worth_more(answer.rows.rows.len()) {
+                break;
+            }
         }
         let (plan, answer) = match found {
             Some(found) => found,
