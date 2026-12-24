@@ -27,6 +27,8 @@ const WRITE: Scope = Scope::write("project");
 const UNFILED: &str = "Unfiled";
 const MOST_FOLDERS: usize = 5000;
 const DEEPEST: usize = 20;
+/// Bytes of a whole path. Paths are in indexes, and Postgres refuses more than about 2700 there.
+const LONGEST: usize = 1000;
 /// Of each kind in one answer.
 const MOST_ENTRIES: i64 = 500;
 const MOST_MOVED: usize = 1000;
@@ -60,7 +62,11 @@ fn clean(attr: &str, path: &str) -> Result<String, ApiError> {
     if parts.iter().any(|part| part.chars().count() > 200) {
         return Err(ApiError::invalid(attr, "This name is too long."));
     }
-    Ok(parts.join("/"))
+    let path = parts.join("/");
+    if path.len() > LONGEST {
+        return Err(ApiError::invalid(attr, "These names are too long together."));
+    }
+    Ok(path)
 }
 
 /// The same, for a folder that must have a name.
@@ -140,6 +146,24 @@ async fn insert(db: &mut PgConnection, access: &Access, path: &str) -> Result<()
     Ok(())
 }
 
+/// The same for a folder that somebody names while putting something into it.
+async fn insert_new(db: &mut PgConnection, access: &Access, path: &str) -> Result<(), ApiError> {
+    let is_full: bool = sqlx::query_scalar(
+        "SELECT count(*) >= $2 AND NOT coalesce(bool_or(path = $3), false)
+         FROM folders WHERE project_id = $1",
+    )
+    .bind(access.team.project_id)
+    .bind(MOST_FOLDERS as i64)
+    .bind(path)
+    .fetch_one(&mut *db)
+    .await?;
+    if is_full {
+        let detail = format!("No more than {MOST_FOLDERS} folders are possible.");
+        return Err(ApiError::invalid("folder", detail));
+    }
+    insert(db, access, path).await
+}
+
 /// Makes the folder `path`, with those above it.
 #[utoipa::path(post, path = "/api/projects/{team_id}/folders/", operation_id = "createFolder",
     tag = TAG, params(("team_id" = i64, Path)), request_body = Object,
@@ -196,6 +220,13 @@ async fn rename(
     }
     if all.contains(&to) {
         return Err(ApiError::invalid("to", "This folder exists."));
+    }
+    let inside = format!("{path}/");
+    let longest = all.iter().filter(|other| other.starts_with(&inside));
+    let longest = longest.map(String::len).max().unwrap_or(path.len());
+    if longest - path.len() + to.len() > LONGEST {
+        let detail = "With this name, the folders inside of it have names that are too long.";
+        return Err(ApiError::invalid("to", detail));
     }
     let project = access.team.project_id;
     let mut db = context.postgres.begin().await?;
@@ -526,7 +557,7 @@ async fn move_things(
     }
     // So that it stays when all of it is moved on.
     if !folder.is_empty() && !is_fixed(&folder) {
-        insert(&mut db, &access, &folder).await?;
+        insert_new(&mut db, &access, &folder).await?;
     }
     db.commit().await?;
     Ok(Json(json!({"moved": moved})))
@@ -567,7 +598,7 @@ async fn add_shortcut(
     .fetch_one(&mut *db)
     .await?;
     if !folder.is_empty() && !is_fixed(&folder) {
-        insert(&mut db, &access, &folder).await?;
+        insert_new(&mut db, &access, &folder).await?;
     }
     db.commit().await?;
     Ok((StatusCode::CREATED, Json(json!({"id": made}))))
@@ -611,6 +642,12 @@ mod tests {
         }
         assert!(clean("path", &"a/".repeat(21)).is_err());
         assert!(clean("path", &"a".repeat(201)).is_err());
+        let long = "a".repeat(199);
+        assert!(clean("path", &[long.as_str(); 5].join("/")).is_ok());
+        assert!(clean("path", &[long.as_str(); 6].join("/")).is_err());
+        // Bytes count, not letters.
+        let wide = "\u{1f4c1}".repeat(199);
+        assert!(clean("path", &[wide.as_str(); 2].join("/")).is_err());
     }
 
     #[test]
