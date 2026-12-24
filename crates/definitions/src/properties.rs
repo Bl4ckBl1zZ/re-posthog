@@ -92,6 +92,8 @@ pub struct Filters {
     /// Only, or none, of those that start with `$feature/`.
     is_feature_flag: Option<bool>,
     exclude_hidden: Option<bool>,
+    /// Leaves out those of the SDKs, whose names start with `$`.
+    exclude_core_properties: Option<bool>,
     verified: Option<bool>,
     /// With one of these. A list as JSON, or with commas.
     tags: Option<String>,
@@ -148,7 +150,8 @@ pub async fn list(
          AND (NOT $9 OR {of_events}) \
          AND ($10::boolean IS NULL OR coalesce(property_type = 'Numeric', false) = $10) \
          AND NOT (hidden AND $11) AND $12::text IS NOT DISTINCT FROM $12 \
-         AND ($13::boolean IS NULL OR verified = $13) AND ($14::text[] IS NULL OR tags && $14)"
+         AND ($13::boolean IS NULL OR verified = $13) AND ($14::text[] IS NULL OR tags && $14) \
+         AND NOT (starts_with(name, '$') AND $15)"
     );
     let order = match filters.ordering.as_deref() {
         None | Some("") => {
@@ -165,7 +168,7 @@ pub async fn list(
         "SELECT {columns}, CASE WHEN $8::text[] IS NOT NULL THEN {of_events} END \
              AS is_seen_on_filtered_events \
          FROM property_definitions WHERE {chosen} \
-         ORDER BY {order} LIMIT $15 OFFSET $16"
+         ORDER BY {order} LIMIT $16 OFFSET $17"
     );
     let patterns: Vec<_> = words.iter().map(|word| contains_pattern(word)).collect();
     let events = names(filters.event_names.as_deref()).filter(|names| !names.is_empty());
@@ -190,6 +193,7 @@ pub async fn list(
                 .bind(search.unwrap_or_default())
                 .bind(filters.verified)
                 .bind(&tags)
+                .bind(filters.exclude_core_properties.unwrap_or(false))
         };
     }
     let count = bind!(sqlx::query_scalar(sqlx::AssertSqlSafe(count)));

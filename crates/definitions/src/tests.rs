@@ -159,6 +159,7 @@ async fn definitions() {
         ("excluded_properties=amount,$browser", &["$feature/x"]),
         ("search=brow%20$", &["$browser"]),
         ("type=session&search=duration", &["$session_duration"]),
+        ("exclude_core_properties=true", &["amount"]),
     ] {
         let page = api.get(&format!("property_definitions/?{query}")).await;
         assert_eq!(names(&page), expected, "{query}");
