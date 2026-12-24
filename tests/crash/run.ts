@@ -523,12 +523,13 @@ for (const note of notes.filter((note) => note.mustAccept)) {
   const during = slowest(note.from, note.to + 3);
   console.log(`${note.from.toFixed(1).padStart(7)} s  ${note.what}: slowest request ${Math.max(0, ...during)} ms, before ${Math.max(0, ...slowest(note.from - 10, note.from))} ms` +
     (during.length <= 8 ? `; each second ${during.join(", ")} ms; accepted ${load.timeline.slice(Math.floor(note.from), Math.ceil(note.to + 3)).map(([events]) => events).join(", ")}` : ""));
-  // Whole seconds inside the outage, without its edges.
-  const inside = load.timeline.slice(Math.ceil(note.from) + 1, Math.floor(note.to));
+  // Whole seconds inside the outage, without its edges. The last outage can go on after the load.
+  const inside = load.timeline.slice(Math.ceil(note.from) + 1, Math.floor(Math.min(note.to, duration)));
   const sum = (index: number) => inside.reduce((all, second) => all + second[index], 0);
   // Requests can break off for reasons of their own. One second alone says nothing: how many events
   // come in a second varies, and in a simulation 6 % of single seconds had fewer than 80 % of them
   // although nothing waited, but never two in a row. A shorter stop is found by LONGEST_MS.
+  if (inside.length < 2 && note.to - note.from > 5) console.log(`           too little load during "${note.what}" at ${note.from.toFixed(0)} s to judge how much was accepted`);
   if (inside.length > 1 && sum(0) < RATE * inside.length * 0.8) {
     problems.push(`only ${sum(0)} of about ${RATE * inside.length} events were accepted during "${note.what}" at ${note.from.toFixed(0)} s, ${sum(1)} refused, ${sum(2)} without an answer`);
   }

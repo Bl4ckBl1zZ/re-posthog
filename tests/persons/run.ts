@@ -114,6 +114,12 @@ try {
   const count = (wanted: number) => (body: any) =>
     body.results.length === wanted ? undefined : `${body.results.length} rows, not ${wanted}`;
   const some_rows = (body: any) => (body.results.length > 0 ? undefined : "no rows");
+  // With few events, many persons have none. Then one of those that are asked for must have some.
+  const rowsOfPersons: Record<string, number> = {};
+  const persons_rows = (name: string) => (body: any) => {
+    rowsOfPersons[name] = (rowsOfPersons[name] ?? 0) + body.results.length;
+    return SIZE.events >= 10 * SIZE.persons ? some_rows(body) : undefined;
+  };
   const filter = (key: string, value: unknown, operator = "exact") =>
     `properties=${encodeURIComponent(JSON.stringify([{ type: "person", key, value, operator }]))}`;
   const run = (query: object) => call("POST", queries, { query, refresh: "force_blocking" });
@@ -145,9 +151,9 @@ try {
     const uuids = await Promise.all(Array.from({ length: rounds }, (_, n) => uuidOf(some(n))));
     await measure("person", rounds, (n) => call("GET", `/persons/${uuids[n]}/`));
     await measure("person: events", rounds, (n) => run({ kind: "EventsQuery", select: ["uuid", "event", "timestamp", "distinct_id", "properties.$current_url", "properties"],
-      orderBy: ["timestamp DESC"], after: "-30d", limit: 100, personId: uuids[n] }), some_rows);
+      orderBy: ["timestamp DESC"], after: "-30d", limit: 100, personId: uuids[n] }), persons_rows("person: events"));
     await measure("person: events of all time", rounds, (n) => run({ kind: "EventsQuery", select: ["uuid", "event", "timestamp"],
-      orderBy: ["timestamp DESC"], after: "all", limit: 100, personId: uuids[n] }), some_rows);
+      orderBy: ["timestamp DESC"], after: "all", limit: 100, personId: uuids[n] }), persons_rows("person: events of all time"));
     await measure("person: recordings", rounds, (n) => call("GET", `/session_recordings?person_id=${uuids[n]}&date_from=all`));
     await measure("person: cohorts", rounds, (n) => call("GET", `/persons/${uuids[n]}/cohorts/`));
     await measure("person: flags", rounds, (n) => call("GET", `/feature_flags/evaluation_reasons/?distinct_id=user-${some(n)}`));
@@ -191,6 +197,7 @@ try {
   await sleep(10_000);
   say(`\n## Pages, with ${RATE} events a second\n`);
   await pages(8);
+  if (!only) for (const name of ["person: events", "person: events of all time"]) if (!rowsOfPersons[name]) problems.push(`${name}: no rows for any person`);
 
   if (!only) {
     say("\n## Changes\n\n| | median ms | most ms | |\n|---|---|---|---|");
