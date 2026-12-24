@@ -971,6 +971,7 @@ impl Consumer {
         }
         if person_json.shortened > 0 {
             let events = person_json.shortened;
+            COUNTERS.events_shortened.fetch_add(events as u64, Relaxed);
             tracing::warn!(
                 events,
                 "many events of large persons, so some show only the short properties"

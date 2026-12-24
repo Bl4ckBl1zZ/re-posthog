@@ -13,6 +13,9 @@ use serde::Serialize;
 #[derive(Debug, Clone, Default, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct Metrics {
     pub events_stored: u64,
+    /// Events that show only the short properties of their person, because large persons had
+    /// very many events at once. The person itself has all of them.
+    pub events_shortened: u64,
     /// By reason. `duplicate` is normal: SDKs send again when they get no answer.
     pub events_skipped: BTreeMap<&'static str, u64>,
     /// Events set aside on disk because their project keeps failing, while others work.
@@ -65,6 +68,7 @@ pub struct Counters {
     /// What is set aside has been read.
     pub is_open: AtomicBool,
     pub events_stored: AtomicU64,
+    pub events_shortened: AtomicU64,
     pub events_parked: AtomicU64,
     pub exceptions_waiting: AtomicU64,
     /// Unix time, or 0.
@@ -181,6 +185,7 @@ pub async fn metrics(log: &dyn DurableLog) -> Metrics {
     let stopped = lock(&c.stopped).clone();
     Metrics {
         events_stored: c.events_stored.load(Relaxed),
+        events_shortened: c.events_shortened.load(Relaxed),
         events_skipped,
         events_parked: c.events_parked.load(Relaxed),
         exceptions_waiting: c.exceptions_waiting.load(Relaxed),

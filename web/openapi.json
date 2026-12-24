@@ -31579,6 +31579,7 @@
         "type": "object",
         "required": [
           "events_stored",
+          "events_shortened",
           "events_skipped",
           "events_parked",
           "exceptions_waiting",
@@ -31615,6 +31616,12 @@
             "type": "integer",
             "format": "int64",
             "description": "Events set aside on disk because their project keeps failing, while others work.\nThey are stored as soon as it works again.",
+            "minimum": 0
+          },
+          "events_shortened": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Events that show only the short properties of their person, because large persons had\nvery many events at once. The person itself has all of them.",
             "minimum": 0
           },
           "events_skipped": {

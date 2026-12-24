@@ -7221,6 +7221,12 @@ export interface components {
              *     They are stored as soon as it works again.
              */
             events_parked: number;
+            /**
+             * Format: int64
+             * @description Events that show only the short properties of their person, because large persons had
+             *     very many events at once. The person itself has all of them.
+             */
+            events_shortened: number;
             /** @description By reason. `duplicate` is normal: SDKs send again when they get no answer. */
             events_skipped: {
                 [key: string]: number;

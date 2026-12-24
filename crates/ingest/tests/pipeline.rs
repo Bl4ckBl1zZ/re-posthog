@@ -389,7 +389,11 @@ async fn many_events_of_a_large_person_take_little_room() {
         assert_eq!(properties["last"], 299);
         assert_eq!(properties["large"].as_str().unwrap().len(), 50_000);
     };
+    let before = app_ingest::metrics(&NamedLog::default()).await;
     one(None).await;
+    let after = app_ingest::metrics(&NamedLog::default()).await;
+    // Other tests can run in this process.
+    assert!(after.events_shortened - before.events_shortened >= 280);
     let points = futures::stream::iter((3..60).step_by(3));
     points
         .for_each_concurrent(6, |point| one(Some(point)))
