@@ -14,6 +14,7 @@ use utoipa::{IntoParams, ToSchema};
 
 use crate::model::{self, Flag};
 use crate::sdk::REDACTED;
+use crate::versions;
 
 const STALE_AFTER_DAYS: i64 = 30;
 pub const SCOPE: &str = "FeatureFlag";
@@ -48,7 +49,9 @@ macro_rules! columns {
             "(SELECT coalesce(jsonb_agg(jsonb_build_object('id', e.id, 'name', e.name, ",
             "'running', e.start_date IS NOT NULL AND e.end_date IS NULL) ORDER BY e.id), '[]') ",
             "FROM experiments e WHERE e.feature_flag_id = feature_flags.id ",
-            "AND e.deleted_at IS NULL) AS experiments"
+            "AND e.deleted_at IS NULL) AS experiments, ",
+            "ARRAY(SELECT jsonb_build_object('id', s.id, 'name', s.name) FROM surveys s ",
+            "WHERE s.linked_flag_id = feature_flags.id ORDER BY s.name, s.id) AS surveys"
         )
     };
 }
@@ -109,6 +112,8 @@ pub struct Record {
     pub features: Vec<Value>,
     /// Id, name and whether it is running.
     pub experiments: Value,
+    /// Surveys that only people with this flag see: `id` and `name`.
+    pub surveys: Vec<Value>,
 }
 
 /// A feature flag, in the format of PostHog's API.
@@ -147,11 +152,12 @@ pub struct FeatureFlag {
     pub user_access_level: String,
     /// Ids of the experiments on this flag.
     experiment_set: Vec<i64>,
-    /// Their ids and names.
+    /// Their ids and names, and whether they are `running`.
     #[schema(value_type = Vec<Object>)]
     experiment_set_metadata: Vec<Value>,
+    /// Surveys that only people with this flag see: `id` and `name`.
     #[schema(value_type = Vec<Object>)]
-    surveys: [Value; 0],
+    surveys: Vec<Value>,
     /// Early access features: `id`, `name` and `stage`.
     #[schema(value_type = Vec<Object>)]
     features: Vec<Value>,
@@ -271,10 +277,7 @@ impl Record {
                 .experiments()
                 .filter_map(|one| one["id"].as_i64())
                 .collect(),
-            experiment_set_metadata: self
-                .experiments()
-                .map(|one| json!({"id": one["id"], "name": one["name"]}))
-                .collect(),
+            experiment_set_metadata: self.experiments().cloned().collect(),
             status: self.status().into(),
             broken: model::read_filters(&self.filters).is_none(),
             filters: self.visible_filters(),
@@ -297,7 +300,7 @@ impl Record {
             has_encrypted_payloads: self.has_encrypted_payloads,
             can_edit,
             user_access_level: if can_edit { "editor" } else { "viewer" }.into(),
-            surveys: [],
+            surveys: self.surveys,
             features: self.features,
             analytics_dashboards: [],
             usage_dashboard: None,
@@ -332,7 +335,8 @@ impl Record {
 }
 
 /// Logs what happened to a flag, in the transaction of the change. The values are left
-/// out: filters can hold addresses, and payloads secrets.
+/// out: filters can hold addresses, and payloads secrets. They are in the table of versions,
+/// which [`activity`] reads for those who may see flags.
 pub async fn log_change(
     connection: &mut PgConnection,
     team: &Team,
@@ -363,9 +367,10 @@ pub async fn log_change(
         scope: SCOPE,
         item: &after.id.to_string(),
         action,
-        detail: json!({"name": after.key, "changes": changes}),
+        detail: json!({"name": after.key, "changes": changes, "version": after.version}),
     };
-    Ok(activity::record(connection, entry).await?)
+    activity::record(connection, entry).await?;
+    versions::keep(connection, before, after).await
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -395,10 +400,11 @@ pub struct Activity {
     /// `created`, `updated`, `deleted` or `restored`.
     activity: String,
     scope: String,
-    item_id: String,
-    /// `name`, the flag's key, and the names of the changed fields in `changes`.
+    pub(crate) item_id: String,
+    /// `name`, the flag's key, and the names of the changed fields in `changes`. For flags
+    /// also `version`, and the values `before` and `after` of each change that is kept.
     #[schema(value_type = Object)]
-    detail: Value,
+    pub(crate) detail: Value,
     created_at: DateTime<Utc>,
 }
 
@@ -410,14 +416,20 @@ pub struct ActivityPage {
     total_count: i64,
 }
 
-/// The newest changes first, of one flag or of all.
+/// The newest changes first, of one flag or of all. `with_values` needs a caller who may read
+/// flags.
 pub async fn activity(
     context: &Context,
     team: &Team,
     flag: Option<i64>,
     query: &ActivityQuery,
+    with_values: bool,
 ) -> Result<ActivityPage, ApiError> {
-    activity_of(context, team, SCOPE, flag, query).await
+    let mut page = activity_of(context, team, SCOPE, flag, query).await?;
+    if with_values {
+        versions::add_values(context, team.id, &mut page.results).await?;
+    }
+    Ok(page)
 }
 
 /// The same for another kind of object, by its name in the log.

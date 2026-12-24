@@ -128,6 +128,10 @@ pub struct ListQuery {
     /// Ids of users, with commas or as a JSON list.
     created_by_id: Option<String>,
     feature_flag_id: Option<i64>,
+    /// Experiments with one of these tags. A JSON list.
+    tags: Option<String>,
+    /// Experiments with one of these tags are left out. A JSON list.
+    excluded_tags: Option<String>,
     /// `name`, `created_at`, `updated_at`, `start_date`, `end_date`, `duration`,
     /// `status`, `conclusion` or `created_by`, with `-` for the reverse order.
     order: Option<String>,
@@ -135,12 +139,22 @@ pub struct ListQuery {
 
 /// Which experiments a list is about.
 struct Chosen {
-    /// With `$1` to `$5` for [`bind`].
+    /// With `$1` to `$7` for [`bind`].
     condition: String,
     creators: Option<Vec<i64>>,
     search: Option<String>,
     archived: bool,
     flag: Option<i64>,
+    tags: Option<Vec<String>>,
+    excluded_tags: Option<Vec<String>>,
+}
+
+/// An empty list is none.
+fn tags(text: Option<&str>, attr: &str) -> Result<Option<Vec<String>>, ApiError> {
+    let tags = text.map(serde_json::from_str::<Vec<String>>).transpose();
+    let tags = tags.map_err(|_| ApiError::invalid(attr, "A JSON list of names is needed."))?;
+    let tags = tags.map(|tags| crate::change::tags(&tags)).transpose()?;
+    Ok(tags.filter(|tags| !tags.is_empty()))
 }
 
 macro_rules! bind {
@@ -151,6 +165,8 @@ macro_rules! bind {
             .bind(&$chosen.search)
             .bind(&$chosen.creators)
             .bind($chosen.flag)
+            .bind(&$chosen.tags)
+            .bind(&$chosen.excluded_tags)
     };
 }
 
@@ -188,7 +204,9 @@ impl Chosen {
                 SELECT FROM feature_flags f WHERE f.id = experiments.feature_flag_id \
                 AND strpos(lower(f.key), lower($3)) > 0)) \
              AND ($4::bigint[] IS NULL OR created_by = ANY($4)) \
-             AND ($5::bigint IS NULL OR feature_flag_id = $5) AND {status}"
+             AND ($5::bigint IS NULL OR feature_flag_id = $5) \
+             AND ($6::text[] IS NULL OR tags && $6) \
+             AND ($7::text[] IS NULL OR NOT tags && $7) AND {status}"
         );
         Ok(Self {
             condition: chosen,
@@ -196,6 +214,8 @@ impl Chosen {
             search,
             archived: query.archived.unwrap_or(false),
             flag: query.feature_flag_id,
+            tags: tags(query.tags.as_deref(), "tags")?,
+            excluded_tags: tags(query.excluded_tags.as_deref(), "excluded_tags")?,
         })
     }
 }
@@ -248,7 +268,7 @@ async fn list(
     // `created_by` in the rows is an object, and the condition is about the column.
     let rows = format!(
         "SELECT {COLUMNS} FROM experiments WHERE {} \
-         ORDER BY {sorted} {direction} NULLS LAST, id DESC LIMIT $6 OFFSET $7",
+         ORDER BY {sorted} {direction} NULLS LAST, id DESC LIMIT $8 OFFSET $9",
         chosen.condition
     );
     let mut db = context.postgres.acquire().await?;

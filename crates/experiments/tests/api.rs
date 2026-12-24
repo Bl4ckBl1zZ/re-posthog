@@ -214,7 +214,7 @@ async fn from_draft_to_shipped() {
     assert_eq!(shown["experiment_set"], json!([id]));
     assert_eq!(
         shown["experiment_set_metadata"],
-        json!([{"id": id, "name": "Button"}])
+        json!([{"id": id, "name": "Button", "running": false}])
     );
     let list = api
         .ok("GET", "feature_flags?type=experiment", Value::Null)
@@ -1773,4 +1773,60 @@ async fn metrics_of_older_versions() {
         .await;
     let shown = api.ok("GET", &path, Value::Null).await;
     assert_eq!(shown["is_legacy"], false);
+}
+
+#[tokio::test]
+async fn tags_defaults_and_messages() {
+    let mut api = Api::start().await;
+    let first = api
+        .create(json!({"name": "First", "feature_flag_key": "first", "tags": ["Web", "old"]}))
+        .await;
+    api.create(json!({"name": "Second", "feature_flag_key": "second"}))
+        .await;
+    let encoded = |tags: &str| {
+        let tags = tags.replace('"', "%22").replace('[', "%5B");
+        tags.replace(']', "%5D")
+    };
+    for (query, name) in [("tags=[\"web\"]", "First"), ("excluded_tags=[\"web\"]", "Second")] {
+        let query = encoded(query);
+        let list = api
+            .ok("GET", &format!("experiments?{query}"), Value::Null)
+            .await;
+        assert_eq!((&list["count"], &list["results"][0]["name"]), (&json!(1), &json!(name)));
+        let ids = format!("experiments/matching_ids?{query}");
+        assert_eq!(api.ok("GET", &ids, Value::Null).await["total"], 1);
+    }
+    api.refused("GET", "experiments?tags=web", Value::Null, "JSON list")
+        .await;
+
+    let path = format!("experiments/{}", first["id"]);
+    let changed = api
+        .ok("PATCH", &path, json!({"notify_user_ids": [1, 1]}))
+        .await;
+    assert_eq!(changed["notify_user_ids"], json!([1]));
+    let stranger = json!({"notify_user_ids": [999_999_999]});
+    api.refused("PATCH", &path, stranger, "who can see the project")
+        .await;
+
+    // What the project says about new experiments.
+    api.team.settings = json!({
+        "default_experiment_confidence_level": 0.9, "default_only_count_matured_users": true,
+    });
+    let teams = [&api.team, &api.second, &api.foreign].map(|team| Arc::new(team.clone()));
+    let teams = FakeTeams(teams.into());
+    api.context.auth = Arc::new(FakeAuth(teams.clone()));
+    api.context.teams = Arc::new(teams);
+    api.router = app_experiments::routes()
+        .split_for_parts()
+        .0
+        .with_state(api.context.clone());
+    let third = api.create(json!({"feature_flag_key": "third"})).await;
+    assert_eq!(third["stats_config"]["bayesian"]["ci_level"], 0.9);
+    assert_eq!(third["stats_config"]["frequentist"]["alpha"], 0.1);
+    assert_eq!(third["only_count_matured_users"], true);
+    let own = json!({"feature_flag_key": "fourth", "only_count_matured_users": false,
+        "stats_config": {"bayesian": {"ci_level": 0.99}}});
+    let fourth = api.create(own).await;
+    assert_eq!(fourth["stats_config"]["bayesian"]["ci_level"], 0.99);
+    assert_eq!(fourth["only_count_matured_users"], false);
 }

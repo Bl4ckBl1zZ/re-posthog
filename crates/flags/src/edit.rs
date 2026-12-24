@@ -187,6 +187,7 @@ pub async fn create(
         created_by: None,
         features: vec![],
         experiments: json!([]),
+        surveys: vec![],
     };
     let change = FlagChange {
         deleted: None,

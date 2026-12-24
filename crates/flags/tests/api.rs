@@ -278,15 +278,23 @@ async fn create_change_delete_restore() {
     assert_eq!(actions, ["restored", "deleted", "updated"]);
     assert_eq!(activity["total_count"], 7);
     assert!(activity["next"].is_string());
-    let change = json!([{"type": "FeatureFlag", "action": "changed", "field": "deleted"}]);
+    let change = json!([{"type": "FeatureFlag", "action": "changed", "field": "deleted",
+        "before": true, "after": false}]);
     assert_eq!(
         activity["results"][0]["detail"],
-        json!({"name": "one", "changes": change})
+        json!({"name": "one", "changes": change, "version": 7})
     );
     assert_eq!(activity["results"][0]["user"]["email"], "user1@example.com");
     let all = api.get("/activity?limit=100").await;
     assert_eq!(all["total_count"], 9);
-    assert!(!all.to_string().contains("rollout_percentage"), "no values");
+    // More people can read the log itself, so it has no values.
+    let logged: Vec<String> =
+        sqlx::query_scalar("SELECT detail::text FROM activity_log WHERE team_id = $1")
+            .bind(api.team.id)
+            .fetch_all(&api.context.postgres)
+            .await
+            .unwrap();
+    assert!(!logged.concat().contains("rollout_percentage"));
     api.refused("GET", "/activity?limit=0", Value::Null).await;
 }
 
@@ -399,6 +407,7 @@ async fn access() {
     let schedule = format!("/api/projects/{}/scheduled_changes", api.team.id);
     let body = json!({"key": "b", "filters": everybody(), "condition": {}, "distinct_id": "x",
                       "target_project_ids": [api.second.id], "record_id": id.to_string(),
+                      "ids": [id], "tags": ["x"], "action": "add", "version": 1,
                       "model_name": "FeatureFlag", "scheduled_at": "2030-01-01T00:00:00Z",
                       "payload": {"operation": "update_status", "value": false}});
     let body = body.to_string();
@@ -410,6 +419,13 @@ async fn access() {
         ("GET", api.path(&format!("{one}/activity")), false),
         ("GET", api.path("/activity"), false),
         ("POST", api.path(&format!("{one}/copy")), true),
+        ("POST", api.path(&format!("{one}/restore_version")), true),
+        ("GET", api.path(&format!("{one}/dependent_flags")), false),
+        ("GET", api.path("/matching_ids"), false),
+        ("GET", api.path("/across_projects?keys=%5B%22a%22%5D"), false),
+        ("POST", api.path("/bulk_update_tags"), true),
+        ("POST", api.path("/bulk_archive"), true),
+        ("POST", api.path("/bulk_delete"), true),
         ("POST", api.path(&format!("{one}/test_evaluation")), false),
         ("GET", api.path("/evaluation_reasons?distinct_id=x"), false),
         ("POST", api.path("/user_blast_radius"), false),
@@ -443,6 +459,8 @@ async fn access() {
         ("GET", ""),
         ("PATCH", ""),
         ("GET", "/activity"),
+        ("GET", "/dependent_flags"),
+        ("POST", "/restore_version"),
         ("POST", "/copy"),
         ("POST", "/test_evaluation"),
     ] {
@@ -523,6 +541,13 @@ async fn list() {
                 .replace('[', "%5B")
                 .replace(']', "%5D"),
             "my-first-flag",
+        ),
+        (
+            "?order=key&excluded_tags=[\"x\"]"
+                .replace('"', "%22")
+                .replace('[', "%5B")
+                .replace(']', "%5D"),
+            "fifth fourth second",
         ),
         ("?key=SECOND".to_owned(), "second"),
         (
@@ -984,6 +1009,8 @@ async fn counts_and_tests() {
             "flag_key": "for-pro", "result": true, "reason": "condition_match",
             "reason_description": "Matched condition set 1", "condition_index": 0, "payload": "7",
             "person_properties": {"plan": "pro"}, "evaluation_distinct_id": "p1",
+            "conditions": [{"index": 0, "reason": "condition_match", "matches": [true],
+                "condition": flag["filters"]["groups"][0]}],
         })
     );
     let (_, result) = api
@@ -1658,6 +1685,22 @@ async fn early_access_features() {
     }
     assert_eq!(api.send(None, "GET", &root, "").await.0, 401);
 
+    // It is final.
+    let (status, answer) = call("PATCH", &path, json!({"stage": "beta"})).await;
+    assert_eq!((status, &answer["attr"]), (400, &json!("stage")));
+
+    // Somebody of the project looks after it.
+    let assignee = json!({"type": "user", "id": 1});
+    let (_, changed) = call("PATCH", &path, json!({"assignee": assignee})).await;
+    assert_eq!(changed["assignee"], assignee);
+    let (_, changed) = call("PATCH", &path, json!({"payload": {"b": 2}})).await;
+    assert_eq!(changed["assignee"], assignee, "absent, it stays");
+    let nobody = json!({"assignee": {"type": "user", "id": 999_999_999}});
+    let (status, answer) = call("PATCH", &path, nobody).await;
+    assert_eq!((status, &answer["attr"]), (400, &json!("assignee")));
+    let (_, changed) = call("PATCH", &path, json!({"assignee": null})).await;
+    assert_eq!(changed["assignee"], Value::Null);
+
     assert_eq!(call("GET", "?search=DASH", Value::Null).await.1["count"], 1);
     assert_eq!(call("DELETE", &path, Value::Null).await.0, 204);
     assert_eq!(call("GET", &path, Value::Null).await.0, 404);
@@ -1777,5 +1820,196 @@ async fn repeated_changes() {
     ] {
         let (status, answer) = api.schedule("POST", "", plan(bad)).await;
         assert_eq!((status, &answer["attr"]), (400, &json!(field)), "{answer}");
+    }
+}
+
+/// The history has old and new values, and an earlier version comes back.
+#[tokio::test]
+async fn versions() {
+    let api = Api::start().await;
+    let share = |share: i64| json!({"groups": [{"properties": [], "rollout_percentage": share}]});
+    let flag = api
+        .create(json!({"key": "steps", "name": "Old", "filters": share(10)}))
+        .await;
+    let id = &flag["id"];
+    // As a flag that was changed last by a server that kept no versions.
+    sqlx::query("DELETE FROM feature_flag_versions WHERE flag_id = $1")
+        .bind(id.as_i64())
+        .execute(&api.context.postgres)
+        .await
+        .unwrap();
+    let variants = json!([{"key": "a", "rollout_percentage": 100}]);
+    let mut filters = share(50);
+    filters["multivariate"] = json!({"variants": variants});
+    filters["payloads"] = json!({"a": "1"});
+    api.patch(id, json!({"name": "New", "filters": filters}))
+        .await;
+    let history = api.get(&format!("/{id}/activity")).await;
+    let changes = history["results"][0]["detail"]["changes"].as_array().unwrap();
+    let of = |field: &str| changes.iter().find(|one| one["field"] == field).unwrap();
+    assert_eq!((&of("name")["before"], &of("name")["after"]), (&json!("Old"), &json!("New")));
+    let shares = ["before", "after"]
+        .map(|when| of("filters")[when]["groups"][0]["rollout_percentage"].as_f64());
+    assert_eq!(shares, [Some(10.0), Some(50.0)]);
+    let all = api.get("/activity").await;
+    assert_eq!(all["results"][0], history["results"][0]);
+
+    let restore = format!("/{id}/restore_version");
+    let (status, back) = api.call("POST", &restore, json!({"version": 1})).await;
+    assert_eq!(status, 200, "{back}");
+    assert_eq!(back["filters"]["groups"], flag["filters"]["groups"]);
+    assert!(back["filters"]["multivariate"].is_null() && back["filters"]["payloads"].is_null());
+    assert_eq!((&back["name"], &back["version"]), (&json!("New"), &json!(3)));
+    let detail = api.refused("POST", &restore, json!({"version": 99})).await;
+    assert!(detail.contains("gone"), "{detail}");
+
+    // A payload that becomes secret is not in the past either.
+    let config = api
+        .create(json!({"key": "secret", "is_remote_configuration": true,
+                       "filters": {"payloads": {"true": "\"hidden words\""}}}))
+        .await;
+    api.patch(&config["id"], json!({"has_encrypted_payloads": true}))
+        .await;
+    let kept: Vec<String> =
+        sqlx::query_scalar("SELECT state::text FROM feature_flag_versions WHERE flag_id = $1")
+            .bind(config["id"].as_i64())
+            .fetch_all(&api.context.postgres)
+            .await
+            .unwrap();
+    assert!(!kept.is_empty() && !kept.concat().contains("hidden words"));
+}
+
+#[tokio::test]
+async fn changes_of_many() {
+    let api = Api::start().await;
+    let first = api
+        .create(json!({"key": "a1", "filters": everybody(), "tags": ["old"]}))
+        .await;
+    let second = api
+        .create(json!({"key": "a2", "filters": everybody()}))
+        .await;
+    let needing = api.create(json!({"key": "b", "filters": needs(&first)})).await;
+    let survey = api
+        .create(json!({"key": "asked", "filters": everybody()}))
+        .await;
+    sqlx::query(
+        "INSERT INTO surveys (id, team_id, name, linked_flag_id) \
+         VALUES (gen_random_uuid(), $1, 'Why', $2)",
+    )
+    .bind(api.team.id)
+    .bind(survey["id"].as_i64())
+    .execute(&api.context.postgres)
+    .await
+    .unwrap();
+    assert_eq!(
+        api.get(&format!("/{}", survey["id"])).await["surveys"][0]["name"],
+        "Why"
+    );
+    let matching = api.get("/matching_ids?search=a").await;
+    assert_eq!(matching["total"], 3);
+
+    let ids = json!([first["id"], second["id"], 0]);
+    let tags = json!({"ids": ids, "action": "add", "tags": [" New "]});
+    let (status, result) = api.call("POST", "/bulk_update_tags", tags).await;
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(result["changed"].as_array().unwrap().len(), 2);
+    assert_eq!(result["failed"][0]["id"], 0);
+    let shown = api.get(&format!("/{}", first["id"])).await;
+    assert_eq!(shown["tags"], json!(["new", "old"]));
+
+    // What needs a flag keeps it, and the others are changed.
+    let dependents = api
+        .get(&format!("/{}/dependent_flags", first["id"]))
+        .await;
+    assert_eq!(dependents[0]["id"], needing["id"]);
+    let ids = json!({"ids": [first["id"], second["id"], survey["id"]]});
+    let (_, result) = api.call("POST", "/bulk_delete", ids).await;
+    assert_eq!(result["changed"], json!([{"id": second["id"], "key": "a2"}]));
+    let reasons = result["failed"].to_string();
+    assert!(reasons.contains("depend on it") && reasons.contains("Why"), "{reasons}");
+    let (_, result) = api
+        .call("POST", "/bulk_archive", json!({"ids": [needing["id"]]}))
+        .await;
+    assert_eq!(result["failed"], json!([]));
+    let shown = api.get(&format!("/{}", needing["id"])).await;
+    assert_eq!((&shown["archived"], &shown["active"]), (&json!(true), &json!(false)));
+    for path in ["/bulk_delete", "/bulk_archive"] {
+        api.refused("POST", path, json!({"ids": []})).await;
+    }
+    let nothing = json!({"ids": [first["id"]], "action": "add", "tags": []});
+    api.refused("POST", "/bulk_update_tags", nothing).await;
+}
+
+#[tokio::test]
+async fn copies_take_what_they_need_along() {
+    let api = Api::start().await;
+    let base = api.create(json!({"key": "base", "filters": everybody()})).await;
+    let flag = api.create(json!({"key": "top", "filters": needs(&base)})).await;
+    let copy = json!({"target_project_ids": [api.second.id], "copy_dependencies": true});
+    let (_, result) = api
+        .call("POST", &format!("/{}/copy", flag["id"]), copy)
+        .await;
+    assert_eq!(result["success"][0]["flag_dependency_warnings"], json!([]));
+    assert_eq!(result["success"][0]["active"], true);
+    let there = format!("/api/projects/{}/feature_flags?key=base", api.second.id);
+    let (_, found) = api.send(Some(&api.auth()), "GET", &there, "").await;
+    assert_eq!(found["count"], 1);
+    api.refused("GET", "/across_projects?keys=x", Value::Null).await;
+}
+
+#[tokio::test]
+async fn who_matches_a_condition() {
+    let api = Api::start().await;
+    let known = api
+        .person("ann", json!({"plan": "pro", "email": "ann@example.com", "secret": 1}))
+        .await;
+    api.person("bob", json!({"plan": "free"})).await;
+    let pro = json!({"key": "plan", "type": "person", "value": ["pro"], "operator": "exact"});
+    let body = json!({"condition": {"properties": [pro]}, "with_people": true});
+    let (_, result) = api.call("POST", "/user_blast_radius", body).await;
+    assert_eq!(
+        result,
+        json!({"affected": 1, "total": 2, "people": [
+            {"id": known, "distinct_id": "ann", "properties": {"email": "ann@example.com"}}]})
+    );
+}
+
+/// The conditions of then, with the cohorts of now.
+#[tokio::test]
+async fn a_test_in_the_past() {
+    let api = Api::start().await;
+    let nobody = json!({"groups": [{"properties": [], "rollout_percentage": 0}]});
+    let flag = api
+        .create(json!({"key": "then", "filters": everybody()}))
+        .await;
+    sqlx::query(
+        "UPDATE feature_flags SET created_at = now() - interval '2 days', \
+         updated_at = now() - interval '2 days' WHERE id = $1",
+    )
+    .bind(flag["id"].as_i64())
+    .execute(&api.context.postgres)
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM feature_flag_versions WHERE flag_id = $1")
+        .bind(flag["id"].as_i64())
+        .execute(&api.context.postgres)
+        .await
+        .unwrap();
+    api.patch(&flag["id"], json!({"filters": nobody})).await;
+    let test = format!("/{}/test_evaluation", flag["id"]);
+    let at = |time: chrono::DateTime<chrono::Utc>| {
+        json!({"distinct_id": "somebody", "timestamp": time.to_rfc3339()})
+    };
+    let now = chrono::Utc::now();
+    let day = chrono::TimeDelta::days(1);
+    let (status, result) = api.call("POST", &test, at(now - day)).await;
+    assert_eq!((status, &result["result"]), (200, &json!(true)), "{result}");
+    let (_, result) = api
+        .call("POST", &test, json!({"distinct_id": "somebody"}))
+        .await;
+    assert_eq!(result["result"], false);
+    assert_eq!(result["conditions"][0]["reason"], "out_of_rollout_bound");
+    for time in [now - day * 5, now + day] {
+        api.refused("POST", &test, at(time)).await;
     }
 }

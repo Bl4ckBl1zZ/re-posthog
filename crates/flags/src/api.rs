@@ -29,7 +29,9 @@ use utoipa_axum::routes;
 use crate::edit::{self, FlagChange};
 use crate::record::{self, ActivityPage, ActivityQuery, FeatureFlag, Record, columns};
 use crate::store::store;
-use crate::{PAYLOAD_PURPOSE, early, model, people, schedule, turns};
+use crate::{
+    PAYLOAD_PURPOSE, across, bulk, early, filters, model, people, schedule, turns, versions,
+};
 
 const TAG: &str = "feature_flags";
 const SCOPE: &str = "feature_flag";
@@ -43,8 +45,16 @@ pub fn routes() -> OpenApiRouter<Context> {
     let mut router = OpenApiRouter::new();
     for endpoints in [
         routes!(list, create),
+        // Before the flag with an id, since these are no ids.
+        routes!(matching_ids),
+        routes!(across::list),
+        routes!(bulk::update_tags),
+        routes!(bulk::archive),
+        routes!(bulk::delete),
         routes!(get, update, delete),
         routes!(copy),
+        routes!(versions::restore),
+        routes!(across::dependents),
         routes!(activity),
         routes!(all_activity),
         routes!(people::user_blast_radius),
@@ -221,7 +231,7 @@ pub async fn access(
 pub struct ListQuery {
     limit: Option<i64>,
     offset: Option<i64>,
-    /// In the key or the name. Spaces, `-` and `_` are the same.
+    /// In the key, the name or the name of an experiment. Spaces, `-` and `_` are the same.
     search: Option<String>,
     /// `true`, `false`, or `STALE`: enabled, 30 days old, and with one result for
     /// everybody.
@@ -240,8 +250,10 @@ pub struct ListQuery {
     evaluation_runtime: Option<String>,
     /// Flags with one of these tags. A JSON list.
     tags: Option<String>,
-    /// `key`, `name`, `active`, `version`, `created_at` or `updated_at`, with `-` for
-    /// the reverse order.
+    /// Flags with one of these tags are left out. A JSON list.
+    excluded_tags: Option<String>,
+    /// `key`, `name`, `active`, `version`, `created_at`, `updated_at` or `created_by`, with
+    /// `-` for the reverse order.
     order: Option<String>,
 }
 
@@ -298,6 +310,111 @@ const STALE: &str = "(active AND created_at < now() - interval '30 days' AND (fi
         OR jsonb_path_exists(filters, '$.multivariate.variants[*].rollout_percentage ? (@ == 100)') \
         OR condition ->> 'variant' IS NOT NULL))))";
 
+/// Which flags a list is about.
+struct Chosen {
+    /// With `$1` to `$12` for [`bind`].
+    condition: String,
+    deleted: bool,
+    archived: Option<bool>,
+    active: Option<bool>,
+    search: Option<String>,
+    created_by: Option<Vec<i64>>,
+    wanted: Option<Vec<i64>>,
+    key: Option<String>,
+    runtime: Option<String>,
+    tags: Option<Vec<String>>,
+    stale: bool,
+    excluded_tags: Option<Vec<String>>,
+}
+
+macro_rules! bind {
+    ($query:expr, $access:expr, $chosen:expr) => {
+        $query
+            .bind($access.team.id)
+            .bind($chosen.deleted)
+            .bind($chosen.archived)
+            .bind($chosen.active)
+            .bind(&$chosen.search)
+            .bind(&$chosen.created_by)
+            .bind(&$chosen.wanted)
+            .bind(&$chosen.key)
+            .bind(&$chosen.runtime)
+            .bind(&$chosen.tags)
+            .bind($chosen.stale)
+            .bind(&$chosen.excluded_tags)
+    };
+}
+
+/// A JSON list of tags, as they are stored. An empty one is none.
+fn tags(text: Option<&str>, attr: &str) -> Result<Option<Vec<String>>, ApiError> {
+    let tags = text.map(serde_json::from_str::<Vec<String>>).transpose();
+    let tags = tags.map_err(|_| ApiError::invalid(attr, "A JSON list of names is needed."))?;
+    let tags = tags.filter(|tags| !tags.is_empty());
+    let stored = |tag: String| tag.trim().to_lowercase();
+    Ok(tags.map(|tags| tags.into_iter().map(stored).collect()))
+}
+
+impl Chosen {
+    fn new(query: &ListQuery) -> Result<Self, ApiError> {
+        if query
+            .search
+            .as_ref()
+            .is_some_and(|search| search.chars().count() > 200)
+        {
+            return Err(ApiError::invalid(
+                "search",
+                "Search term cannot exceed 200 characters",
+            ));
+        }
+        let of_type = match query.r#type.as_deref() {
+            None => "true",
+            Some("boolean") => "NOT jsonb_path_exists(filters, '$.multivariate.variants[*]')",
+            Some("multivariant") => "jsonb_path_exists(filters, '$.multivariate.variants[*]')",
+            Some("remote_config") => "is_remote_configuration",
+            Some("experiment") => {
+                "EXISTS (SELECT FROM experiments e WHERE e.feature_flag_id = feature_flags.id \
+                 AND e.deleted_at IS NULL)"
+            }
+            Some(_) => return Err(ApiError::invalid("type", "This is not a type of flags.")),
+        };
+        let condition = format!(
+            "team_id = $1 AND (deleted_at IS NOT NULL) = $2 \
+             AND ($3::boolean IS NULL OR (archived_at IS NOT NULL) = $3) \
+             AND ($4::boolean IS NULL OR active = $4) \
+             AND ($5::text IS NULL OR key ~* $5 OR name ~* $5 OR EXISTS (\
+                SELECT FROM experiments e WHERE e.feature_flag_id = feature_flags.id \
+                AND e.deleted_at IS NULL AND e.name ~* $5)) \
+             AND ($6::bigint[] IS NULL OR created_by = ANY($6)) \
+             AND ($7::bigint[] IS NULL OR id = ANY($7)) \
+             AND ($8::text IS NULL OR lower(key) = lower($8)) \
+             AND ($9::text IS NULL OR evaluation_runtime = $9) \
+             AND ($10::text[] IS NULL OR tags && $10) \
+             AND {of_type} AND (NOT $11 OR {STALE}) \
+             AND ($12::text[] IS NULL OR NOT tags && $12) \
+             AND NOT EXISTS (SELECT FROM surveys WHERE feature_flags.id \
+               IN (targeting_flag_id, internal_targeting_flag_id))"
+        );
+        let deleted = query.deleted.unwrap_or(false);
+        let stale = query.active.as_deref() == Some("STALE");
+        let active = query.active.as_deref().filter(|_| !stale);
+        let key = query.key.as_deref().map(str::trim);
+        Ok(Self {
+            condition,
+            deleted,
+            archived: query.archived.or((!deleted).then_some(false)),
+            active: active.map(|active| active.eq_ignore_ascii_case("true")),
+            search: query.search.as_deref().and_then(search_pattern),
+            created_by: ids(query.created_by_id.as_deref(), "created_by_id")?,
+            wanted: ids(query.ids.as_deref(), "ids")?,
+            key: key.filter(|key| !key.is_empty()).map(str::to_owned),
+            runtime: query.evaluation_runtime.clone(),
+            tags: tags(query.tags.as_deref(), "tags")?,
+            stale,
+            excluded_tags: tags(query.excluded_tags.as_deref(), "excluded_tags")?,
+        })
+    }
+}
+
 // The `filters` of flags for which a page has no memory left are
 // `{"$too_large_to_show": true}`. A single flag always has them. Sent back, that changes nothing.
 /// Lists the feature flags of a project.
@@ -313,34 +430,7 @@ async fn list(
 ) -> Result<Response, ApiError> {
     let access = access(&context, &headers, team, false).await?;
     let page = PageQuery::new(query.limit, query.offset)?;
-    if query
-        .search
-        .as_ref()
-        .is_some_and(|search| search.chars().count() > 200)
-    {
-        return Err(ApiError::invalid(
-            "search",
-            "Search term cannot exceed 200 characters",
-        ));
-    }
-    let deleted = query.deleted.unwrap_or(false);
-    let archived = query.archived.or((!deleted).then_some(false));
-    let stale = query.active.as_deref() == Some("STALE");
-    let active = query.active.as_deref().filter(|_| !stale);
-    let active = active.map(|active| active.eq_ignore_ascii_case("true"));
-    let tags = match query
-        .tags
-        .as_deref()
-        .map(serde_json::from_str::<Vec<String>>)
-    {
-        Some(Ok(tags)) if !tags.is_empty() => Some(
-            tags.iter()
-                .map(|tag| tag.trim().to_lowercase())
-                .collect::<Vec<_>>(),
-        ),
-        Some(Err(_)) => return Err(ApiError::invalid("tags", "A JSON list of names is needed.")),
-        _ => None,
-    };
+    let chosen = Chosen::new(&query)?;
     let order = query.order.as_deref().unwrap_or("-created_at");
     let (column, direction) = match order.strip_prefix('-') {
         Some(column) => (column, "DESC"),
@@ -353,6 +443,7 @@ async fn list(
         "version",
         "created_at",
         "updated_at",
+        "created_by",
     ];
     if !columns.contains(&column) {
         return Err(ApiError::invalid(
@@ -360,67 +451,33 @@ async fn list(
             "Flags cannot be sorted by this.",
         ));
     }
-    let of_type = match query.r#type.as_deref() {
-        None => "true",
-        Some("boolean") => "NOT jsonb_path_exists(filters, '$.multivariate.variants[*]')",
-        Some("multivariant") => "jsonb_path_exists(filters, '$.multivariate.variants[*]')",
-        Some("remote_config") => "is_remote_configuration",
-        Some("experiment") => {
-            "EXISTS (SELECT FROM experiments e WHERE e.feature_flag_id = feature_flags.id \
-             AND e.deleted_at IS NULL)"
+    // `created_by` in the rows is an object, and this is about the name.
+    let sorted = match column {
+        "created_by" => {
+            "(SELECT lower(coalesce(nullif(u.name, ''), u.email)) FROM users u \
+             WHERE u.id = feature_flags.created_by)"
         }
-        Some(_) => return Err(ApiError::invalid("type", "This is not a type of flags.")),
+        column => column,
     };
-    let chosen = format!(
-        "team_id = $1 AND (deleted_at IS NOT NULL) = $2 \
-         AND ($3::boolean IS NULL OR (archived_at IS NOT NULL) = $3) \
-         AND ($4::boolean IS NULL OR active = $4) \
-         AND ($5::text IS NULL OR key ~* $5 OR name ~* $5) \
-         AND ($6::bigint[] IS NULL OR created_by = ANY($6)) \
-         AND ($7::bigint[] IS NULL OR id = ANY($7)) \
-         AND ($8::text IS NULL OR lower(key) = lower($8)) \
-         AND ($9::text IS NULL OR evaluation_runtime = $9) \
-         AND ($10::text[] IS NULL OR tags && $10) \
-         AND {of_type} AND (NOT $11 OR {STALE}) \
-         AND NOT EXISTS (SELECT FROM surveys WHERE feature_flags.id \
-           IN (targeting_flag_id, internal_targeting_flag_id))"
+    let count = format!(
+        "SELECT count(*) FROM feature_flags WHERE {}",
+        chosen.condition
     );
-    let count = format!("SELECT count(*) FROM feature_flags WHERE {chosen}");
     let rows = format!(
         concat!(
             "SELECT ",
             columns!(),
-            " FROM feature_flags WHERE {} ORDER BY {} {}, id DESC LIMIT $12 OFFSET $13"
+            " FROM feature_flags WHERE {} ORDER BY {} {}, id DESC LIMIT $13 OFFSET $14"
         ),
-        chosen, column, direction
+        chosen.condition, sorted, direction
     );
-    let search = query.search.as_deref().and_then(search_pattern);
-    let created_by = ids(query.created_by_id.as_deref(), "created_by_id")?;
-    let wanted = ids(query.ids.as_deref(), "ids")?;
-    let key = query
-        .key
-        .as_deref()
-        .map(str::trim)
-        .filter(|key| !key.is_empty());
-    macro_rules! bind {
-        ($query:expr) => {
-            $query
-                .bind(access.team.id)
-                .bind(deleted)
-                .bind(archived)
-                .bind(active)
-                .bind(&search)
-                .bind(&created_by)
-                .bind(&wanted)
-                .bind(key)
-                .bind(&query.evaluation_runtime)
-                .bind(&tags)
-                .bind(stale)
-        };
-    }
-    let count = bind!(sqlx::query_scalar(sqlx::AssertSqlSafe(count)));
+    let count = bind!(
+        sqlx::query_scalar(sqlx::AssertSqlSafe(count)),
+        access,
+        chosen
+    );
     let count: i64 = count.fetch_one(&context.postgres).await?;
-    let rows = bind!(sqlx::query(sqlx::AssertSqlSafe(rows)))
+    let rows = bind!(sqlx::query(sqlx::AssertSqlSafe(rows)), access, chosen)
         .bind(page.limit)
         .bind(page.offset);
     let mut rows = rows.fetch(&context.postgres);
@@ -445,6 +502,35 @@ async fn list(
     let answer = Json(page.answer(&context, &uri, count, results)).into_response();
     drop(turn);
     Ok(answer)
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct MatchingIds {
+    ids: Vec<i64>,
+    total: usize,
+}
+
+/// The ids of all flags that fit the filters of the list, to change them together.
+#[utoipa::path(get, path = "/api/projects/{team_id}/feature_flags/matching_ids",
+    operation_id = "listMatchingFeatureFlagIds", tag = TAG,
+    params(("team_id" = i64, Path), ListQuery), responses((status = 200, body = MatchingIds)))]
+async fn matching_ids(
+    State(context): State<Context>,
+    Params(team): Params<i64>,
+    QueryOf(query): QueryOf<ListQuery>,
+    headers: HeaderMap,
+) -> Result<Json<MatchingIds>, ApiError> {
+    let access = access(&context, &headers, team, false).await?;
+    let chosen = Chosen::new(&query)?;
+    let ids = format!(
+        "SELECT id FROM feature_flags WHERE {} ORDER BY id",
+        chosen.condition
+    );
+    let ids: Vec<i64> = bind!(sqlx::query_scalar(sqlx::AssertSqlSafe(ids)), access, chosen)
+        .fetch_all(&context.postgres)
+        .await?;
+    let total = ids.len();
+    Ok(Json(MatchingIds { ids, total }))
 }
 
 /// Creates a feature flag.
@@ -530,7 +616,7 @@ async fn activity(
     context.auth.team(&headers, access.team.id, scope).await?;
     Record::find(&context.postgres, access.team.id, id).await?;
     Ok(Json(
-        record::activity(&context, &access.team, Some(id), &query).await?,
+        record::activity(&context, &access.team, Some(id), &query, true).await?,
     ))
 }
 
@@ -546,10 +632,11 @@ async fn all_activity(
     headers: HeaderMap,
 ) -> Result<Json<ActivityPage>, ApiError> {
     let scope = Scope::read("activity_log");
-    let access = context.auth.team(&headers, TeamId(team), scope).await?;
-    Ok(Json(
-        record::activity(&context, &access.team, None, &query).await?,
-    ))
+    let log = context.auth.team(&headers, TeamId(team), scope).await?;
+    // A key for the log alone gets the names of the fields only.
+    let with_values = access(&context, &headers, team, false).await.is_ok();
+    let page = record::activity(&context, &log.team, None, &query, with_values).await?;
+    Ok(Json(page))
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -562,6 +649,9 @@ pub struct CopyRequest {
     /// Copies the changes that are scheduled, too.
     #[serde(default)]
     copy_schedule: bool,
+    /// Copies the flags that it depends on first, where a project has none with their keys.
+    #[serde(default)]
+    copy_dependencies: bool,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -620,7 +710,7 @@ async fn copy(
                 "target_project_ids",
                 "The flag is in this project.",
             )),
-            Ok(target) => copy_to(&context, &source.team, &target, &flag, &request).await,
+            Ok(target) => copy_all(&context, &source.team, &target, &flag, &request).await,
             Err(ApiError::NotFound | ApiError::Forbidden | ApiError::Refused(_)) => Err(
                 ApiError::invalid("target_project_ids", "Project not found."),
             ),
@@ -642,7 +732,7 @@ async fn copy(
 }
 
 /// Ids in one project by the ids in another, matched by name.
-async fn matching_ids(
+async fn ids_elsewhere(
     context: &Context,
     statement: &'static str,
     source: i64,
@@ -658,6 +748,68 @@ async fn matching_ids(
         .map_err(ApiError::from)
 }
 
+/// The flag, and before it the flags that it needs, if that was asked for.
+async fn copy_all(
+    context: &Context,
+    source: &Team,
+    target: &TeamAccess,
+    flag: &Record,
+    request: &CopyRequest,
+) -> Result<Copied, ApiError> {
+    if request.copy_dependencies {
+        // Each after those that it needs itself. A flag cannot need itself, also not over
+        // others, but an old one could be stored so.
+        let mut needed: Vec<Record> = Vec::new();
+        let mut open = needs(&flag.filters);
+        while let Some(id) = open.pop() {
+            if id == flag.id || needed.iter().any(|known| known.id == id) {
+                continue;
+            }
+            match Record::find(&context.postgres, source.id, id).await {
+                Ok(found) if !found.deleted => {
+                    open.extend(needs(&found.filters));
+                    needed.push(found);
+                }
+                Ok(_) | Err(ApiError::NotFound) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let own = CopyRequest {
+            target_project_ids: vec![],
+            disable_copied_flag: false,
+            copy_schedule: false,
+            copy_dependencies: false,
+        };
+        while !needed.is_empty() {
+            let is_ready = |one: &Record| {
+                let waits = |id: &i64| *id != one.id && needed.iter().any(|other| other.id == *id);
+                !needs(&one.filters).iter().any(waits)
+            };
+            let next = needed.iter().position(is_ready).unwrap_or(0);
+            let one = needed.remove(next);
+            let exists = "SELECT EXISTS (SELECT FROM feature_flags \
+                          WHERE team_id = $1 AND key = $2 AND deleted_at IS NULL)";
+            let exists: bool = sqlx::query_scalar(exists)
+                .bind(target.team.id)
+                .bind(&one.key)
+                .fetch_one(&context.postgres)
+                .await?;
+            if !exists {
+                copy_to(context, source, target, &one, &own).await?;
+            }
+        }
+    }
+    copy_to(context, source, target, flag, request).await
+}
+
+/// The ids of the flags that conditions name.
+fn needs(filters: &Value) -> Vec<i64> {
+    let flags = filters::properties(filters).filter(|property| property["type"] == "flag");
+    flags
+        .filter_map(|property| property["key"].as_str()?.parse().ok())
+        .collect()
+}
+
 async fn copy_to(
     context: &Context,
     source: &Team,
@@ -669,7 +821,7 @@ async fn copy_to(
     let flags = "SELECT s.id, s.key, t.id FROM feature_flags s LEFT JOIN feature_flags t \
                  ON t.team_id = $2 AND t.key = s.key AND t.deleted_at IS NULL AND t.active \
                  WHERE s.team_id = $1";
-    let flags = matching_ids(context, flags, from, to).await?;
+    let flags = ids_elsewhere(context, flags, from, to).await?;
     let mut warnings = Vec::new();
     let mut filters = flag.filters.clone();
     if target.team.project_id != source.project_id {
@@ -677,11 +829,11 @@ async fn copy_to(
         let cohorts = "SELECT s.id, s.name, min(t.id) FROM cohorts s LEFT JOIN cohorts t \
                        ON t.project_id = $2 AND t.name = s.name AND t.deleted_at IS NULL \
                        WHERE s.project_id = $1 GROUP BY s.id, s.name";
-        let cohorts = matching_ids(context, cohorts, from, to).await?;
+        let cohorts = ids_elsewhere(context, cohorts, from, to).await?;
         let groups = "SELECT s.type_index::bigint, s.group_type, t.type_index::bigint \
                       FROM group_types s LEFT JOIN group_types t \
                       ON t.project_id = $2 AND t.group_type = s.group_type WHERE s.project_id = $1";
-        let groups = matching_ids(context, groups, from, to).await?;
+        let groups = ids_elsewhere(context, groups, from, to).await?;
         rename(&mut filters, &cohorts, &groups)?;
     }
     let conditions = filters["groups"].as_array_mut().into_iter().flatten();
