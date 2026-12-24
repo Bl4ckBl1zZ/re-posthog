@@ -175,17 +175,10 @@ pub(super) async fn run_own(asked: &Asked, plan: Own) -> Answer {
     };
     let base = format!("/api/projects/{team}");
     let all = format!("{base}/reminders/");
-    let find = async |id: &str| {
-        let all = rows(asked.get(&all).await?);
-        let mut all = all.into_iter();
-        all.find(|one| one["id"].to_string() == id)
-            .ok_or_else(not_found)
-    };
     match plan {
         Own::Reminders => {
-            let mut list = rows(asked.get(&all).await?);
-            // Those that are over stand last, without a next time.
-            let list = list.drain(..).map(|one| shown(&one, &team));
+            let list = rows(asked.get(&all).await?);
+            let list = list.iter().map(|one| shown(one, &team));
             Ok(part(
                 list.collect(),
                 asked.number("offset", 0),
@@ -210,12 +203,12 @@ pub(super) async fn run_own(asked: &Asked, plan: Own) -> Answer {
             let made = asked.post(&all, wanted.into()).await?;
             Ok(shown(&made, &team))
         }
-        Own::Reminder(id) => Ok(shown(&find(&id).await?, &team)),
+        Own::Reminder(id) => Ok(shown(&reminder(asked, &all, &id).await?, &team)),
         Own::ChangeReminder(id) => {
             let deletes = asked.method == Method::DELETE || asked.body["deleted"] == true;
             let path = format!("{all}{id}/");
             if deletes {
-                let mut old = shown(&find(&id).await?, &team);
+                let mut old = shown(&reminder(asked, &all, &id).await?, &team);
                 asked.ask(Method::DELETE, &path, None).await?;
                 old["deleted"] = true.into();
                 return Ok(old);
@@ -240,6 +233,12 @@ pub(super) async fn run_own(asked: &Asked, plan: Own) -> Answer {
             Ok(home(&asked.patch(&format!("{base}/home/"), change).await?))
         }
     }
+}
+
+async fn reminder(asked: &Asked, all: &str, id: &str) -> Answer {
+    let mut all = rows(asked.get(all).await?).into_iter();
+    all.find(|one| one["id"].to_string() == id)
+        .ok_or_else(not_found)
 }
 
 /// A reminder in our form. Ours have a title and come once or in a simple rhythm.

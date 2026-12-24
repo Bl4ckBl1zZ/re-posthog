@@ -256,6 +256,10 @@ fn hints() {
         "experiment-launch",
         "session-recording-bulk-delete",
         "feature-flags-bulk-delete-create",
+        "feature-flag-delete-in-projects",
+        "logs-alerts-destinations-delete-create",
+        "events-retention-update-execute",
+        "reminder-delete",
     ] {
         assert_eq!(hints(name), (false, true), "{name}");
     }

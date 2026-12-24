@@ -528,6 +528,97 @@ async fn what_posthogs_server_asks(ann: &Person, key: &str) {
         assert_eq!(status, 200, "{path}: {answer}");
         assert!(answer["results"].is_array(), "{path}: {answer}");
     }
+    // It was enabled in its second version.
+    let (status, answer) = ask("GET", &format!("{flag}/versions/1/"), Value::Null).await;
+    assert_eq!(
+        (status, &answer["active"], &answer["is_historical"]),
+        (200, &json!(false), &json!(true)),
+        "{answer}"
+    );
+
+    // An alert on logs is made of an insight and an alert, and both go together.
+    let alert = json!({"name": "Errors", "threshold_count": 5, "window_minutes": 15,
+        "filters": {"severityLevels": ["error"]}});
+    let (status, alert) = ask("POST", "logs/alerts/", alert).await;
+    assert_eq!(
+        (status, &alert["threshold_count"], &alert["state"]),
+        (200, &json!(5), &json!("not_firing")),
+        "{alert}"
+    );
+    let path = format!("logs/alerts/{}/", alert["id"].as_str().unwrap());
+    let change = json!({"threshold_operator": "below"});
+    let (_, changed) = ask("PATCH", &path, change).await;
+    assert_eq!(
+        (&changed["threshold_operator"], &changed["filters"]),
+        (&json!("below"), &alert["filters"]),
+        "{changed}"
+    );
+    let (_, list) = ask("GET", "logs/alerts/", Value::Null).await;
+    assert_eq!(list["count"], 1, "{list}");
+    let (status, events) = ask("GET", &format!("{path}events/"), Value::Null).await;
+    assert_eq!(status, 200, "{events}");
+    assert_eq!(ask("DELETE", &path, Value::Null).await.0, 200);
+    assert_eq!(ask("GET", &path, Value::Null).await.0, 404);
+
+    let about = json!({"query": {"kind": "TrendsQuery",
+        "series": [{"kind": "EventsNode", "event": "$ai_generation"}]}});
+    let (status, checks) = ask("POST", "insights/data_checks/", about).await;
+    assert_eq!(status, 200, "{checks}");
+    assert_eq!(checks["coverage"]["events_checked"], 1, "{checks}");
+    let setup = json!({"target_event": "$ai_generation", "metric_event": "bought"});
+    let (_, setup) = ask("POST", "experiments/setup_context/", setup).await;
+    for part in [
+        "team_defaults",
+        "sdk_profile",
+        "target_surface",
+        "candidate_metric",
+        "previous_experiments",
+        "shared_metrics",
+    ] {
+        assert_eq!(setup[part]["status"], "ok", "{part}: {setup}");
+    }
+    assert_eq!(setup["target_surface"]["data"]["unique_persons"], 1);
+    let (status, kept) = ask("POST", "events_retention/", json!({"retention_months": 12})).await;
+    assert_eq!((status, &kept["retention_months"]), (200, &json!(12)));
+    let forever = json!({"retention_months": null});
+    assert!(ask("POST", "events_retention/", forever).await.1["retention_days"].is_null());
+    for path in [
+        "insights/trending/",
+        "file_system/",
+        "file_system/most_viewed/",
+        "change_feed/",
+        "comments/",
+        "advanced_activity_logs/available_filters/",
+        "events_retention/deletion_count/?retention_months=12",
+        "web_analytics/weekly_digest/",
+        "experiments/prompt_templates/",
+    ] {
+        let (status, answer) = ask("GET", path, Value::Null).await;
+        assert_eq!(status, 200, "{path}: {answer}");
+    }
+
+    // Reminders belong to a person, and their address names no project.
+    let mine = async |method: &str, path: &str, body: Value| {
+        let request = ann
+            .http
+            .request(method.parse().unwrap(), format!("{}{path}", ann.url));
+        let answer = request.bearer_auth(key).json(&body).send().await.unwrap();
+        let status = answer.status().as_u16();
+        (status, answer.json::<Value>().await.unwrap_or_default())
+    };
+    let one = json!({"team": ann.project, "title": "Look", "recurrence_interval": "weekly"});
+    let (status, one) = mine("POST", "/api/reminders/", one).await;
+    assert_eq!(
+        (status, &one["recurrence_interval"]),
+        (200, &json!("weekly")),
+        "{one}"
+    );
+    let path = format!("/api/reminders/{}/", one["id"].as_str().unwrap());
+    let gone = json!({"team": ann.project, "deleted": true});
+    assert_eq!(mine("PATCH", &path, gone).await.1["deleted"], true);
+    let own = json!({"team": ann.project});
+    assert_eq!(mine("GET", &path, own).await.0, 404);
+
     let (status, answer) = ask("GET", "notebooks/", Value::Null).await;
     assert_eq!(
         (status, &answer["code"]),

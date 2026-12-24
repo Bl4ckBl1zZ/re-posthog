@@ -61,12 +61,6 @@ pub(super) async fn run(asked: &Asked, team: &str, plan: Plan) -> Answer {
     let base = format!("/api/projects/{team}");
     let all = format!("{base}/alerts/");
     let one = |id: &str| format!("{all}{id}/");
-    // Others are not alerts on logs, so here they do not exist.
-    let find = async |id: &str| {
-        let alert = asked.get(&one(id)).await?;
-        let shown = shown(&alert).ok_or_else(not_found)?;
-        Ok::<_, Refused>((alert, shown))
-    };
     match plan {
         Plan::List => {
             let mut list = asked.all(&all).await?;
@@ -82,7 +76,7 @@ pub(super) async fn run(asked: &Asked, team: &str, plan: Plan) -> Answer {
             ))
         }
         Plan::Get(id) => {
-            let (_, mut alert) = find(&id).await?;
+            let (_, mut alert) = find(asked, &one(&id)).await?;
             let places = asked.get(&format!("{}destinations/", one(&id))).await?;
             let mut kinds: Vec<_> = rows(places).iter().map(|one| one["type"].clone()).collect();
             kinds.dedup();
@@ -106,7 +100,7 @@ pub(super) async fn run(asked: &Asked, team: &str, plan: Plan) -> Answer {
             }
         }
         Plan::Change(id) => {
-            let (alert, old) = find(&id).await?;
+            let (alert, old) = find(asked, &one(&id)).await?;
             let wanted = Wanted::new(&old, &asked.body)?;
             // First the query, as the limits are for what it counts.
             let query = count(asked, &base, &wanted).await?;
@@ -118,14 +112,14 @@ pub(super) async fn run(asked: &Asked, team: &str, plan: Plan) -> Answer {
             shown(&alert).ok_or_else(not_found)
         }
         Plan::Delete(id) => {
-            let (alert, mut old) = find(&id).await?;
+            let (alert, mut old) = find(asked, &one(&id)).await?;
             asked.ask(Method::DELETE, &one(&id), None).await?;
             drop_insight(asked, &base, &alert["insight"]["short_id"]).await;
             old["deleted"] = true.into();
             Ok(old)
         }
         Plan::Events(id) => {
-            find(&id).await?;
+            find(asked, &one(&id)).await?;
             let (limit, offset) = (
                 asked.number("limit", 100).clamp(1, 499),
                 asked.number("offset", 0),
@@ -146,7 +140,7 @@ pub(super) async fn run(asked: &Asked, team: &str, plan: Plan) -> Answer {
             Ok(events)
         }
         Plan::Send(id) => {
-            find(&id).await?;
+            find(asked, &one(&id)).await?;
             let kind = asked.body["type"].as_str().unwrap_or("webhook");
             let detail = match kind {
                 "pagerduty" => "This server does not send to PagerDuty.",
@@ -163,7 +157,7 @@ pub(super) async fn run(asked: &Asked, team: &str, plan: Plan) -> Answer {
             Err(refuse(StatusCode::BAD_REQUEST, "invalid_input", detail))
         }
         Plan::Stop(id) => {
-            find(&id).await?;
+            find(asked, &one(&id)).await?;
             let mut ids = asked.body["destination_ids"].clone();
             if ids.as_array().is_none_or(Vec::is_empty) {
                 ids = asked.body["hog_function_ids"].clone();
@@ -184,6 +178,14 @@ pub(super) async fn run(asked: &Asked, team: &str, plan: Plan) -> Answer {
             Ok(simulated(&answer, &wanted))
         }
     }
+}
+
+/// The alert as it is, and in PostHog's form. Others are not alerts on logs, so here they do
+/// not exist.
+async fn find(asked: &Asked, path: &str) -> Result<(Value, Value), Refused> {
+    let alert = asked.get(path).await?;
+    let shown = shown(&alert).ok_or_else(not_found)?;
+    Ok((alert, shown))
 }
 
 /// The insight that was only made for an alert. If it stays, it does no harm.
