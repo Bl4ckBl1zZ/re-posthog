@@ -32,6 +32,8 @@ pub(crate) struct SamplingRule {
     /// `logs` or `spans`.
     source: String,
     version: i32,
+    /// About how many logs or spans it left out in the last 24 hours.
+    dropped_24h: i64,
     created_by: Option<i64>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -82,7 +84,10 @@ pub(crate) struct Source {
 macro_rules! columns {
     () => {
         "id, name, enabled, priority, rule_type, scope_service, scope_path_pattern, \
-         scope_attribute_filters, config, source, version, created_by, created_at, updated_at"
+         scope_attribute_filters, config, source, version, created_by, created_at, updated_at, \
+         (SELECT coalesce(sum(dropped.count), 0)::bigint FROM logs_rule_drops dropped \
+         WHERE dropped.rule_id = logs_sampling_rules.id \
+         AND dropped.hour > now() - interval '24 hours') AS dropped_24h"
     };
 }
 
@@ -247,6 +252,7 @@ pub(crate) async fn create(
         config: json!({}),
         source,
         version: 1,
+        dropped_24h: 0,
         created_by: access.user_id.map(|user| user.0),
         created_at: now,
         updated_at: now,

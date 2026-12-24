@@ -381,13 +381,22 @@ pub(crate) async fn count(
     let query = search(sent)?;
     let range = range(&team, &query)?;
     let filter = Filter::new(&context, &team, Table::Spans, &query, None).await?;
-    let traces = "uniqExactIf(trace_id, is_root_span)";
+    // With `"rootSpans": false` also traces where only another span fits.
+    let traces = match query["rootSpans"] != false {
+        true => "uniqExactIf(trace_id, is_root_span)",
+        false => "uniq(trace_id)",
+    };
     let count = count_rows(&context, Table::Spans, filter.clone(), range, "count()").await?;
     let trace_count = count_rows(&context, Table::Spans, filter, range, traces).await?;
     Ok(Json(SpanCount { count, trace_count }))
 }
 
-/// How many spans took how long. Each bucket is twice as long as the one before.
+/// Buckets of durations are 1, 2, 5, 10, 20, 50 and so on, as PostHog's. This is the 1, 10, 100.
+const DECADE: &str = "toUInt64(round(exp10(floor(log10(greatest(duration_nano, 1))))))";
+const BUCKET: &str =
+    "decade * multiIf(duration_nano < 2 * decade, 1, duration_nano < 5 * decade, 2, 5)";
+
+/// How many spans took how long. Each bucket is about twice as long as the one before.
 #[utoipa::path(post, path = "/api/projects/{team_id}/tracing/spans/duration-histogram",
     operation_id = "getSpanDurations", params(("team_id" = i64, Path)), request_body = Search,
     responses((status = 200, body = Bars), (status = 400, body = ErrorBody),
@@ -407,17 +416,139 @@ pub(crate) async fn duration_histogram(
     if query["rootSpans"] != false {
         filter.push("is_root_span".into());
     }
-    // 1, 2, 5, 10, 20, 50 and so on, as PostHog's.
     let sql = format!(
-        "WITH toUInt64(round(exp10(floor(log10(greatest(duration_nano, 1)))))) AS decade \
-         SELECT decade * multiIf(duration_nano < 2 * decade, 1, duration_nano < 5 * decade, 2, 5) \
-         AS bucket_ns, service_name AS service, \
+        "WITH {DECADE} AS decade SELECT {BUCKET} AS bucket_ns, service_name AS service, \
          count() AS count FROM trace_spans WHERE {} GROUP BY bucket_ns, service \
          ORDER BY bucket_ns, count DESC LIMIT 10 BY bucket_ns LIMIT 10000",
         filter.sql()
     );
     let results = rows(&context, sql, filter.params).await?;
     Ok(Json(Bars { results }))
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub(crate) struct HeatmapCell {
+    /// Start in seconds since 1970.
+    time: i64,
+    /// Least duration of its spans. The next one begins at 2, 5 or 10 times its first digit.
+    bucket_ns: u64,
+    count: u64,
+    error_count: u64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct Heatmap {
+    /// Seconds from one time to the next.
+    step: i64,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    results: Vec<HeatmapCell>,
+}
+
+/// How many spans took how long, over time.
+#[utoipa::path(post, path = "/api/projects/{team_id}/tracing/spans/latency-heatmap",
+    operation_id = "getSpanLatencyHeatmap", params(("team_id" = i64, Path)), request_body = Search,
+    responses((status = 200, body = Heatmap), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+pub(crate) async fn latency_heatmap(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    Path(team): Path<String>,
+    sent: Body<Search>,
+) -> Result<Json<Heatmap>, ApiError> {
+    let team = open(&context, &headers, &team, TRACING).await?;
+    let query = search(sent)?;
+    let range = range(&team, &query)?;
+    let step = step(range);
+    let mut filter = Filter::new(&context, &team, Table::Spans, &query, None).await?;
+    filter.time(range);
+    if query["rootSpans"] != false {
+        filter.push("is_root_span".into());
+    }
+    let sql = format!(
+        "WITH {DECADE} AS decade \
+         SELECT intDiv(toUnixTimestamp(timestamp), {step}) * {step} AS time, \
+         {BUCKET} AS bucket_ns, count() AS count, countIf(status_code = 2) AS error_count \
+         FROM trace_spans WHERE {} GROUP BY time, bucket_ns ORDER BY time, bucket_ns LIMIT 20000",
+        filter.sql()
+    );
+    let results = rows(&context, sql, filter.params).await?;
+    Ok(Json(Heatmap {
+        step,
+        from: range.from,
+        to: range.to,
+        results,
+    }))
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub(crate) struct Operation {
+    service_name: String,
+    name: String,
+    count: u64,
+    error_count: u64,
+    p50_duration_nano: f64,
+    p95_duration_nano: f64,
+    p99_duration_nano: f64,
+    p999_duration_nano: f64,
+    /// Together, also where they ran at the same time.
+    total_duration_nano: u64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct Operations {
+    results: Vec<Operation>,
+    /// Length of the time that was looked at, for rates.
+    seconds: i64,
+    /// Whether there are more than were given.
+    #[serde(rename = "hasMore")]
+    has_more: bool,
+}
+
+/// Spans by service and name: how many, how many failed, and how long they took. Those with the
+/// largest total time come first.
+#[utoipa::path(post, path = "/api/projects/{team_id}/tracing/spans/operations",
+    operation_id = "listSpanOperations", params(("team_id" = i64, Path)), request_body = Search,
+    responses((status = 200, body = Operations), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+pub(crate) async fn operations(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    Path(team): Path<String>,
+    sent: Body<Search>,
+) -> Result<Json<Operations>, ApiError> {
+    let team = open(&context, &headers, &team, TRACING).await?;
+    let query = search(sent)?;
+    let limit = limit(&query, 500, 1000)?;
+    let range = range(&team, &query)?;
+    let mut filter = Filter::new(&context, &team, Table::Spans, &query, None).await?;
+    filter.time(range);
+    // A t-digest is small, whatever the number of spans.
+    let sql = format!(
+        "SELECT service_name, name, count, error_count, quantiles[1] AS p50_duration_nano, \
+         quantiles[2] AS p95_duration_nano, quantiles[3] AS p99_duration_nano, \
+         quantiles[4] AS p999_duration_nano, total_duration_nano FROM (\
+         SELECT toString(service_name) AS service_name, name, count() AS count, \
+         countIf(status_code = 2) AS error_count, \
+         arrayMap(one -> toFloat64(one), \
+         quantilesTDigest(0.5, 0.95, 0.99, 0.999)(duration_nano)) AS quantiles, \
+         sum(duration_nano) AS total_duration_nano FROM trace_spans WHERE {} \
+         GROUP BY service_name, name ORDER BY total_duration_nano DESC, service_name, name \
+         LIMIT {})",
+        filter.sql(),
+        limit + 1,
+    );
+    let mut results: Vec<Operation> = rows(&context, sql, filter.params).await?;
+    results.sort_by(|a, b| b.total_duration_nano.cmp(&a.total_duration_nano));
+    let has_more = results.len() as u64 > limit;
+    results.truncate(limit as usize);
+    Ok(Json(Operations {
+        results,
+        seconds: (range.to - range.from).num_seconds().max(1),
+        has_more,
+    }))
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]

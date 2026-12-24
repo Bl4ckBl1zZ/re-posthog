@@ -1,192 +1,463 @@
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
-import { getRouteApi, linkOptions } from '@tanstack/react-router'
-import { Waypoints, X } from 'lucide-react'
-import { useMemo } from 'react'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { getRouteApi, useNavigate, useRouter } from '@tanstack/react-router'
+import { Link2, RefreshCw, SquareArrowOutUpRight, Waypoints } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 
-import { useCurrentProject } from '@/app/session'
-import { Badge } from '@/components/badge'
-import { IconButton } from '@/components/button'
+import { useTeamId } from '@/app/session'
+import { Banner } from '@/components/banner'
+import { Button, IconButton } from '@/components/button'
 import { MultiCombobox } from '@/components/combobox'
-import { DateRangePicker } from '@/components/date-range-picker'
-import { PageHeader, Panel } from '@/components/page'
-import { Select } from '@/components/select'
+import { SceneHeader } from '@/components/scene'
 import { EmptyState, ErrorState, Skeleton } from '@/components/states'
-import { type Column, DataTable } from '@/components/table'
+import { cx } from '@/lib/cx'
 import type { DateRange } from '@/lib/date-range'
 import { formatNumber } from '@/lib/format'
+import { useListMemory } from '@/lib/list-memory'
 
-import { hasSpansQuery, type Span, spanServicesQuery, traceBarsQuery, type TracesFilter, tracesQuery } from './api'
-import { VolumeChart } from './chart'
-import { AttributeFilters } from './filters'
-import { formatLogTime, formatNanos } from './format'
+import { copy, toSearch } from './actions'
+import {
+  durationsQuery,
+  hasSpansQuery,
+  heatmapQuery,
+  type SavedView,
+  type Span,
+  spanCountQuery,
+  spanServicesQuery,
+  traceBarsQuery,
+  type TracesFilter,
+  tracesQuery,
+  viewsQuery,
+} from './api'
+import type { AttributeActions } from './attributes'
+import { CompareBar, CompareMenu } from './compare'
+import { Segmented } from './controls'
+import { ColumnsButton, DisplayBar } from './display-bar'
+import { Drawer } from './drawer'
+import { withFilter } from './filter-list'
+import { AddFilter, Chip, ChipRow, FilterChips } from './filters'
 import { Install } from './install'
+import { durationFilters, type Durations, LatencyHeatmap, LatencyHistogram } from './latency'
+import { columnOf } from './logs-viewer'
+import { Operations, OperationsCompare } from './operations'
+import { SearchBox } from './query-bar'
+import { readTracesSearch, toTracesFilter, type TracesSearch } from './search'
+import { SpanColumnsDialog } from './span-columns-dialog'
+import { fromSpanViewColumns, isAttribute, toSpanViewColumns, useSpanColumns } from './span-columns'
+import { SpanList } from './span-list'
+import { summarize } from './summary'
+import { earlier, zoom } from './time-range'
+import { TimeRangePicker } from './time-range-picker'
+import { useTimeZone } from './time-zone'
+import { TraceFacts, TraceView, useTrace } from './trace-view'
+import { fromTracesView, toTracesView } from './views'
+import { SavedViews } from './views-menu'
+import { ChartSection, ChartState, VolumeChart } from './volume-chart'
 
 const route = getRouteApi('/signed-in/project/$teamId/traces')
 const STATUS = ['ok', 'error'] as const
+const MODES = [
+  { value: 'spans', label: 'Spans' },
+  { value: 'traces', label: 'Traces' },
+  { value: 'operations', label: 'Operations' },
+] as const
+const CHARTS = [
+  { value: 'activity', label: 'Activity' },
+  { value: 'heatmap', label: 'Heatmap' },
+] as const
+const orNone = <Item,>(items: Item[]) => (items.length > 0 ? items : undefined)
+const onlyThis = (search: TracesSearch): TracesSearch => ({ ...readTracesSearch({}), ...search })
+const isLinkToView = ({ saved, lost: _, ...rest }: TracesSearch) => saved !== undefined && Object.values(rest).every((value) => value === undefined)
 
 export function TracesPage() {
-  const { team } = useCurrentProject()
+  const teamId = useTeamId()
   const search = route.useSearch()
   const navigate = route.useNavigate()
-  const change = (next: Partial<typeof search>) => void navigate({ search: { ...search, ...next }, replace: true })
-  const dateRange = useMemo<DateRange>(
-    () => ({ date_from: search.from ?? '-1h', date_to: search.to ?? null }),
-    [search.from, search.to],
-  )
-  const shared = useMemo<TracesFilter>(
-    () => ({
-      dateRange,
-      // Of any span in the trace, and not only of its root.
-      ...((search.errors || search.filters?.length || search.session || search.services?.length) && { rootSpans: false }),
-      ...(search.errors && { statusCodes: [2] }),
-      ...(search.services?.length && { serviceNames: search.services }),
-      ...(search.filters?.length && { filterGroup: search.filters }),
-      ...(search.session && { sessionId: search.session }),
-    }),
-    [dateRange, search],
-  )
-  const list = useInfiniteQuery(tracesQuery(team.id, { ...shared, orderBy: search.order ?? 'timestamp' }))
-  const bars = useQuery(traceBarsQuery(team.id, shared))
-  const services = useQuery(spanServicesQuery(team.id, dateRange))
-  const any = useQuery(hasSpansQuery(team.id))
-  const rows = list.data?.pages.flatMap(({ results }) => results)
+  const router = useRouter()
+  const queryClient = useQueryClient()
+  const [timeZone] = useTimeZone()
+  const [columns, setColumns] = useSpanColumns()
+  const [seen, setSeen] = useState<{ from: number; to: number } | null>(null)
+  const [isChoosing, setChoosing] = useState(false)
+  const change = (next: Partial<TracesSearch>) => void navigate({ search: { ...search, ...next }, replace: true })
 
-  if (any.data?.hasSpans === false && rows?.length === 0) {
+  // The page of an operation leads back to the list as it was.
+  useListMemory({
+    key: 'traces',
+    search,
+    navigate: (next) => void navigate({ search: next, replace: true }),
+    keep: ['from', 'to', 'q', 'services', 'filters', 'session', 'person', 'errors', 'show', 'chart', 'order', 'ascending', 'saved'],
+  })
+
+  const mode = search.show ?? 'spans'
+  const isAscending = search.ascending === true
+  const filters = search.filters ?? []
+  // What is open over the list changes nothing in it.
+  const { from, to, q, services, errors, session, person } = search
+  const base = useMemo<TracesFilter>(
+    () => toTracesFilter({ from, to, q, services, filters: search.filters, errors, session, person }),
+    [from, to, q, services, search.filters, errors, session, person],
+  )
+  const { dateRange } = base
+  const isFiltered = Object.keys(base).length > 1
+  // Of all spans. For traces only of the first ones, unless a filter asks for what can be inside.
+  const all: TracesFilter = mode === 'traces' && !isFiltered ? base : { ...base, rootSpans: false }
+  const hasAttributes = columns.some(({ id }) => isAttribute(id))
+  const list = useInfiniteQuery({
+    ...tracesQuery(
+      teamId,
+      {
+        ...(mode === 'traces' ? all : { ...base, flatSpans: true }),
+        orderBy: search.order ?? 'timestamp',
+        orderDirection: isAscending ? 'ASC' : 'DESC',
+      },
+      hasAttributes,
+    ),
+    enabled: mode !== 'operations' && search.compare === undefined,
+  })
+  const isDistribution = search.order === 'duration' && search.chart === undefined
+  const count = useQuery(spanCountQuery(teamId, all))
+  const bars = useQuery({ ...traceBarsQuery(teamId, all), enabled: search.chart === undefined && !isDistribution })
+  const heatmap = useQuery({ ...heatmapQuery(teamId, all), enabled: search.chart === 'heatmap' })
+  const durations = useQuery({ ...durationsQuery(teamId, all), enabled: isDistribution })
+  const names = useQuery(spanServicesQuery(teamId, dateRange))
+  const any = useQuery(hasSpansQuery(teamId))
+  const views = useQuery({ ...viewsQuery(teamId, 'traces'), enabled: search.saved !== undefined })
+  const view = views.data?.results.find(({ short_id }) => short_id === search.saved)
+  const spans = useMemo(() => list.data?.pages.flatMap(({ results }) => results) ?? [], [list.data])
+
+  const openView = (one: SavedView, replace = false) => {
+    const known = fromTracesView(one.filters)
+    if (known === null) return change({ saved: undefined, lost: true })
+    const own = fromSpanViewColumns(one.columns)
+    if (own !== null) setColumns(own)
+    void navigate({ search: onlyThis({ ...known, saved: one.short_id }), replace })
+  }
+  const isWaiting = isLinkToView(search)
+  useEffect(() => {
+    if (isWaiting && view) openView(view, true)
+    // Once for each link.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isWaiting, view])
+
+  const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = list
+  const onEnd = useCallback(() => {
+    if (hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage()
+  }, [hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage])
+
+  const setRange = (range: DateRange) => change(toSearch(range))
+  /** Instead of the ones that were there. */
+  const withDurations = (chosen: Durations) => [...filters.filter(({ key, type }) => key !== 'duration_nano' || type !== 'span'), ...durationFilters(chosen)]
+  const refresh = () => void queryClient.invalidateQueries({ queryKey: ['traces', teamId] })
+  const actions: AttributeActions = {
+    product: 'traces',
+    dateRange,
+    onFilter: (added) => change({ filters: withFilter(filters, added) }),
+    hasColumn: (type, key) => columns.some(({ id }) => id === columnOf(type, key)),
+    onColumn: (type, key) => {
+      const id = columnOf(type, key)
+      setColumns(columns.some((column) => column.id === id) ? columns.filter((column) => column.id !== id) : [...columns, { id }])
+    },
+  }
+  const toTrace = (span: Span) => ({ trace: span.trace_id, span: mode === 'traces' ? undefined : span.span_id, ts: span.timestamp })
+  const linkOf = (one: Pick<TracesSearch, 'trace' | 'span' | 'ts'>) =>
+    new URL(router.buildLocation({ to: '/project/$teamId/traces', params: { teamId }, search: one }).href, window.location.origin).href
+
+  const header = (
+    <SceneHeader name={view?.name ?? 'Tracing'} description="What each request did and how long it took, sent with OpenTelemetry." />
+  )
+  if (any.data?.hasSpans === false && search.trace === undefined) {
     return (
       <>
-        <PageHeader title="Traces" description="What each request did and how long it took, sent with OpenTelemetry." />
+        {header}
         <Install product="traces" />
       </>
     )
   }
-  const columns: Column<Span>[] = [
-    { id: 'name', header: 'Trace', cell: (span) => <span className="font-medium wrap-anywhere">{span.name}</span> },
-    { id: 'service', header: 'Service', belowOnPhone: true, cell: (span) => span.service_name },
-    {
-      id: 'time',
-      header: `Start (${team.timezone})`,
-      belowOnPhone: true,
-      cell: (span) => <span className="tabular-nums">{formatLogTime(span.timestamp, team.timezone)}</span>,
-    },
-    {
-      id: 'spans',
-      header: 'Spans',
-      align: 'right',
-      belowOnPhone: true,
-      cell: (span) => (
-        <span className="inline-flex items-center gap-2">
-          {!!span.trace_error_count && <Badge tone="danger">{`${formatNumber(span.trace_error_count)} failed`}</Badge>}
-          {formatNumber(span.trace_span_count ?? 1)}
-        </span>
-      ),
-    },
-    {
-      id: 'duration',
-      header: 'Duration',
-      align: 'right',
-      cell: (span) => <span className="tabular-nums">{formatNanos(Math.max(span.duration_nano, span.trace_duration))}</span>,
-    },
-  ]
+  const baseline = search.compare && earlier(dateRange, search.compare, Math.floor(Date.now() / 60_000) * 60_000)
+  const total = count.data && (mode === 'traces' ? count.data.traceCount : count.data.count)
+  const thing = mode === 'traces' ? 'trace' : 'span'
+  const hasChips = !!(services?.length || filters.length > 0 || session || person || errors)
   return (
-    <>
-      <PageHeader title="Traces" description="What each request did and how long it took, sent with OpenTelemetry." />
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        <DateRangePicker
-          value={dateRange}
-          onChange={({ date_from, date_to }) => change({ from: date_from ?? undefined, to: date_to ?? undefined })}
-        />
-        <div className="w-full sm:w-56">
-          <MultiCombobox
-            aria-label="Services"
-            placeholder="All services"
-            options={(services.data?.results ?? []).map(({ name }) => ({ value: name, label: name }))}
-            values={search.services ?? []}
-            onChange={(values) => change({ services: values.length > 0 ? values : undefined })}
-            allowCustom
-          />
-        </div>
-        <Select
-          inline
-          aria-label="Status"
-          options={[
-            { value: 'all', label: 'All traces' },
-            { value: 'errors', label: 'With errors' },
-          ]}
-          value={search.errors ? 'errors' : 'all'}
-          onChange={(value) => change({ errors: value === 'errors' || undefined })}
-        />
-        <Select
-          inline
-          aria-label="Order"
-          options={[
-            { value: 'timestamp', label: 'Latest first' },
-            { value: 'duration', label: 'Slowest first' },
-          ]}
-          value={search.order ?? 'timestamp'}
-          onChange={(order) => change({ order: order === 'timestamp' ? undefined : order })}
-        />
-        <AttributeFilters
-          product="traces"
-          dateRange={dateRange}
-          filters={search.filters ?? []}
-          onChange={(filters) => change({ filters: filters.length > 0 ? filters : undefined })}
-        />
-        {search.session && (
-          <span className="inline-flex h-8 max-w-full items-center gap-1 rounded-md bg-accent-soft pl-2 text-accent">
-            <span className="truncate">Session {search.session}</span>
+    <div className="flex flex-col md:h-[calc(100dvh-2.5rem)] md:min-h-150">
+      {header}
+      <div className="flex min-h-0 flex-1 flex-col gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="w-full sm:w-52">
+            <MultiCombobox
+              aria-label="Services"
+              placeholder="All services"
+              options={(names.data?.results ?? []).map(({ name }) => ({ value: name, label: name }))}
+              values={services ?? []}
+              onChange={(values) => change({ services: orNone(values) })}
+              allowCustom
+            />
+          </div>
+          <div className="min-w-50 flex-1 sm:max-w-75">
+            <SearchBox label="Search spans" placeholder="Search by name or trace ID…" value={q ?? ''} onChange={(next) => change({ q: next || undefined })} />
+          </div>
+          <AddFilter product="traces" dateRange={dateRange} filters={filters} onChange={(next) => change({ filters: orNone(next) })} />
+          <Button aria-pressed={errors === true} onClick={() => change({ errors: errors ? undefined : true })}>
+            With errors
+          </Button>
+          <span className="ml-auto flex flex-wrap items-center gap-1">
+            <TimeRangePicker value={dateRange} onChange={setRange} />
             <IconButton
-              label={`Remove session ${search.session}`}
-              icon={<X size={14} aria-hidden />}
-              onClick={() => change({ session: undefined })}
+              variant="secondary"
+              label="Refresh"
+              loading={list.isFetching && !isFetchingNextPage}
+              icon={<RefreshCw size={16} aria-hidden />}
+              onClick={refresh}
+            />
+            <SavedViews
+              product="traces"
+              current={{ filters: toTracesView(search), columns: toSpanViewColumns(columns), summary: summarize(search, timeZone) }}
+              summarize={(one) => {
+                const known = fromTracesView(one.filters)
+                return known && summarize(known, timeZone)
+              }}
+              onOpen={openView}
             />
           </span>
-        )}
-      </div>
-      <div className="mb-3">
-        <Panel>
-          {bars.error ? (
-            <ErrorState error={bars.error} onRetry={() => void bars.refetch()} />
-          ) : bars.data ? (
-            <VolumeChart
-              title="Traces over time"
-              bars={bars.data.results}
-              by="status"
-              order={STATUS}
-              timezone={team.timezone}
-              loading={bars.isPlaceholderData}
-            />
-          ) : (
-            <Skeleton className="h-36" />
+        </div>
+        <ChipRow isEmpty={!hasChips}>
+          {!!services?.length && (
+            <Chip name="service" onRemove={() => change({ services: undefined })}>
+              <span className="truncate px-1.5">Service is {services.join(', ')}</span>
+            </Chip>
           )}
-        </Panel>
-      </div>
-      <div className="rounded-lg border border-line bg-surface">
-        <DataTable
-          label="Traces"
-          columns={columns}
-          rows={rows}
-          rowKey={(span) => span.uuid}
-          rowLink={(span) =>
-            linkOptions({
-              to: '/project/$teamId/traces/$traceId',
-              params: { teamId: team.id, traceId: span.trace_id },
-            })
+          {errors && (
+            <Chip name="errors" onRemove={() => change({ errors: undefined })}>
+              <span className="px-1.5">Status is Error</span>
+            </Chip>
+          )}
+          <FilterChips product="traces" dateRange={dateRange} filters={filters} onChange={(next) => change({ filters: orNone(next) })} />
+          {session && (
+            <Chip name={`session ${session}`} onRemove={() => change({ session: undefined })}>
+              <span className="truncate px-1.5">Session {session}</span>
+            </Chip>
+          )}
+          {person && (
+            <Chip name={`person ${person}`} onRemove={() => change({ person: undefined })}>
+              <span className="truncate px-1.5">Person {person}</span>
+            </Chip>
+          )}
+        </ChipRow>
+        {search.lost && (
+          <Banner tone="warning">
+            This address had filters where one of several is enough. They cannot be shown here and were left out.{' '}
+            <Button size="sm" onClick={() => change({ lost: undefined })}>
+              OK
+            </Button>
+          </Banner>
+        )}
+        <ChartSection
+          name="traces-chart"
+          title={search.chart === 'heatmap' ? 'Latency heatmap' : isDistribution ? 'Duration distribution' : 'Volume over time'}
+          actions={
+            <Segmented
+              label="Chart"
+              options={CHARTS}
+              value={search.chart ?? 'activity'}
+              onChange={(chart) => change({ chart: chart === 'heatmap' ? chart : undefined })}
+            />
           }
-          error={list.isFetchNextPageError ? null : list.error}
-          onRetry={() => void list.refetch()}
-          more={{
-            hasMore: list.hasNextPage,
-            isLoading: list.isFetchingNextPage,
-            error: list.isFetchNextPageError ? list.error : null,
-            load: () => void list.fetchNextPage(),
-          }}
-          empty={
-            <EmptyState icon={<Waypoints size={20} aria-hidden />} title="No traces match">
+        >
+          {search.chart === 'heatmap' ? (
+            <ChartState error={heatmap.data ? null : heatmap.error} isLoading={!heatmap.data} isEmpty={heatmap.data?.results.length === 0} onRetry={() => void heatmap.refetch()}>
+              {heatmap.data && (
+                <LatencyHeatmap
+                  data={heatmap.data}
+                  timeZone={timeZone}
+                  loading={heatmap.isPlaceholderData}
+                  onSelect={(range, chosen) => change({ ...toSearch(range), filters: withDurations(chosen) })}
+                />
+              )}
+            </ChartState>
+          ) : isDistribution ? (
+            <ChartState error={durations.data ? null : durations.error} isLoading={!durations.data} isEmpty={durations.data?.results.length === 0} onRetry={() => void durations.refetch()}>
+              <LatencyHistogram
+                results={durations.data?.results ?? []}
+                chosen={null}
+                loading={durations.isPlaceholderData}
+                onSelect={(chosen) => change({ filters: withDurations(chosen) })}
+              />
+            </ChartState>
+          ) : (
+            <ChartState error={bars.data ? null : bars.error} isLoading={!bars.data} isEmpty={bars.data?.results.every((bar) => bar.count === 0) ?? false} onRetry={() => void bars.refetch()}>
+              <VolumeChart
+                label={mode === 'traces' ? 'Traces over time' : 'Spans over time'}
+                bars={bars.data?.results ?? []}
+                by="status"
+                order={STATUS}
+                timeZone={timeZone}
+                loading={bars.isPlaceholderData}
+                onZoom={setRange}
+                visible={mode === 'operations' || baseline ? null : seen}
+              />
+            </ChartState>
+          )}
+        </ChartSection>
+        <section aria-label="Results" className="flex min-h-0 flex-1 flex-col rounded-lg border border-line bg-surface">
+          <DisplayBar
+            actions={
+              <>
+                {mode !== 'operations' && !baseline && <ColumnsButton onClick={() => setChoosing(true)} />}
+                <CompareMenu dateRange={dateRange} value={search.compare} onChange={(compare) => change({ compare })} />
+              </>
+            }
+          >
+            <Segmented
+              label="Show as"
+              options={MODES}
+              value={mode}
+              onChange={(show) => change({ show: show === 'spans' ? undefined : show, compare: undefined })}
+            />
+            {total !== undefined && (
+              <span role="status" className="text-xs text-muted">
+                {formatNumber(total)} {total === 1 ? thing : `${thing}s`} matching filters
+              </span>
+            )}
+          </DisplayBar>
+          {search.compare && baseline ? (
+            <>
+              <CompareBar
+                current={dateRange}
+                baseline={baseline}
+                comparison={search.compare}
+                timeZone={timeZone}
+                onExit={() => change({ compare: undefined })}
+              />
+              <OperationsCompare filter={base} baseline={baseline} />
+            </>
+          ) : mode === 'operations' ? (
+            <Operations filter={base} />
+          ) : list.error && !list.data ? (
+            <ErrorState error={list.error} onRetry={() => void list.refetch()} />
+          ) : !list.data ? (
+            <div aria-hidden className="flex flex-col gap-3 p-3">
+              {Array.from({ length: 10 }, (_, index) => (
+                <Skeleton key={index} />
+              ))}
+            </div>
+          ) : spans.length === 0 ? (
+            <EmptyState
+              icon={<Waypoints size={20} aria-hidden />}
+              title={`No ${thing}s found`}
+              action={<Button onClick={() => setRange(zoom(dateRange, 2))}>Expand time range</Button>}
+            >
               Choose a longer time or fewer filters.
             </EmptyState>
-          }
-        />
+          ) : (
+            <SpanList
+              label={mode === 'traces' ? 'Traces' : 'Spans'}
+              spans={spans}
+              columns={columns}
+              onColumns={setColumns}
+              timeZone={timeZone}
+              sort={{ by: search.order ?? 'timestamp', isAscending }}
+              onSort={(by) => {
+                const isSame = by === (search.order ?? 'timestamp')
+                change({ order: by === 'duration' ? by : undefined, ascending: (isSame && !isAscending) || undefined })
+              }}
+              open={search.trace === undefined ? null : { trace: search.trace, span: mode === 'traces' ? undefined : search.span }}
+              onOpen={(span) => change(toTrace(span))}
+              linkOf={(span) => linkOf(toTrace(span))}
+              onEnd={onEnd}
+              onVisible={setSeen}
+              className={cx('flex-1 max-md:h-[70dvh] max-md:flex-none', list.isPlaceholderData && 'opacity-60')}
+              end={
+                <div className="px-3 py-2 text-xs text-muted">
+                  {isFetchNextPageError ? (
+                    <span className="flex items-center gap-2 text-danger">
+                      More could not be loaded.
+                      <Button size="sm" onClick={() => void fetchNextPage()}>
+                        Try again
+                      </Button>
+                    </span>
+                  ) : (
+                    isFetchingNextPage && 'Loading more…'
+                  )}
+                </div>
+              }
+            />
+          )}
+        </section>
       </div>
-    </>
+      <TraceDrawer
+        traceId={search.trace}
+        at={search.ts ?? null}
+        span={search.span}
+        onSpan={(span) => change({ span: span.span_id })}
+        onClose={() => change({ trace: undefined, span: undefined, ts: undefined })}
+        actions={actions}
+        linkOf={linkOf}
+      />
+      {isChoosing && (
+        <SpanColumnsDialog
+          columns={columns}
+          dateRange={dateRange}
+          onClose={() => setChoosing(false)}
+          onSave={(next) => {
+            setColumns(next)
+            setChoosing(false)
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+/** One trace over the list, which stays as it is. */
+function TraceDrawer({
+  traceId,
+  at,
+  span,
+  onSpan,
+  onClose,
+  actions,
+  linkOf,
+}: {
+  traceId: string | undefined
+  at: string | null
+  span: string | undefined
+  onSpan: (span: Span) => void
+  onClose: () => void
+  actions: AttributeActions
+  linkOf: (one: Pick<TracesSearch, 'trace' | 'span' | 'ts'>) => string
+}) {
+  const teamId = useTeamId()
+  const navigate = useNavigate()
+  const [isFull, setFull] = useState(false)
+  const trace = useTrace(traceId ?? '', at)
+  return (
+    <Drawer
+      name="trace"
+      share={0.9}
+      open={traceId !== undefined}
+      onClose={onClose}
+      isFull={isFull}
+      title={trace.root?.name ?? 'Trace'}
+      description={traceId !== undefined && <TraceFacts traceId={traceId} trace={trace} />}
+      actions={
+        traceId !== undefined && (
+          <>
+            <IconButton
+              label="Copy link to trace"
+              icon={<Link2 size={16} aria-hidden />}
+              onClick={() => copy(linkOf({ trace: traceId, span, ts: at ?? trace.root?.timestamp }), 'link')}
+            />
+            <IconButton
+              label="Open full page"
+              icon={<SquareArrowOutUpRight size={16} aria-hidden />}
+              onClick={() => void navigate({ to: '/project/$teamId/traces/$traceId', params: { teamId, traceId }, search: { span, ts: at ?? undefined } })}
+            />
+          </>
+        )
+      }
+    >
+      {traceId !== undefined && (
+        <TraceView key={traceId} trace={trace} selected={span} onSelect={onSpan} actions={actions} isFull={isFull} onFull={setFull} />
+      )}
+    </Drawer>
   )
 }

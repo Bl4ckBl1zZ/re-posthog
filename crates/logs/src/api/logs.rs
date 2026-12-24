@@ -297,7 +297,9 @@ pub(crate) struct AlertQuery {
 }
 
 /// Turns a filter into a query for an alert: how many logs match in the last
-/// `windowMinutes`, 5 if not given. `dateRange` does not count.
+/// `windowMinutes`, 5 if not given. `dateRange` does not count. With `periods` above 1 it gives
+/// how many of the last checks, `everyMinutes` apart, were `operator` (`above` or `below`)
+/// `threshold`, and 0 if the latest one was not.
 #[utoipa::path(post, path = "/api/projects/{team_id}/logs/alert_query",
     operation_id = "getLogsAlertQuery", params(("team_id" = i64, Path)), request_body = Search,
     responses((status = 200, body = AlertQuery), (status = 400, body = ErrorBody),
@@ -320,7 +322,32 @@ pub(crate) async fn alert_query(
     let minutes = minutes.and_then(|minutes| u32::try_from(minutes).ok());
     let minutes = minutes
         .ok_or_else(|| ApiError::invalid("windowMinutes", "This must be from 1 to 1440."))?;
-    let query = crate::hogql::count(&query, minutes)?;
+    let number = |name: &'static str, default: u64, max: u64| {
+        let value = match &query[name] {
+            Value::Null => Some(default),
+            value => value.as_u64().filter(|number| (1..=max).contains(number)),
+        };
+        let value = value.and_then(|number| u32::try_from(number).ok());
+        value.ok_or_else(|| ApiError::invalid(name, format!("This must be from 1 to {max}.")))
+    };
+    let count = number("periods", 1, 10)?;
+    let every = number("everyMinutes", 2, 1440)?;
+    let query = if count == 1 {
+        crate::hogql::count(&query, minutes)?
+    } else {
+        let limit = query["threshold"].as_i64().filter(|limit| *limit >= 0);
+        let limit = limit.ok_or_else(|| {
+            ApiError::invalid("threshold", "This must be a number that is not negative.")
+        })?;
+        let checks = crate::hogql::Checks {
+            minutes,
+            every,
+            count,
+            is_above: query["operator"] != "below",
+            limit,
+        };
+        crate::hogql::bad_checks(&query, &checks)?
+    };
     Ok(Json(AlertQuery { query }))
 }
 
@@ -377,32 +404,26 @@ pub(crate) struct PatternsAnswer {
     total_count: u64,
     /// Whether that is only a part, so that the counts are estimates.
     sampled: bool,
+    /// Logs of the other time, if two are compared.
+    baseline_total_count: Option<u64>,
 }
 
-/// Groups logs that say the same with other numbers, ids and times in them.
-#[utoipa::path(post, path = "/api/projects/{team_id}/logs/patterns",
-    operation_id = "getLogsPatterns", params(("team_id" = i64, Path)), request_body = Search,
-    responses((status = 200, body = PatternsAnswer), (status = 400, body = ErrorBody),
-        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
-        (status = 404, body = ErrorBody)))]
-pub(crate) async fn patterns(
-    State(context): State<Context>,
-    headers: HeaderMap,
-    Path(team): Path<String>,
-    sent: Body<Search>,
-) -> Result<Json<PatternsAnswer>, ApiError> {
+/// What patterns are made of.
+struct Sample {
+    lines: Vec<crate::patterns::Line>,
+    total: u64,
+    is_part: bool,
+}
+
+/// Some logs of a time, and how many there are.
+async fn sample(context: &Context, mut filter: Filter, range: Range) -> Result<Sample, ApiError> {
     /// As many as PostHog looks at.
     const SAMPLE: u64 = 10_000;
-    const SHOWN: usize = 200;
-    let team = open(&context, &headers, &team, LOGS).await?;
-    let query = search(sent)?;
-    let range = range(&team, &query)?;
-    let mut filter = Filter::new(&context, &team, Table::Logs, &query, None).await?;
     let all = filter.clone();
-    let total = count_rows(&context, Table::Logs, all, range, "count()").await?;
+    let total = count_rows(context, Table::Logs, all, range, "count()").await?;
     filter.time(range);
-    let sampled = total > SAMPLE;
-    if sampled {
+    let is_part = total > SAMPLE;
+    if is_part {
         // By the id, so that the same question gives the same answer.
         let part = total.div_ceil(SAMPLE);
         filter.push(format!("cityHash64(uuid) % {part} = 0"));
@@ -414,14 +435,156 @@ pub(crate) async fn patterns(
         filter.sql(),
         SAMPLE * 2,
     );
-    let lines: Vec<crate::patterns::Line> = rows(&context, sql, filter.params).await?;
-    let scanned_count = lines.len();
-    let work = move || crate::patterns::find(lines, total, SHOWN);
+    Ok(Sample {
+        lines: rows(context, sql, filter.params).await?,
+        total,
+        is_part,
+    })
+}
+
+/// Groups logs that say the same with other numbers, ids and times in them. With
+/// `compareDateRange`, a range like `dateRange`, each pattern also has its count at that time.
+#[utoipa::path(post, path = "/api/projects/{team_id}/logs/patterns",
+    operation_id = "getLogsPatterns", params(("team_id" = i64, Path)), request_body = Search,
+    responses((status = 200, body = PatternsAnswer), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+pub(crate) async fn patterns(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    Path(team): Path<String>,
+    sent: Body<Search>,
+) -> Result<Json<PatternsAnswer>, ApiError> {
+    const SHOWN: usize = 200;
+    let team = open(&context, &headers, &team, LOGS).await?;
+    let query = search(sent)?;
+    let now = range(&team, &query)?;
+    let before = match &query["compareDateRange"] {
+        Value::Null => None,
+        other => Some(range(&team, &json!({"dateRange": other}))?),
+    };
+    let filter = Filter::new(&context, &team, Table::Logs, &query, None).await?;
+    let old = match before {
+        Some(before) => Some((sample(&context, filter.clone(), before).await?, before)),
+        None => None,
+    };
+    let new = sample(&context, filter, now).await?;
+    let scanned_count = new.lines.len();
+    let total_count = new.total;
+    let sampled = new.is_part || old.as_ref().is_some_and(|(old, _)| old.is_part);
+    let baseline_total_count = old.as_ref().map(|(old, _)| old.total);
+    let work = move || {
+        let find = |sample: Sample, range: Range, limit: usize| {
+            crate::patterns::find(sample.lines, sample.total, limit, (range.from, range.to))
+        };
+        match old {
+            None => find(new, now, SHOWN),
+            // Cut only when both are there: one that is rare now can have been frequent.
+            Some((old, before)) => {
+                let old = find(old, before, usize::MAX);
+                crate::patterns::compare(find(new, now, usize::MAX), old, SHOWN)
+            }
+        }
+    };
     let patterns = tokio::task::spawn_blocking(work).await;
     Ok(Json(PatternsAnswer {
         patterns: patterns.map_err(ApiError::internal)?,
         scanned_count,
-        total_count: total,
+        total_count,
         sampled,
+        baseline_total_count,
+    }))
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub(crate) struct LogGroup {
+    /// One for each of the keys, in their order. Empty where a log does not have it.
+    values: Vec<String>,
+    log_count: u64,
+    /// With severity error or fatal.
+    error_count: u64,
+    last_seen: String,
+    #[serde(skip_serializing, default)]
+    groups: u64,
+    #[serde(skip_serializing, default)]
+    logs: u64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct LogGroups {
+    results: Vec<LogGroup>,
+    /// Also those that are not in `results`.
+    group_count: u64,
+    log_count: u64,
+}
+
+/// Counts logs by one to three keys: `groupBys` is a list of `{"type", "key"}` as in
+/// `filterGroup`. `orderBy` is `log_count`, `error_count` or `last_seen`, `orderDirection`
+/// `ASC` or `DESC`.
+#[utoipa::path(post, path = "/api/projects/{team_id}/logs/group_by",
+    operation_id = "groupLogs", params(("team_id" = i64, Path)), request_body = Search,
+    responses((status = 200, body = LogGroups), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+pub(crate) async fn group_by(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    Path(team): Path<String>,
+    sent: Body<Search>,
+) -> Result<Json<LogGroups>, ApiError> {
+    const MAX_KEYS: usize = 3;
+    let team = open(&context, &headers, &team, LOGS).await?;
+    let query = search(sent)?;
+    let limit = limit(&query, 100, 500)?;
+    let range = range(&team, &query)?;
+    let wrong = |detail: &str| ApiError::invalid("groupBys", detail);
+    let keys = query["groupBys"].as_array();
+    let keys = keys.filter(|keys| (1..=MAX_KEYS).contains(&keys.len()));
+    let keys = keys.ok_or_else(|| wrong("Group by one to three keys."))?;
+    let order = match query["orderBy"].as_str() {
+        None | Some("log_count") => "log_count",
+        Some("error_count") => "error_count",
+        Some("last_seen") => "last_seen",
+        _ => return Err(ApiError::invalid("orderBy", "This is not an order.")),
+    };
+    let direction = match query["orderDirection"] == "ASC" {
+        true => "ASC",
+        false => "DESC",
+    };
+    let mut filter = Filter::new(&context, &team, Table::Logs, &query, None).await?;
+    filter.time(range);
+    let mut columns = vec![];
+    for one in keys {
+        let key = one["key"].as_str().unwrap_or_default();
+        let column = match (one["type"].as_str().unwrap_or_default(), key) {
+            ("log", "severity_text" | "severity_level" | "level") => "severity_text".to_owned(),
+            ("log", "service_name" | "event_name" | "trace_id" | "span_id") => key.to_owned(),
+            ("log_attribute", key) if !key.is_empty() => {
+                format!("attributes[{}]", filter.params.text(key))
+            }
+            ("log_resource_attribute", key) if !key.is_empty() => {
+                format!("resource_attributes[{}]", filter.params.text(key))
+            }
+            _ => return Err(wrong("Logs cannot be grouped by this.")),
+        };
+        // Long texts as keys would fill the memory.
+        columns.push(format!("substringUTF8(toString({column}), 1, 500)"));
+    }
+    let sql = format!(
+        "SELECT [{}] AS `values`, count() AS log_count, \
+         countIf(severity_text IN ('error', 'fatal')) AS error_count, \
+         max(timestamp) AS last_seen, count() OVER () AS groups, sum(count()) OVER () AS logs \
+         FROM logs WHERE {} GROUP BY `values` \
+         ORDER BY {order} {direction}, `values` LIMIT {limit}",
+        columns.join(", "),
+        filter.sql()
+    );
+    let results: Vec<LogGroup> = rows(&context, sql, filter.params).await?;
+    let first = results.first();
+    let (group_count, log_count) = first.map_or((0, 0), |first| (first.groups, first.logs));
+    Ok(Json(LogGroups {
+        results,
+        group_count,
+        log_count,
     }))
 }

@@ -341,6 +341,14 @@ async fn logs_are_found_with_every_filter() {
     }
     assert_eq!(seen, all);
 
+    // A link to one log.
+    let link = json!({"logId": found["uuid"], "dateRange": {"date_from": "-1h"}});
+    assert_eq!(s.found(link).await, [failed]);
+    let auth = format!("Test {}", s.team.id);
+    let bad = json!({"query": {"logId": "x"}});
+    let (status, _) = s.call(&auth, "POST", "logs/query/", bad).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
     // Only what is new for the live view.
     let checkpoint = &found["live_logs_checkpoint"];
     assert!(checkpoint.is_string(), "{found}");
@@ -662,9 +670,25 @@ async fn nobody_else_sees_them() {
             json!({"query": {}}),
             404,
         ),
+        (&stranger, "POST", "logs/group_by/", json!({}), 404),
+        (&stranger, "POST", "logs/simulate_alert/", json!({}), 404),
         (&stranger, "GET", "logs/sampling_rules/", json!({}), 404),
         (&stranger, "POST", "tracing/spans/query/", json!({}), 404),
         (&stranger, "POST", &path, json!({}), 404),
+        (
+            &stranger,
+            "POST",
+            "tracing/spans/operations/",
+            json!({}),
+            404,
+        ),
+        (
+            &stranger,
+            "POST",
+            "tracing/spans/latency-heatmap/",
+            json!({}),
+            404,
+        ),
         (&stranger, "POST", "tracing/spans/count/", json!({}), 404),
         (
             &stranger,
@@ -815,10 +839,52 @@ async fn traces_with_their_spans() {
         (&false.into(), &Value::Null)
     );
 
+    // The box to search in takes names, and ids of traces.
+    let named = json!({"searchTerm": "REND", "flatSpans": true});
+    assert_eq!(list(named).await, ["render"]);
+    let by_id = json!({"searchTerm": TRACE, "flatSpans": true, "orderDirection": "ASC"});
+    assert_eq!(list(by_id).await, ["GET /", "render", "query"]);
+
+    let operations = s
+        .ok("POST", "tracing/spans/operations/", json!({"query": {}}))
+        .await;
+    let found = operations["results"].as_array().unwrap();
+    let names: Vec<_> = found
+        .iter()
+        .map(|one| one["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["GET /", "query", "render", "GET /other"]);
+    assert_eq!(found[1]["service_name"], "web");
+    assert_eq!(
+        (&found[1]["count"], &found[1]["error_count"]),
+        (&1.into(), &1.into())
+    );
+    assert_eq!(found[1]["total_duration_nano"], 50_000_000);
+    let median = found[1]["p50_duration_nano"].as_f64().unwrap();
+    assert!((median - 5e7).abs() < 1e3, "{median}");
+    assert_eq!(
+        (&operations["seconds"], &operations["hasMore"]),
+        (&3600.into(), &false.into())
+    );
+
+    let query = json!({"query": {"rootSpans": false}});
+    let map = s
+        .ok("POST", "tracing/spans/latency-heatmap/", query)
+        .await;
+    let cells = map["results"].as_array().unwrap();
+    let sum = |name: &str| -> u64 { cells.iter().map(|one| one[name].as_u64().unwrap()).sum() };
+    assert_eq!((sum("count"), sum("error_count")), (4, 1));
+    let step = map["step"].as_i64().unwrap();
+    assert!(cells.iter().all(|one| one["time"].as_i64().unwrap() % step == 0));
+
     let count = s
         .ok("POST", "tracing/spans/count/", json!({"query": {}}))
         .await;
     assert_eq!(count, json!({"count": 4, "traceCount": 2}));
+    // The span that failed counts for its trace, also if it is not the first one of it.
+    let failed = json!({"query": {"rootSpans": false, "statusCodes": [2]}});
+    let count = s.ok("POST", "tracing/spans/count/", failed).await;
+    assert_eq!(count, json!({"count": 1, "traceCount": 1}));
     let services = s
         .ok("GET", "tracing/spans/service-names/", Value::Null)
         .await;
@@ -1416,6 +1482,47 @@ async fn bad_checks_are_counted() {
 }
 
 #[tokio::test]
+async fn an_alert_is_tried_on_the_past() {
+    let s = setup().await;
+    let sent = (0..5).map(|n| log(600 + n, "error", "x", json!({})));
+    s.store("/i/v1/logs", logs("shop", sent.collect())).await;
+    let query = |threshold: i64| {
+        json!({"query": {"threshold": threshold, "windowMinutes": 5, "everyMinutes": 1,
+            "dateRange": {"date_from": "-1h"}, "severityLevels": ["error"]}})
+    };
+    let found = s.ok("POST", "logs/simulate_alert/", query(4)).await;
+    assert_eq!(
+        (&found["fire_count"], &found["resolve_count"]),
+        (&json!(1), &json!(1)),
+        "{found}"
+    );
+    assert_eq!(found["incidents"][0]["worst"], 5);
+    // The five can be in two minutes.
+    let seconds = found["firing_seconds"].as_i64().unwrap();
+    assert!((240..=300).contains(&seconds), "{seconds}");
+    let points = found["points"].as_array().unwrap();
+    assert!((59..=61).contains(&points.len()), "{}", points.len());
+    let quiet = s.ok("POST", "logs/simulate_alert/", query(5)).await;
+    assert_eq!(quiet["fire_count"], 0);
+
+    let auth = format!("Test {}", s.team.id);
+    for query in [
+        json!({}),
+        json!({"threshold": 1, "datapoints": 3, "periods": 2}),
+        json!({"threshold": 1, "dateRange": {"date_from": "-30d"}}),
+    ] {
+        let body = json!({"query": query});
+        let (status, _) = s
+            .call(&auth, "POST", "logs/simulate_alert/", body)
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let query = json!({"query": {"periods": 3, "threshold": 4, "everyMinutes": 5}});
+    let answer = s.ok("POST", "logs/alert_query/", query).await;
+    assert!(answer["query"].as_str().unwrap().contains("bad_checks"));
+}
+
+#[tokio::test]
 async fn columns_and_patterns() {
     let s = setup().await;
     let mut sent: Vec<_> = (0..5)
@@ -1450,7 +1557,41 @@ async fn columns_and_patterns() {
     let (status, _) = s.call(&auth, "POST", "logs/query/", bad).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
+    let by = json!([{"type": "log", "key": "severity_text"},
+        {"type": "log_attribute", "key": "http.path"}]);
+    let query = json!({"query": {"groupBys": by, "limit": 1}});
+    let groups = s.ok("POST", "logs/group_by/", query).await;
+    assert_eq!(
+        (&groups["group_count"], &groups["log_count"]),
+        (&json!(2), &json!(6))
+    );
+    let first = &groups["results"][0];
+    assert_eq!(first["values"], json!(["error", "/a"]));
+    assert_eq!(
+        (&first["log_count"], &first["error_count"]),
+        (&json!(5), &json!(5))
+    );
+    let query = json!({"query": {"groupBys": by, "orderDirection": "ASC"}});
+    let groups = s.ok("POST", "logs/group_by/", query).await;
+    assert_eq!(groups["results"][0]["values"], json!(["info", ""]));
+    for query in [
+        json!({"groupBys": []}),
+        json!({"groupBys": [{"type": "log", "key": "body"}]}),
+    ] {
+        let body = json!({"query": query});
+        let (status, _) = s.call(&auth, "POST", "logs/group_by/", body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    // All of them were written after the end of the other time.
+    let before = json!({"date_from": "-2h", "date_to": "-1h"});
+    let query = json!({"query": {"compareDateRange": before}});
+    let compared = s.ok("POST", "logs/patterns/", query).await;
+    assert_eq!(compared["baseline_total_count"], 0);
+    assert_eq!(compared["patterns"][0]["baseline_count"], 0);
+
     let answer = s.ok("POST", "logs/patterns/", json!({"query": {}})).await;
+    assert_eq!(answer["patterns"][0]["baseline_count"], Value::Null);
     assert_eq!(
         (&answer["total_count"], &answer["sampled"]),
         (&json!(6), &json!(false))
@@ -1567,6 +1708,11 @@ async fn rules_leave_out_logs_and_spans() {
     let body = json!({"resourceSpans": [{"scopeSpans": [{"spans": body}]}]});
     s.store("/i/v1/traces", body).await;
     assert_eq!(stored(&s).await.1, 1);
+
+    // One of debug, and then one by the other rule, before which it comes.
+    let rules = s.ok("GET", path, Value::Null).await;
+    let dropped = |index: usize| rules["results"][index]["dropped_24h"].as_i64().unwrap();
+    assert_eq!((dropped(0), dropped(1)), (1, 2));
 
     let order = json!({"ordered_ids": [levels["id"], off["id"]]});
     let page = s.ok("POST", &format!("{path}reorder/"), order).await;

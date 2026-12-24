@@ -173,7 +173,7 @@ pub async fn process(
             .await?;
         anyhow::ensure!(batch.next > from, "the log ends before the batch");
     }
-    let left = std::mem::take(&mut rows.buckets);
+    let mut left = std::mem::take(&mut rows.buckets);
     let suggestions = rows.suggestions();
     if is_again {
         wait_for_insert(&context.clickhouse, token).await?;
@@ -200,7 +200,12 @@ pub async fn process(
     )
     .await?;
     // Not before, since a batch that fails comes again.
+    let dropped = left.take_dropped();
     *buckets = left;
+    // Only numbers to look at: a batch does not come again for them.
+    if let Err(error) = sampling::count_dropped(&context.postgres, dropped).await {
+        tracing::warn!(%error, "cannot count what the rules for logs left out");
+    }
     Ok(())
 }
 

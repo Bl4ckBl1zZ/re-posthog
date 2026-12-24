@@ -30,6 +30,7 @@ use app_core::auth::{Level, Scope, TeamAccess};
 
 mod logs;
 mod rules;
+mod simulate;
 mod traces;
 mod views;
 
@@ -41,6 +42,8 @@ pub fn routes() -> OpenApiRouter<Context> {
         .routes(routes!(logs::count))
         .routes(routes!(logs::alert_query))
         .routes(routes!(logs::patterns))
+        .routes(routes!(logs::group_by))
+        .routes(routes!(simulate::simulate))
         .routes(routes!(rules::list, rules::create))
         .routes(routes!(rules::reorder))
         .routes(routes!(rules::read, rules::change, rules::delete))
@@ -60,6 +63,8 @@ pub fn routes() -> OpenApiRouter<Context> {
         .routes(routes!(traces::sparkline))
         .routes(routes!(traces::count))
         .routes(routes!(traces::duration_histogram))
+        .routes(routes!(traces::latency_heatmap))
+        .routes(routes!(traces::operations))
         .routes(routes!(traces::service_names))
         .routes(routes!(traces::attributes))
         .routes(routes!(traces::values))
@@ -70,12 +75,14 @@ pub fn routes() -> OpenApiRouter<Context> {
             views::change_tracing,
             views::delete_tracing
         ));
-    let slashes: [(&str, MethodRouter<Context>); 26] = [
+    let slashes: [(&str, MethodRouter<Context>); 30] = [
         ("logs/query/", post(logs::query)),
         ("logs/sparkline/", post(logs::sparkline)),
         ("logs/count/", post(logs::count)),
         ("logs/alert_query/", post(logs::alert_query)),
         ("logs/patterns/", post(logs::patterns)),
+        ("logs/group_by/", post(logs::group_by)),
+        ("logs/simulate_alert/", post(simulate::simulate)),
         ("logs/sampling_rules/", get(rules::list).post(rules::create)),
         ("logs/sampling_rules/reorder/", post(rules::reorder)),
         (
@@ -105,6 +112,11 @@ pub fn routes() -> OpenApiRouter<Context> {
             "tracing/spans/duration-histogram/",
             post(traces::duration_histogram),
         ),
+        (
+            "tracing/spans/latency-heatmap/",
+            post(traces::latency_heatmap),
+        ),
+        ("tracing/spans/operations/", post(traces::operations)),
         ("tracing/spans/service-names/", get(traces::service_names)),
         ("tracing/spans/attributes/", get(traces::attributes)),
         ("tracing/spans/values/", get(traces::values)),

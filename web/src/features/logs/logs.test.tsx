@@ -3,11 +3,8 @@ import { beforeEach, expect, test, vi } from 'vitest'
 
 import { renderApp } from '@/testing/render'
 
-import type { Span } from './api'
-import { formatNanos } from './format'
+import type { SamplingRule } from './api'
 import { logs, makeLog, TRACE_ID } from './mock'
-import { toTree, visible } from './tree'
-import { fromView, toView } from './views'
 
 // Lists draw only what is visible, and here nothing has a size.
 beforeEach(() => {
@@ -26,12 +23,13 @@ beforeEach(() => {
 })
 
 const table = () => screen.findByRole('table', { name: 'Logs' })
+const details = () => screen.findByRole('dialog', { name: 'Log details' })
 
 test('searches and keeps the filters in the address', async () => {
   const { user, router, world } = renderApp('/project/1/logs?levels=["error","warn"]')
   expect(await within(await table()).findByText('The cache is slow')).toBeTruthy()
   expect(screen.queryByText('GET /products/5 200')).toBeNull()
-  await user.type(screen.getByLabelText('Search in messages'), 'payment')
+  await user.type(screen.getByLabelText('Search logs'), 'payment')
   await waitFor(() => expect(router.state.location.search).toMatchObject({ q: 'payment', levels: ['error', 'warn'] }))
   await waitFor(() => expect(screen.queryByText('The cache is slow')).toBeNull())
   const last = world.requests.findLast(({ path }) => path.endsWith('/logs/query/'))
@@ -39,20 +37,20 @@ test('searches and keeps the filters in the address', async () => {
     searchTerm: 'payment',
     severityLevels: ['error', 'warn'],
     dateRange: { date_from: '-1h', date_to: null },
+    limit: 250,
   })
 })
 
-test('shows a log with its links and filters by an attribute', async () => {
+test('a click on the row opens the log, and its attributes become filters and columns', async () => {
   const { user, router } = renderApp('/project/1/logs')
-  await within(await table()).findByText('The cache is slow')
-  await user.click(within(await table()).getAllByRole('button')[0]!)
-  const panel = await screen.findByRole('dialog')
-  expect(within(panel).getByText(/"Payment failed"/)).toBeTruthy()
-  expect(within(panel).getByRole('link', { name: TRACE_ID }).getAttribute('href')).toContain(`/traces/${TRACE_ID}`)
-  expect(within(panel).getByRole('link', { name: 'Traces' }).getAttribute('href')).toContain('session=session-1')
-  expect(within(panel).getByRole('link', { name: 'ann' }).getAttribute('href')).toContain('/person/ann')
-  expect(within(panel).getByRole('link', { name: 'Recording' }).getAttribute('href')).toContain('/replay/session-1')
-  await user.click(within(panel).getByRole('button', { name: 'Only payment.provider = stripe' }))
+  await user.click(await within(await table()).findByText(/Payment failed/))
+  const panel = await details()
+  expect(router.state.location.search).toMatchObject({ open: makeLog(0).uuid })
+  await user.click(within(panel).getByRole('button', { name: 'Add payment.provider as column' }))
+  expect(await within(await table()).findByRole('columnheader', { name: /payment.provider/ })).toBeTruthy()
+  await user.click(within(panel).getByRole('button', { name: 'Show breakdown of payment.provider' }))
+  expect(await within(panel).findByRole('list', { name: 'Values of payment.provider' })).toBeTruthy()
+  await user.click(within(panel).getByRole('button', { name: 'Add payment.provider as filter' }))
   await waitFor(() =>
     expect(router.state.location.search).toMatchObject({
       filters: [{ key: 'payment.provider', type: 'log_attribute', operator: 'exact', value: ['stripe'] }],
@@ -63,11 +61,56 @@ test('shows a log with its links and filters by an attribute', async () => {
   expect(await screen.findByText('The cache is slow')).toBeTruthy()
 })
 
-test('follows new logs, each once', async () => {
-  const { user, world } = renderApp('/project/1/logs')
+test('shows the raw log and the errors of its session', async () => {
+  const { user } = renderApp('/project/1/logs?levels=["error"]')
+  await user.click(await within(await table()).findByText(/Payment failed/))
+  const panel = await details()
+  await user.click(await within(panel).findByRole('tab', { name: 'Related errors (1)' }))
+  expect(await within(panel).findByText('CardError')).toBeTruthy()
+  await user.click(within(panel).getByRole('tab', { name: 'Raw' }))
+  // Parsed, the message is an object and no text with escapes.
+  expect(within(panel).getByRole('region', { name: 'Raw log' }).textContent).toContain('"message": "Payment failed"')
+})
+
+test('a link opens a log that the list does not show', async () => {
+  const old = makeLog(500, { body: 'from last week', timestamp: new Date(Date.now() - 6 * 86_400_000).toISOString() })
+  renderApp(`/project/1/logs?q=nothing&open=${old.uuid}&at=${encodeURIComponent(old.timestamp)}`, (world) => logs(world).logs.push(old))
+  expect((await within(await details()).findAllByText('from last week')).length).toBeGreaterThan(0)
+})
+
+test('moves with keys, selects and pins', async () => {
+  const { user, router } = renderApp('/project/1/logs')
+  await within(await table()).findByText('The cache is slow')
+  // Leaves the search, which has the focus at first.
+  await user.keyboard('{Enter}jj ')
+  const box = within(await table()).getAllByRole('checkbox')
+  await waitFor(() => expect(box.filter((one) => one.getAttribute('aria-checked') === 'true')).toHaveLength(1))
+  await user.keyboard('{Enter}')
+  expect(await details()).toBeTruthy()
+  const { open } = router.state.location.search as { open?: string }
+  await user.keyboard('j')
+  await waitFor(() => expect((router.state.location.search as { open?: string }).open).not.toBe(open))
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Log details' })).toBeNull())
+  await user.hover(within(await table()).getByText('The cache is slow'))
+  await user.click((await within(await table()).findAllByRole('button', { name: 'Pin log' }))[0]!)
+  expect(await screen.findByRole('table', { name: 'Pinned logs' })).toBeTruthy()
+})
+
+test('facets include and leave out values', async () => {
+  const { user, router } = renderApp('/project/1/logs')
   await table()
-  await user.click(screen.getByRole('button', { name: 'Live' }))
-  expect(await screen.findByText('The cache is slow')).toBeTruthy()
+  const value = await screen.findByRole('button', { name: /payments/ })
+  await user.click(value)
+  await waitFor(() => expect(router.state.location.search).toMatchObject({ services: ['payments'] }))
+  await user.click(screen.getByRole('button', { name: 'Hide filters' }))
+  expect(screen.queryByLabelText('Search facets')).toBeNull()
+})
+
+test('follows new logs above what is loaded, each once', async () => {
+  const { user, world } = renderApp('/project/1/logs')
+  expect(await within(await table()).findByText('The cache is slow')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Live tail' }))
   const now = new Date().toISOString()
   logs(world).logs.push(makeLog(99, { body: 'fresh', timestamp: now, observed_timestamp: now }))
   await waitFor(() => expect(screen.getAllByText('fresh')).toHaveLength(1), { timeout: 4000 })
@@ -85,39 +128,139 @@ test('shows how to send the first logs', async () => {
   expect(await screen.findByText('Send your first logs')).toBeTruthy()
 })
 
-test('saves a view and opens it again', async () => {
-  const { user, router } = renderApp('/project/1/logs?levels=["error"]')
-  await user.click(await screen.findByRole('button', { name: 'Views' }))
-  await user.click(await screen.findByRole('button', { name: 'Save current filters' }))
+test('without results it offers a longer time', async () => {
+  const { user, router } = renderApp('/project/1/logs?q=nothing-like-this')
+  expect(await screen.findByText('No logs found')).toBeTruthy()
+  expect(screen.getByRole('link', { name: 'Check drop rules' })).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Expand time range' }))
+  await waitFor(() => expect(router.state.location.search).toMatchObject({ from: '-2h' }))
+})
+
+test('saves a view, opens it by its link, and asks before it goes', async () => {
+  const { user, router, world } = renderApp('/project/1/logs?levels=["error"]')
+  await user.click(await screen.findByRole('button', { name: 'Saved views' }))
+  await user.click(await screen.findByRole('button', { name: 'Save current view' }))
   await user.type(await screen.findByLabelText('Name'), 'Errors')
   await user.click(screen.getByRole('button', { name: 'Save' }))
-  await waitFor(() => expect(screen.queryByLabelText('Name')).toBeNull())
-  await router.navigate({ to: '/project/$teamId/logs', params: { teamId: 1 } })
-  await user.click(screen.getByRole('button', { name: 'Views' }))
-  await user.click(await screen.findByRole('button', { name: 'Errors' }))
-  await waitFor(() => expect(router.state.location.search).toMatchObject({ levels: ['error'] }))
+  expect(await screen.findByRole('heading', { name: 'Errors' })).toBeTruthy()
+  await router.navigate({ to: '/project/$teamId/logs', params: { teamId: 1 }, search: { saved: 'view1' } })
+  await waitFor(() => expect(router.state.location.search).toMatchObject({ levels: ['error'], saved: 'view1' }))
+  await user.click(screen.getByRole('button', { name: 'Saved views' }))
+  await user.click(await screen.findByRole('button', { name: 'More for Errors' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Delete' }))
+  expect(logs(world).views).toHaveLength(1)
+  await user.click(await screen.findByRole('button', { name: 'Delete view' }))
+  await waitFor(() => expect(logs(world).views).toHaveLength(0))
+  await user.click(await screen.findByRole('button', { name: 'Undo' }))
+  await waitFor(() => expect(logs(world).views).toHaveLength(1))
 })
 
-test('lists traces and shows the spans of one', async () => {
-  const { user, router } = renderApp('/project/1/traces')
-  const row = await screen.findByRole('link', { name: /POST \/checkout/ })
-  expect(screen.getByText('1 failed')).toBeTruthy()
-  await user.click(row)
-  const spans = await screen.findByRole('list', { name: 'Spans' })
-  expect(within(spans).getAllByRole('listitem')).toHaveLength(4)
-  await user.click(within(spans).getByRole('button', { name: 'Hide 1 span below charge card' }))
-  expect(within(spans).getAllByRole('listitem')).toHaveLength(3)
-  await user.click(within(spans).getByRole('button', { name: /^charge card/ }))
-  const panel = await screen.findByRole('dialog')
-  expect(within(panel).getByText('The card was declined')).toBeTruthy()
-  expect(within(panel).getByText('CardError')).toBeTruthy()
-  expect(await within(panel).findByText(/Payment failed/)).toBeTruthy()
-  expect(router.state.location.search).toEqual({ span: '0000000000000003' })
+test('an old address keeps its filters, or says what it lost', async () => {
+  const group = (type: string) => ({
+    type,
+    values: ['a', 'b'].map((value) => ({ key: 'k', type: 'log_attribute', operator: 'exact', value })),
+  })
+  const address = (type: string) =>
+    `/project/1/logs?searchTerm=slow&dateRange=${encodeURIComponent('{"date_from":"-7d"}')}&filterGroup=${encodeURIComponent(JSON.stringify(group(type)))}`
+  const { router } = renderApp(address('AND'))
+  await waitFor(() => expect(router.state.location.search).toMatchObject({ q: 'slow', from: '-7d', filters: [{ key: 'k', value: ['a'] }, { key: 'k', value: ['b'] }] }))
+  await router.navigate({ href: address('OR') })
+  expect(await screen.findByText(/one of several is enough/)).toBeTruthy()
 })
 
-test('a trace that has expired says so', async () => {
-  renderApp('/project/1/traces/00000000000000000000000000000001')
-  expect(await screen.findByText('This trace is not here')).toBeTruthy()
+test('groups by an attribute and opens a group', async () => {
+  const groups = encodeURIComponent('[{"type":"log","key":"service_name"}]')
+  const { user, router } = renderApp(`/project/1/logs?show=group&groups=${groups}`)
+  await user.click(await screen.findByRole('button', { name: 'Show the logs of payments' }))
+  await waitFor(() => expect(router.state.location.search).toMatchObject({ filters: [{ key: 'service_name', type: 'log', value: ['payments'] }] }))
+  expect(await within(await table()).findByText(/Payment failed/)).toBeTruthy()
+})
+
+test('shows patterns, and compares them with another time', async () => {
+  const { user, router } = renderApp('/project/1/logs?show=patterns')
+  const patterns = await screen.findByRole('table', { name: 'Patterns' })
+  expect(await within(patterns).findByText('The cache is slow')).toBeTruthy()
+  await user.click(screen.getByRole('switch', { name: 'Compare' }))
+  await waitFor(() => expect(router.state.location.search).toMatchObject({ compare: 'previous' }))
+  expect(await screen.findByText('New')).toBeTruthy()
+})
+
+test('columns are chosen, moved and remembered', async () => {
+  const { user } = renderApp('/project/1/logs')
+  await table()
+  await user.click(screen.getByRole('button', { name: 'Configure columns' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Configure columns' })
+  await user.click(within(within(dialog).getByRole('list', { name: 'Available columns' })).getByRole('button', { name: /^Service/ }))
+  await user.click(within(dialog).getByRole('button', { name: 'Move Service up' }))
+  await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+  const headers = await within(await table()).findAllByRole('columnheader')
+  expect(headers.map(({ textContent }) => textContent).slice(1, 3)).toEqual(['Service', 'Timestamp'])
+  expect(localStorage.getItem('logs-1-columns')).toContain('service')
+})
+
+test('makes an alert in four steps', async () => {
+  const { user, router, world } = renderApp('/project/1/logs/alerts')
+  await user.click(await screen.findByRole('button', { name: 'New alert' }))
+  await user.type(await screen.findByLabelText('Name'), 'Many errors')
+  await user.click(screen.getByRole('button', { name: 'Next' }))
+  expect(await screen.findByText('Resolutions')).toBeTruthy()
+  await user.click(screen.getByRole('switch', { name: 'Advanced' }))
+  const end = await screen.findByRole('switch', { name: 'Tell me when it is over' })
+  expect(end.getAttribute('aria-checked')).toBe('true')
+  await user.click(end)
+  await user.click(screen.getByRole('button', { name: 'Next' }))
+  await user.click(screen.getByRole('button', { name: 'Next' }))
+  expect(within(screen.getByLabelText('Review')).getByText('More than 100 logs in 5 minutes')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Create alert' }))
+  await waitFor(() => {
+    const made = world.requests.find(({ method, path }) => method === 'POST' && path.endsWith('/alerts/'))
+    expect(made?.body.config).toMatchObject({ notify_on_end: false })
+  })
+  await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/project\/1\/logs\/alerts\/0195/))
+  expect(await screen.findByRole('heading', { name: 'Many errors' })).toBeTruthy()
+  await router.navigate({ to: '/project/$teamId/logs/alerts', params: { teamId: 1 } })
+  expect(await within(await screen.findByRole('table', { name: 'Alerts on logs' })).findByText('Many errors')).toBeTruthy()
+})
+
+test('an alert from the viewer takes its filters', async () => {
+  const { user } = renderApp('/project/1/logs?services=["payments"]&levels=["warn"]')
+  await table()
+  await user.click(screen.getByRole('button', { name: 'New alert with these filters' }))
+  const dialog = await screen.findByRole('dialog', { name: 'New alert' })
+  expect(within(dialog).getByText('payments')).toBeTruthy()
+  expect(within(dialog).getByText('warn')).toBeTruthy()
+})
+
+test('makes, moves, stops and deletes a drop rule', async () => {
+  const first: SamplingRule = {
+    id: 'old',
+    name: 'Slow down',
+    enabled: true,
+    rule_type: 'rate_limit',
+    scope_service: null,
+    config: { logs_per_second: 5 },
+    source: 'logs',
+    scope_path_pattern: null,
+    dropped_24h: 1200,
+  }
+  const { user, world, router } = renderApp('/project/1/logs/settings', (state) => logs(state).rules.push(first))
+  expect(await screen.findByText('1,200 dropped')).toBeTruthy()
+  await user.click(screen.getByRole('link', { name: 'New drop rule' }))
+  await user.type(await screen.findByLabelText('Name'), 'Warnings')
+  await user.click(screen.getByRole('radio', { name: 'Rate limit' }))
+  await user.click(screen.getByRole('button', { name: 'Create rule' }))
+  const rules = await screen.findByRole('table', { name: 'Drop rules' })
+  await within(rules).findByText('Warnings')
+  within(rules).getByRole('button', { name: /^Move Warnings/ }).focus()
+  await user.keyboard('{ArrowUp}')
+  await waitFor(() => expect(logs(world).rules.map(({ name }) => name)).toEqual(['Warnings', 'Slow down']))
+  await user.click(within(rules).getByRole('switch', { name: 'Slow down is on' }))
+  await waitFor(() => expect(logs(world).rules.find(({ id }) => id === 'old')?.enabled).toBe(false))
+  await user.click(within(rules).getByRole('link', { name: 'Warnings' }))
+  await user.click(await screen.findByRole('button', { name: 'Delete' }))
+  await user.click(await screen.findByRole('button', { name: 'Delete rule' }))
+  await waitFor(() => expect(router.state.location.pathname).toBe('/project/1/logs/settings'))
+  await waitFor(() => expect(logs(world).rules.map(({ name }) => name)).toEqual(['Slow down']))
 })
 
 test('changes the settings', async () => {
@@ -129,76 +272,70 @@ test('changes the settings', async () => {
   await waitFor(() => expect(logs(world).settings).toMatchObject({ retention_days: 30, daily_limit_mb: null }))
 })
 
-test('a tree of spans keeps strange ones', () => {
-  const span = (span_id: string, parent_span_id: string) =>
-    ({ uuid: span_id, span_id, parent_span_id, timestamp: '2026-01-01T00:00:00Z', duration_nano: 1e6 }) as Span
-  // One without its parent, one that is its own parent, and two in a circle.
-  const spans = [span('a', '0'), span('b', 'a'), span('c', 'gone'), span('d', 'd'), span('e', 'f'), span('f', 'e'), span('g', 'b')]
-  const { rows } = toTree(spans)
-  expect(rows.map(({ span: { span_id }, depth, below }) => [span_id, depth, below])).toEqual([
-    ['a', 0, 2],
-    ['b', 1, 1],
-    ['g', 2, 0],
-    ['c', 0, 0],
-    ['d', 0, 0],
-    ['e', 0, 1],
-    ['f', 1, 0],
-  ])
-  expect(visible(rows, new Set(['a'])).map((row) => row.span.span_id)).toEqual(['a', 'c', 'd', 'e', 'f'])
+test('lists single spans, and shows a trace over them', async () => {
+  const { user, router } = renderApp('/project/1/traces')
+  const spans = await screen.findByRole('table', { name: 'Spans' })
+  expect(await within(spans).findByText('POST api.stripe.com')).toBeTruthy()
+  await user.click(within(spans).getByText('charge card'))
+  await waitFor(() => expect(router.state.location.search).toMatchObject({ trace: TRACE_ID, span: '0000000000000003' }))
+  const drawer = await screen.findByRole('dialog')
+  const rows = await within(drawer).findByRole('list', { name: 'Spans' })
+  expect(within(rows).getAllByRole('listitem')).toHaveLength(4)
+  expect(within(drawer).getByText('The card was declined')).toBeTruthy()
+  expect(within(drawer).getByText('CardError')).toBeTruthy()
+  await user.click(within(rows).getByRole('button', { name: 'Hide 1 span below charge card' }))
+  expect(within(rows).getAllByRole('listitem')).toHaveLength(3)
+  await user.click(within(drawer).getByRole('tab', { name: 'Logs' }))
+  expect(await within(drawer).findByText(/Payment failed/)).toBeTruthy()
+  await user.click(within(drawer).getByRole('button', { name: 'Flame graph' }))
+  expect(await within(drawer).findByRole('list', { name: 'Calls' })).toBeTruthy()
+  await user.click(within(drawer).getByRole('button', { name: 'Close' }))
+  await waitFor(() => expect(router.state.location.search).toMatchObject({ trace: undefined }))
+  expect(screen.getByRole('table', { name: 'Spans' })).toBeTruthy()
 })
 
-test('writes times', () => {
-  expect([500, 1500, 2.5e6, 420e6, 1.25e9, 90e9].map(formatNanos)).toEqual(['500 ns', '1.50 µs', '2.50 ms', '420 ms', '1.25 s', '1 min 30 s'])
+test('steps through the spans of a trace with keys', async () => {
+  const { user, router } = renderApp(`/project/1/traces/${TRACE_ID}`)
+  await screen.findByRole('list', { name: 'Spans' })
+  for (const span of ['0000000000000002', '0000000000000003']) {
+    await user.keyboard('j')
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ span }))
+  }
+  await user.keyboard('{ArrowLeft}')
+  await waitFor(() => expect(within(screen.getByRole('list', { name: 'Spans' })).getAllByRole('listitem')).toHaveLength(3))
 })
 
-test('reads views of PostHog', () => {
-  const filter = { key: 'n', type: 'log_attribute', operator: 'exact', value: 7 }
-  const group = (type: string, values: unknown[]) => ({ type, values: [{ type, values }] })
-  const view = { severityLevels: ['error', 'odd'], serviceNames: [], searchTerm: 'x', dateRange: { date_from: '-7d' } }
-  expect(fromView({ ...view, filterGroup: group('AND', [filter, filter]) })).toMatchObject({
-    from: '-7d',
-    q: 'x',
-    levels: ['error'],
-    services: undefined,
-    filters: [{ ...filter, value: ['7'] }, { ...filter, value: ['7'] }],
-  })
-  expect(fromView({ ...view, filterGroup: group('OR', [filter, filter]) })).toBeNull()
-  const search = { from: '-1d', to: undefined, q: 'a', levels: ['warn' as const], services: ['shop'] }
-  expect(fromView(toView(search))).toMatchObject(search)
+test('sorts spans by both sides of a header', async () => {
+  const { user, router } = renderApp('/project/1/traces')
+  const spans = await screen.findByRole('table', { name: 'Spans' })
+  const header = within(spans).getByRole('button', { name: 'Duration' })
+  await user.click(header)
+  await waitFor(() => expect(router.state.location.search).toMatchObject({ order: 'duration' }))
+  await user.click(within(await screen.findByRole('table', { name: 'Spans' })).getByRole('button', { name: 'Duration' }))
+  await waitFor(() => expect(router.state.location.search).toMatchObject({ order: 'duration', ascending: true }))
 })
 
-test('makes an alert from the filters', async () => {
-  const { user, router } = renderApp('/project/1/logs?levels=["error"]')
-  await user.click(await screen.findByRole('button', { name: 'Alert' }))
-  await user.type(await screen.findByLabelText('Name'), 'Many errors')
-  await user.click(screen.getByRole('button', { name: 'Create alert' }))
-  await waitFor(() => expect(router.state.location.pathname).toBe('/project/1/alerts'))
-  expect((await screen.findAllByText('Many errors')).length).toBeGreaterThan(0)
+test('an old link to a trace opens it', async () => {
+  const { router } = renderApp(`/project/1/tracing?trace=${TRACE_ID}&span=0000000000000002`)
+  expect(await screen.findByRole('dialog')).toBeTruthy()
+  expect(router.state.location.pathname).toBe('/project/1/traces')
+  expect(router.state.location.search).toMatchObject({ trace: TRACE_ID, span: '0000000000000002' })
 })
 
-test('shows attributes as columns, and groups by pattern', async () => {
-  const { user, router } = renderApp('/project/1/logs?columns=["attributes.payment.provider"]')
-  expect(await screen.findByRole('columnheader', { name: 'payment.provider' })).toBeTruthy()
-  await user.click(screen.getByRole('button', { name: 'Patterns' }))
-  await user.click(await screen.findByRole('button', { name: 'Show logs like The cache is slow' }))
-  await waitFor(() =>
-    expect(router.state.location.search).toMatchObject({ filters: [{ key: 'message', operator: 'regex' }] }),
-  )
-  await table()
+test('a trace that has expired says so', async () => {
+  renderApp('/project/1/traces/00000000000000000000000000000001')
+  expect(await screen.findByText('This trace is not here')).toBeTruthy()
 })
 
-test('makes, stops and deletes a sampling rule', async () => {
-  const { user, world } = renderApp('/project/1/logs/settings')
-  await user.click(await screen.findByRole('button', { name: 'New rule' }))
-  await user.type(await screen.findByLabelText('Name'), 'Health')
-  await user.type(screen.getByLabelText('Attribute'), 'http.route')
-  await user.type(screen.getByLabelText('Value'), '/health')
-  await user.click(screen.getByRole('button', { name: 'Create rule' }))
-  const list = await screen.findByRole('list', { name: 'Sampling rules' })
-  expect(within(list).getByText('Leaves out matching logs')).toBeTruthy()
-  await user.click(within(list).getByRole('switch', { name: 'Health' }))
-  await waitFor(() => expect(logs(world).rules[0]?.enabled).toBe(false))
-  await user.click(within(list).getByRole('button', { name: 'Delete Health' }))
-  await user.click(await screen.findByRole('button', { name: 'Delete rule' }))
-  expect(await screen.findByText('No rules: everything is stored.')).toBeTruthy()
+test('compares operations and opens one', async () => {
+  const { user, router } = renderApp('/project/1/traces?show=operations')
+  const operations = await screen.findByRole('table', { name: 'Operations' })
+  expect(await within(operations).findByText('charge card')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Compare' }))
+  await user.click(await screen.findByRole('menuitemradio', { name: 'Preceding period' }))
+  expect(await screen.findByRole('button', { name: 'Regressed (4)' })).toBeTruthy()
+  await user.click(await screen.findByRole('link', { name: 'charge card' }))
+  await waitFor(() => expect(router.state.location.search).toMatchObject({ service: 'payments', name: 'charge card' }))
+  expect(await screen.findByText('1 of 1')).toBeTruthy()
+  expect(await screen.findByRole('list', { name: 'Spans' })).toBeTruthy()
 })

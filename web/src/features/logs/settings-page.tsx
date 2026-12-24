@@ -1,5 +1,4 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
 import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
@@ -9,37 +8,30 @@ import { Button } from '@/components/button'
 import { MultiCombobox } from '@/components/combobox'
 import { Field, TextField } from '@/components/field'
 import { Form } from '@/components/form'
-import { PageHeader, Panel } from '@/components/page'
+import { Panel } from '@/components/page'
 import { ErrorState, LoadingState } from '@/components/states'
 import { toast } from '@/components/toast'
 
 import { changeSettings, type LogsSettings, settingsQuery } from './api'
-import { SamplingRules } from './sampling-rules'
+import { DropRules } from './drop-rules-table'
+import { LogsScene } from './logs-scene'
 
 export function LogsSettingsPage() {
   const { team } = useCurrentProject()
   const settings = useQuery(settingsQuery(team.id))
   return (
-    <>
-      <PageHeader
-        title="Settings for logs and traces"
-        back={
-          <Link to="/project/$teamId/logs" params={{ teamId: team.id }} className="hover:underline">
-            Logs
-          </Link>
-        }
-      />
+    <LogsScene tab="configuration">
       {settings.error ? (
         <ErrorState error={settings.error} onRetry={() => void settings.refetch()} />
       ) : settings.data ? (
         <div className="flex flex-col gap-4">
           <Settings key={team.id} saved={settings.data} />
-          <SamplingRules key={`rules-${team.id}`} />
+          <DropRules key={`rules-${team.id}`} />
         </div>
       ) : (
         <LoadingState />
       )}
-    </>
+    </LogsScene>
   )
 }
 
@@ -70,7 +62,7 @@ function Settings({ saved }: { saved: LogsSettings }) {
   })
   const used = saved.used_today_bytes
   return (
-    <Panel>
+    <Panel title="Settings for logs and traces">
       {!isProjectAdmin && (
         <div className="mb-4">
           <Banner>Only admins of the project can change this.</Banner>
