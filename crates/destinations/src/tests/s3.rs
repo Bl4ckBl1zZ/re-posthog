@@ -47,10 +47,10 @@ async fn write(world: &World, export: &Export) -> Result<Written, String> {
     export::write(
         &world.context,
         export,
-        now - day,
-        now + day,
+        (now - day, now + day),
         export::PART_ROWS,
         &stop,
+        &mut vec![],
     )
     .await
 }
@@ -189,9 +189,9 @@ async fn both_formats_arrive_whole_and_only_once() {
         let alone = make(&world, format, STORE).await;
         for _ in 0..2 {
             let stop = CancellationToken::new();
-            let written =
-                export::write(&world.context, &alone, from, to, export::PART_ROWS, &stop).await;
-            let written = written.unwrap();
+            let (most, names) = (export::PART_ROWS, &mut vec![]);
+            let written = export::write(&world.context, &alone, (from, to), most, &stop, names);
+            let written = written.await.unwrap();
             assert_eq!(written.rows, ROWS);
             assert!(written.bytes > 2 * (8 << 20), "{}", written.bytes);
         }
@@ -212,7 +212,8 @@ async fn a_store_that_breaks_off_leaves_no_half_file() {
         let (from, to) = (hour(0), Utc::now() + chrono::Duration::days(2));
         let run = async || {
             let stop = CancellationToken::new();
-            export::write(&world.context, &export, from, to, export::PART_ROWS, &stop).await
+            let (most, names) = (export::PART_ROWS, &mut vec![]);
+            export::write(&world.context, &export, (from, to), most, &stop, names).await
         };
         let error = run().await.err().unwrap();
         assert!(error.contains("does not answer"), "{error}");
@@ -259,11 +260,8 @@ async fn wrong_keys_and_buckets_are_explained() {
     assert_eq!(good, json!({"ok": true, "error": null}));
 }
 
-/// Parts of a file that nobody finishes would stay in the store for ever.
-#[tokio::test]
-async fn a_server_that_stops_takes_its_parts_away() {
-    let world = World::new().await;
-    many(&world).await;
+/// A store that starts an upload, takes no part of it, and must be told to forget it.
+async fn slow_store() -> MockServer {
     let server = MockServer::start().await;
     let started = "<InitiateMultipartUploadResult><UploadId>u1</UploadId>\
         </InitiateMultipartUploadResult>";
@@ -282,6 +280,53 @@ async fn a_server_that_stops_takes_its_parts_away() {
         .expect(1)
         .mount(&server)
         .await;
+    server
+}
+
+/// Until the first part is on its way.
+async fn has_begun(server: &MockServer) {
+    loop {
+        let requests = server.received_requests().await.unwrap();
+        if requests.iter().any(|it| it.method.as_str() == "PUT") {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn an_export_that_is_deleted_while_it_runs_stops() {
+    let world = World::new().await;
+    many(&world).await;
+    let server = slow_store().await;
+    let export = make(&world, "jsonl", &server.address().to_string()).await;
+    let mut db = world.context.postgres.acquire().await.unwrap();
+    let to = Utc::now() + chrono::Duration::days(1);
+    let id = export::add_run(&world.context, &mut db, export.id, hour(0), to, None).await;
+    let id = id.unwrap();
+    let run = export::Run.run(&world.context, json!({"run": id}), CancellationToken::new());
+    let path = format!("batch_exports/{}", export.id);
+    let deleted = async {
+        has_begun(&server).await;
+        world.ok("DELETE", &path, Value::Null).await;
+        std::time::Instant::now()
+    };
+    let (result, deleted) = tokio::join!(run, deleted);
+    // Not an error, or it would be tried again. The store checks that its upload has ended.
+    result.unwrap();
+    assert!(deleted.elapsed() < Duration::from_secs(8));
+    let state = sqlx::query_as("SELECT status, attempts FROM batch_export_runs WHERE id = $1");
+    let state: (String, i32) = state.bind(id).fetch_one(&mut *db).await.unwrap();
+    // It goes on if somebody restores the export.
+    assert_eq!(state, ("waiting".to_owned(), 0));
+}
+
+/// Parts of a file that nobody finishes would stay in the store for ever.
+#[tokio::test]
+async fn a_server_that_stops_takes_its_parts_away() {
+    let world = World::new().await;
+    many(&world).await;
+    let server = slow_store().await;
     let address = server.address().to_string();
     let export = make(&world, "jsonl", &address).await;
     let mut db = world.context.postgres.acquire().await.unwrap();
@@ -291,15 +336,7 @@ async fn a_server_that_stops_takes_its_parts_away() {
     let stop = CancellationToken::new();
     let run = export::Run.run(&world.context, json!({"run": id}), stop.clone());
     let begun = async {
-        while !server
-            .received_requests()
-            .await
-            .unwrap()
-            .iter()
-            .any(|it| it.method.as_str() == "PUT")
-        {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        has_begun(&server).await;
         stop.cancel();
         std::time::Instant::now()
     };

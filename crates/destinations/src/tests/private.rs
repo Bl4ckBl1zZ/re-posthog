@@ -98,10 +98,10 @@ async fn batch_exports_do_not_call_this_machine() {
         let written = export::write(
             &world.context,
             &export,
-            hour(1),
-            hour(2),
+            (hour(1), hour(2)),
             export::PART_ROWS,
             &stop,
+            &mut vec![],
         )
         .await;
         assert_eq!(written.err().as_deref(), Some(PRIVATE), "{url}");
@@ -139,9 +139,9 @@ async fn an_endless_answer_of_a_store_is_not_kept() {
                 let id = made["id"].as_str().unwrap().parse().unwrap();
                 let export = row(&world, id).await;
                 let (most, stop) = (export::PART_ROWS, CancellationToken::new());
-                let written =
-                    export::write(&world.context, &export, hour(1), hour(2), most, &stop).await;
-                assert!(written.is_err(), "{status}");
+                let (span, names) = ((hour(1), hour(2)), &mut vec![]);
+                let written = export::write(&world.context, &export, span, most, &stop, names);
+                assert!(written.await.is_err(), "{status}");
             } else {
                 // What a store says to a small file that it took is not even read.
                 world.ok("POST", "batch_exports/test", new).await;

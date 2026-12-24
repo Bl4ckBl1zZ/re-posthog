@@ -942,10 +942,10 @@ async fn an_hour_becomes_a_file() {
         let written = export::write(
             &world.context,
             &row,
-            now - day,
-            now + day,
+            (now - day, now + day),
             export::PART_ROWS,
             &CancellationToken::new(),
+            &mut vec![],
         )
         .await;
         let written = written.unwrap();
@@ -1010,7 +1010,9 @@ async fn many_events_are_exported_in_parts() {
         let row = row(&world, made["id"].as_str().unwrap().parse().unwrap()).await;
         let before = server.received_requests().await.unwrap().len();
         let stop = CancellationToken::new();
-        let written = export::write(&world.context, &row, hour(9), hour(10), 2, &stop).await;
+        let (span, mut finished) = ((hour(9), hour(10)), vec![]);
+        let written = export::write(&world.context, &row, span, 2, &stop, &mut finished).await;
+        assert_eq!(finished.len(), files, "{finished:?}");
         // Of events that are stored, and there are more of these until ClickHouse merges them.
         assert!((5..=10).contains(&written.unwrap().rows));
         let requests = server.received_requests().await.unwrap().split_off(before);
@@ -1199,7 +1201,8 @@ async fn filters_choose_what_is_in_a_file() {
     let export = row(&world, made["id"].as_str().unwrap().parse().unwrap()).await;
     let (now, day) = (Utc::now(), chrono::Duration::days(1));
     let stop = CancellationToken::new();
-    let written = export::write(&world.context, &export, now - day, now + day, 10, &stop).await;
+    let (span, names) = ((now - day, now + day), &mut vec![]);
+    let written = export::write(&world.context, &export, span, 10, &stop, names).await;
     assert_eq!(written.unwrap().rows, 1);
     let requests = server.received_requests().await.unwrap();
     let file = requests.iter().rfind(|it| it.method.as_str() == "PUT").unwrap();

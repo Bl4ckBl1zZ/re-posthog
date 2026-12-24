@@ -568,6 +568,27 @@ async fn prompts() {
 }
 
 #[tokio::test]
+async fn a_prompt_comes_back_only_with_what_it_contains() {
+    let api = Api::start().await;
+    let tone = json!({"name": "tone", "prompt": "Be kind."});
+    assert_eq!(api.call("POST", "llm_prompts/", tone.clone()).await.0, 201);
+    let mail = json!({"name": "mail", "prompt": "Write. @@@prompt:name=tone|version=1@@@"});
+    assert_eq!(api.call("POST", "llm_prompts/", mail).await.0, 201);
+    // First the one that contains the other.
+    for name in ["mail", "tone"] {
+        let archive = format!("llm_prompts/name/{name}/archive/");
+        assert_eq!(api.call("POST", &archive, Value::Null).await.0, 204);
+    }
+    let restore = "llm_prompts/name/mail/restore/";
+    let (status, error) = api.call("POST", restore, Value::Null).await;
+    assert_eq!((status, &error["code"]), (400, &json!("reference_not_found")));
+    assert_eq!(api.call("GET", "llm_prompts/name/mail/", Value::Null).await.0, 404);
+    let tone = "llm_prompts/name/tone/restore/";
+    assert_eq!(api.call("POST", tone, Value::Null).await.0, 200);
+    assert_eq!(api.call("POST", restore, Value::Null).await.0, 200);
+}
+
+#[tokio::test]
 async fn long_lists_of_prompts() {
     let api = Api::start().await;
     // 30 prompts with 1 MB each, and one of them with 30 versions.
