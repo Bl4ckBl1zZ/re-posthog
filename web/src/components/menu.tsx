@@ -1,10 +1,12 @@
 import { Menu as Base } from '@base-ui/react/menu'
 import { type LinkProps, Link } from '@tanstack/react-router'
-import { Check } from 'lucide-react'
-import type { ReactElement, ReactNode } from 'react'
+import { Check, ChevronRight } from 'lucide-react'
+import { Fragment, isValidElement, type ReactElement, type ReactNode } from 'react'
 
 import { cx } from '@/lib/cx'
 
+import { AppLink } from './app-link'
+import { Kbd } from './page'
 import { POPUP, POPUP_GROUP_LABEL, POPUP_ITEM } from './popup'
 
 interface MenuProps {
@@ -38,14 +40,126 @@ interface MenuItemProps {
   onSelect: () => void
   danger?: boolean
   disabled?: boolean
+  /** Turns the entry off, and says why below its name. */
+  disabledReason?: string | undefined
+  /** Keys that do the same, as they stand on the keyboard. */
+  hint?: ReactNode
 }
 
-export function MenuItem({ icon, children, onSelect, danger = false, disabled = false }: MenuItemProps) {
+export function MenuItem({ icon, children, onSelect, danger = false, disabled = false, disabledReason, hint }: MenuItemProps) {
+  const isOff = disabledReason !== undefined
   return (
-    <Base.Item onClick={onSelect} disabled={disabled} className={cx(POPUP_ITEM, danger && 'text-danger')}>
+    <Base.Item onClick={onSelect} disabled={disabled || isOff} className={cx(POPUP_ITEM, danger && 'text-danger')}>
       {icon}
-      {children}
+      {isOff ? (
+        <span className="flex min-w-0 flex-col">
+          <span>{children}</span>
+          <span className="text-xs text-muted">{disabledReason}</span>
+        </span>
+      ) : (
+        children
+      )}
+      {hint !== undefined && <span className="ml-auto pl-3 text-xs text-muted">{hint}</span>}
     </Base.Item>
+  )
+}
+
+/** The same entry as data, for `rowMenu` of a table and for `MenuItems`. Either does something or leads somewhere. */
+export interface MenuItem {
+  label: ReactNode
+  icon?: ReactNode
+  onSelect?: (() => void) | undefined
+  /** The same as `onSelect`. */
+  onClick?: (() => void) | undefined
+  /** A page of the app, with a checked address. */
+  link?: LinkProps
+  /** An address as text. */
+  href?: string
+  danger?: boolean
+  disabled?: boolean
+  disabledReason?: string | undefined
+  /** Such as `['Ctrl', 'D']`. */
+  keys?: readonly string[]
+  /** A line above it. */
+  separator?: boolean
+  /** More entries, in a menu beside it. */
+  items?: readonly MenuEntry[]
+}
+/** An entry as data or as an element. What is not there is left out, so conditions can stand in the list. */
+export type MenuEntry = MenuItem | ReactElement | null | undefined | false
+
+/** Entries that are written as data, inside of `Menu`. */
+export function MenuItems({ items }: { items: readonly MenuEntry[] }) {
+  return items.map((item, index) => {
+    if (!item) return null
+    if (isValidElement(item)) return <Fragment key={index}>{item}</Fragment>
+    const entry = item as MenuItem
+    return (
+      <Fragment key={index}>
+        {entry.separator && index > 0 && <MenuSeparator />}
+        <Entry {...entry} />
+      </Fragment>
+    )
+  })
+}
+
+function Entry({ label, icon, onSelect, onClick, link, href, danger = false, disabled = false, disabledReason, keys, items }: MenuItem) {
+  if (items) {
+    return (
+      <MenuMore label={label} icon={icon}>
+        <MenuItems items={items} />
+      </MenuMore>
+    )
+  }
+  if (!disabled && disabledReason === undefined) {
+    if (link) {
+      return (
+        <MenuLink link={link} icon={icon}>
+          {label}
+        </MenuLink>
+      )
+    }
+    if (href !== undefined) {
+      return (
+        <Base.LinkItem closeOnClick render={<AppLink href={href} />} className={POPUP_ITEM}>
+          {icon}
+          {label}
+        </Base.LinkItem>
+      )
+    }
+  }
+  return (
+    <MenuItem
+      icon={icon}
+      danger={danger}
+      disabled={disabled}
+      disabledReason={disabledReason}
+      onSelect={() => {
+        onSelect?.()
+        onClick?.()
+      }}
+      {...(keys && { hint: keys.map((key) => <Kbd key={key}>{key}</Kbd>) })}
+    >
+      {label}
+    </MenuItem>
+  )
+}
+
+/** An entry that opens more of them beside it. */
+export function MenuMore({ label, icon, children }: { label: ReactNode; icon?: ReactNode; children: ReactNode }) {
+  return (
+    <Base.SubmenuRoot>
+      <Base.SubmenuTrigger className={cx(POPUP_ITEM, 'data-popup-open:bg-sunken')}>
+        {icon}
+        {label}
+        <ChevronRight size={14} className="ml-auto text-muted" aria-hidden />
+      </Base.SubmenuTrigger>
+      <Base.Portal>
+        <Base.Positioner sideOffset={2} alignOffset={-4} className="z-50">
+          <Base.Popup className={cx(POPUP, 'max-h-(--available-height) min-w-48 max-w-80 overflow-y-auto p-1')}>{children}</Base.Popup>
+        </Base.Positioner>
+      </Base.Portal>
+    </Base.SubmenuRoot>
   )
 }
 
