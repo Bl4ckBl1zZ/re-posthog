@@ -120,12 +120,11 @@ filters of AI traces and to one address of the API. The tests of those ran again
 | Suite | Result |
 |---|---|
 | Types and style, documentation of the API made again | Clean |
-| Tests of the API with real databases | 288 of 288 |
-| Tests of queries, AI, flags, errors, surveys, alerts, cohorts, destinations and recordings | Passed |
+| All server tests, on the commit of the image | 2,081 of 2,083, and 44 that only run when asked were left out. The two failures were mistakes in the tests: they did not wait for a row, or asked for logs of the last minute, which that list never shows. Both are corrected and pass |
 | Crashes, databases away for up to 2 min | Passed twice: 499,800 events and 4,998 recordings, **none lost, none doubled** |
 | Results compared with a simple model, 9 runs | No difference |
 | Real SDKs, 12 clients | Passed |
-| Update of v0.1.1, and three ways back | Passed, see [above](#the-way-back-to-v011) |
+| Update of v0.1.1, and three ways back, on the commit of the image, with a program for x86-64 without optimisation | Passed, see [above](#the-way-back-to-v011) |
 | PostHog's own MCP server beside ours | No tool that only reads failed, see [there](compat/mcp.md) |
 | Load, in turns with v0.1.1 on the same machine | Passed. Ordinary load: 4.4 % CPU, the same as v0.1.1. Overload: 7 % more events than v0.1.1, and none lost in either |
 | Attacks | Passed: rights of others, limited keys, 59,778 requests with bad input to 585 routes, requests of many at once, proxies, and SDKs that catch up. Slow connections of one kind at a time passed once and **failed in 5 checks** in the run before, whose report is lost. **Failed too: 32,000 slow connections at once.** No event was lost, but see [Known limits](#known-limits) |
