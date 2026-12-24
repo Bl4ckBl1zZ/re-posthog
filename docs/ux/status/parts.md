@@ -15,6 +15,7 @@ compiler and of the tests is that of the round.
 | 2-insights 22, addresses, screens, clicked texts | done | In the picker of events (series, steps), and as finished filters: page addresses, screens, email addresses. In a search over all groups they need 3 letters, as they read events |
 | 2-insights 23, properties of the chosen events | done | In filters, breakdowns and measures of a series. Others are left out until "Show also properties that were never seen with this event". Filters of the whole insight need `eventNames` from its lane |
 | 2-insights 24, missing sources | done | Session, flags of the event, elements, event details, SQL. For filters of a series; those of the whole insight are up to the lane `insights` |
+| 2-insights 32, "Refresh values" | done | A line above the list of values with the button, for all properties whose values the server lists |
 | 2-insights 25, 27 | - | "Better here", nothing to do |
 | 2-insights 26, dragging steps | done | A handle at each row; "Move up" and "Move down" stay for the keyboard. Also for trends (27) |
 | 2-insights 28, numbers of a session | done | "Property value" takes session properties |
@@ -44,6 +45,8 @@ An unknown `$foo_bar` is shown as "Foo bar"; PostHog shows it raw.
 - `event_definitions/?search=`: find each word by itself, as `property_definitions/` does. "order placed" is found, "placed order" is not.
 
 **shell**
+- Call `reopen(path)` of `lib/list-memory.ts` right before `router.history.push` in `app/search-box.tsx` (`choose`) and `app/shortcuts.tsx` (`go`). Then the open
+  list keeps its filters there too. Links in the sidebar work without it.
 - Mount `ShortcutHelp` (`components/shortcut-help.tsx`) once. It opens with `?`.
 - Call `setProjectCalendar({ timeZone, weekStart })` of `lib/date-range.ts` when a project opens. Without it, calendars use the time
   zone of the browser and weeks from Sunday.
@@ -51,10 +54,24 @@ An unknown `$foo_bar` is shown as "Foo bar"; PostHog shows it raw.
 
 **insights**
 - Pass `eventNames` to the filters of the whole insight, and `withExact` to its date picker. `email_addresses` can be added to `SOURCES`.
+- `BreakdownType` has `element` now. The server splits by `text`, `href` and `tag_name`, not by `selector`: pass
+  `accept={({ group, value }) => group !== 'elements' || value !== 'selector'}` to the picker of breakdowns.
 - The server names events raw in its results: use `eventLabel` in legends and tables.
 
 **replay**
 - `resolveDate` in `features/replay/filters.ts` reads a time without a zone as the time of the browser, not of the project.
+
+**errors**
+- The box to search in on the list of issues writes its text into the address when the page opens. The filters are safe from that now, but the box stays
+  empty while the remembered text counts. `useSearchText` of `lib/search-text.ts` keeps both the same; it can replace `useState`, `useSettled` and the
+  effect there, and in every page that has the same three.
+- `errors/wide-dialog.tsx` can become `<Dialog size="xl" fillHeight>`.
+
+**web**: `web-analytics/wide-dialog.tsx` can become `<Dialog size="xl">`.
+
+**ai**: `size="xl"` for the panel of a trace, 1,120 px at the start.
+
+**people**: `accept={({ group, groupTypeIndex }) => group !== 'group_properties' || groupTypeIndex === index}` on the `FilterBar` of the lists of groups.
 
 **All lanes with a date picker**
 - It offers the time of day now. A page whose server takes only days passes `withTime={false}`.
@@ -74,7 +91,11 @@ An unknown `$foo_bar` is shown as "Foo bar"; PostHog shows it raw.
   at once, so while a page has a shortcut `s`, lines that begin with `s` do not work there.
 - `TaxonomicGroup`: `email_addresses`, `flags`. `TaxonomicItem`: `propertyType`. `name` is the raw name; use `labels.ts` to show it. The value of a
   flag in an event is `$feature/<key>`.
-- `TaxonomicPicker`: `teamId`, `defaultOpen`, `onOpenChange`, `align`, `accept`. `FilterBar`: `teamId`. It only ever gives finished filters.
+- `TaxonomicPicker`: `teamId`, `defaultOpen`, `onOpenChange`, `align`, `accept`. `FilterBar`: `teamId`, `accept`. It only ever gives finished filters.
+- `accept` is a function that gets the item, or a list of values that are fine. In `FilterBar` it also counts when a chip gets another property.
+- `Dialog`: `size="xl"` (100rem) and `fillHeight`. `SidePanel`: `size="xl"`. `MultiCombobox`: `refresh`.
+- `useListMemory` keeps the filters when a link outside of `<main>` opens the same page again. `reopen(path)` is for menus that go there by themselves.
+  A link inside of the page to its bare address still clears. New: `useSearchText`.
 - `filterOf(item)` and `itemOf(filter)` go from one to the other.
 - `PropertyFilterEditor`: `eventNames`, and `INSIGHT_TYPES` for its `types`. `KeyPicker`: `eventNames`, `withShortcuts`.
 - `DateRangePicker`: `withTime`, `withExact`, `size`. `DateRange`: `explicitDate`.
