@@ -27,8 +27,6 @@ interface ShellState {
   entries: FolderEntry[]
   invites: OwnInvite[]
   reminders: Reminder[]
-  /** By project. */
-  members: Map<number, { user: { uuid: string; name: string; email: string }; is_admin: boolean }[]>
   nextId: number
 }
 
@@ -45,7 +43,6 @@ export const shell = mockState(
     ],
     invites: [],
     reminders: [],
-    members: new Map(),
     nextId: 1000,
   }),
 )
@@ -55,17 +52,6 @@ const isIn = (path: string, folder: string) => path === folder || path.startsWit
 
 export const mock: MockFeature = (world) => {
   const state = shell(world)
-  const people = [
-    { uuid: world.user.uuid, name: world.user.name, email: world.user.email },
-    { uuid: 'u2', name: 'Kim Sample', email: 'kim@example.com' },
-    { uuid: 'u3', name: 'Alex Placeholder', email: 'alex@example.com' },
-  ]
-  const membersOf = (project: string | undefined) => {
-    const id = Number(project)
-    const members = state.members.get(id) ?? []
-    state.members.set(id, members)
-    return members
-  }
   const same = (a: Thing, b: Thing) => a.type === b.type && a.ref === b.ref
   const file = (item: Thing) => {
     const found = state.entries.find((entry) => entry.shortcut === null && same(entry, item))
@@ -198,19 +184,6 @@ export const mock: MockFeature = (world) => {
     },
     'DELETE /api/projects/:team/reminders/:id/': ({ params }) => {
       state.reminders = state.reminders.filter(({ id }) => id !== Number(params.id))
-    },
-
-    'GET /api/projects/:team/members/': ({ params }) => ({ results: membersOf(params.team) }),
-    'PUT /api/projects/:team/members/:user/': ({ params, body }) => {
-      const members = membersOf(params.team)
-      const known = members.find(({ user }) => user.uuid === params.user)
-      const user = people.find(({ uuid }) => uuid === params.user)
-      if (!user) throw fail(404, 'not_found', 'Not found.')
-      if (known) known.is_admin = body.is_admin === true
-      else members.push({ user, is_admin: body.is_admin === true })
-    },
-    'DELETE /api/projects/:team/members/:user/': ({ params }) => {
-      state.members.set(Number(params.team), membersOf(params.team).filter(({ user }) => user.uuid !== params.user))
     },
   }
 }

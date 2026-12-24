@@ -80,9 +80,7 @@ export function ConnectedAppsPage() {
       id: 'actions',
       header: '',
       cell: (app) => (
-        <IconButton label={`Revoke ${app.name}`} onClick={() => setLeaving(app)}>
-          <Unplug size={14} aria-hidden />
-        </IconButton>
+        <IconButton label={`Revoke ${app.name}`} icon={<Unplug size={14} aria-hidden />} onClick={() => setLeaving(app)} />
       ),
     },
   ]

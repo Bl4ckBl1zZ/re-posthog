@@ -4,7 +4,7 @@ import type { FeatureNav } from '@/app/nav'
 
 export const nav: FeatureNav = {
   section: 'Data',
-  order: 60,
+  order: 50,
   items: [
     {
       label: 'Event definitions',
