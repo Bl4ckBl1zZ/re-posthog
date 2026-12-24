@@ -8,6 +8,9 @@ test('events arrive and can be opened', async ({ page, checkPage }) => {
   const counter = page.getByText(/events since/)
   await expect(counter).toHaveText(/^4\d events/)
   await checkPage('live')
+  // A cell that is too narrow for its button shows dots beside it.
+  const menu = page.getByRole('cell').filter({ has: page.getByRole('button', { name: 'More', exact: true }) }).first()
+  expect(await menu.evaluate((cell) => cell.scrollWidth - cell.clientWidth)).toBeLessThanOrEqual(0)
   const before = await counter.textContent()
   await expect(counter).not.toHaveText(before ?? '')
 

@@ -116,7 +116,7 @@ export function Player(props: PlayerProps) {
       {!isFull && bar}
       <Stage state={state} screen={screen} controller={controller} fills={fills || isFull} isInspecting={isInspecting} next={next} />
       {!isFull && drawer}
-      <div className={cx('flex flex-col gap-1 border-t border-line px-3 py-2', isBare && 'hidden')}>
+      <div className={cx('@container flex flex-col gap-1 border-t border-line px-3 py-2', isBare && 'hidden')}>
         <Timeline state={state} start={start} end={end} markers={markers} onSeek={(to) => controller.seek(to)} />
         <div className="flex flex-wrap items-center gap-x-1 gap-y-2">
           <IconButton label="Go to start" size="sm" icon={<ChevronFirst size={16} aria-hidden />} onClick={() => controller.seek(start)} />
@@ -186,7 +186,8 @@ export function Player(props: PlayerProps) {
               setPreferences({ skips: !skips })
             }}
           >
-            <span className="max-lg:hidden">Skip inactivity</span>
+            {/* Without the text, all controls stay on one line beside the inspector. */}
+            <span className={inspect ? '@max-4xl:hidden' : '@max-2xl:hidden'}>Skip inactivity</span>
           </Button>
           <IconButton
             label={outside ? 'Block pictures, fonts and styles from other servers' : 'Load pictures, fonts and styles from other servers'}

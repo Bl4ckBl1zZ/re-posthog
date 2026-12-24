@@ -65,6 +65,14 @@ test.describe(() => {
     await expect(page.getByText('€ 24.00')).toBeVisible()
     await page.keyboard.press('Space')
     await checkPage('replay-player')
+    if ((page.viewportSize()?.width ?? 0) > 1000) {
+      // All controls are on one line, also beside the inspector.
+      const middle = async (name: string) => {
+        const box = await page.getByRole('button', { name, exact: true }).boundingBox()
+        return box ? box.y + box.height / 2 : NaN
+      }
+      expect(Math.abs((await middle('Full screen (F)')) - (await middle('Go to start')))).toBeLessThan(3)
+    }
     await page.getByRole('tab', { name: 'Network' }).click()
     await checkPage('replay-network')
     await page.getByRole('button', { name: 'Expand' }).click()

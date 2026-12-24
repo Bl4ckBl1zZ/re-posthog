@@ -7,8 +7,8 @@ This page says what is new since [v0.1.1](release-v0.1.1.md), what changes for p
 
 ## Is it ready?
 
-**It is installed since 24 December 2026, 20:05 UTC**, from commit 384f107f, on the order of the owner. Two tests in a browser on a real server had
-not passed yet: many flags at once (a mistake in the test), and a real visit that is recorded and played (a slow machine is likely, not proven).
+**It is installed since 24 December 2026, 20:05 UTC**, from commit 384f107f, on the order of the owner. Two tests in a browser on a real server
+had not passed at that time. Both passed later the same day, without a change of the app, see [the tests of the web app](#tests-of-the-web-app).
 During the switch, all 120 requests to both addresses were answered, and the 11,886,893 events of the days before were all there. A backup was made
 right before. The way back is a restore of it with v0.1.1, see [below](#the-way-back-to-v011).
 
@@ -161,11 +161,10 @@ On 24 December 2026, on `95c4251f`, with x86-64, Chromium and made-up data only:
 | Pages in a browser on a fake server, wide and on a phone, light and dark | 704 passed, 20 skipped: they need a mouse or a wide screen, which a phone does not have |
 | In a browser on a real server | **123 of 125**, among them 215 addresses of all pages, wide and on a phone, without a failed request, an error or anything too wide |
 
-The two that failed did not run again, since the hours for it were used up:
+The two that failed ran again later that day, with nothing beside them, and passed. The app was not changed for it:
 
-- **Many flags at once:** a mistake of the new test. Such changes are only tested on the fake server, and in the tests of the API.
-- **A recording of a real visit** was still loading after 5 s, while other tests used all of the machine. The same test passed some hours before on an older commit, and the other tests that play recordings passed in this run.
-  That it was only slow is likely, and not proven.
+- **Many flags at once:** the failure was a mistake of the new test. It is corrected.
+- **A recording of a real visit** was still loading after 5 s, while other tests used all of the machine. Alone it passed 3 of 3 times.
 
 The first runs on a real server found four mistakes of the pages. All are fixed in `95c4251f`: web analytics was too wide on phones, the numbers of early access were old, warnings of an experiment stayed after a refresh,
 and the address of a new alert on logs led nowhere.
@@ -179,7 +178,6 @@ These have not run on v0.2.0:
 | The image for x86-64, and anything on a real ARM server | Never. The image for ARM64 passed its tests under emulation |
 | Long runs: a month of load, the budget of memory and CPU with 15 million events, `soak`, a million persons | On v0.1.1 or before, see [there](release-v0.1.1.md) |
 | Moving a whole project from PostHog | On v0.1.1 |
-| Tagging, archiving and deleting many flags at once, in a browser on a real server | Never. The new test looked for a wrong name and stopped at its first click. It is corrected, and has not run again |
 | An assistant that signs in to `/mcp` | Never |
 | Browsers other than Chromium, and mails that really arrive | Never |
 
@@ -214,5 +212,4 @@ Those of [v0.1.1](release-v0.1.1.md#known-limits) stay. In addition:
 
 ## Still open
 
-- **OPEN:** two tests in a browser must run again, see [the tests of the web app](#tests-of-the-web-app)
 - **OPEN:** the image for x86-64, and a tag. The file for ARM64 is in a draft of a release on GitHub, which only members of the repository see

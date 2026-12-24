@@ -352,7 +352,8 @@ export function DataTable<Row>({
       header: 'Actions',
       hideHeader: true,
       align: 'right',
-      width: '2.75rem',
+      // The button and the space around it. Tables of a fixed layout cut what is wider, and draw dots for it.
+      width: '3.125rem',
       cell: (row) => {
         const items = rowMenu(row)
         if (!items.some(Boolean)) return null
