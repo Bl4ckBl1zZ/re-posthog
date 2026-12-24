@@ -16,6 +16,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::edit::forget_deliveries;
 use crate::events::{Alone, Retry, TIMEOUT, parts, settle};
 use crate::sessions;
 use crate::work::detached_ids;
@@ -100,6 +101,11 @@ pub(crate) async fn delete_person_events(
     for _ in 0..MAX_ROUNDS {
         let found = find(context, &request, &uuids, &ids).await?;
         if found.is_empty() {
+            // Destinations that were behind when the person was deleted have noted them again.
+            let mut db = context.postgres.acquire().await?;
+            let until = Some(request.requested_at);
+            forget_deliveries(&mut db, request.team, &uuids, &ids, until).await?;
+            drop(db);
             sqlx::query(
                 // The other job may still need the ids.
                 "UPDATE person_deletions SET events_deleted_at = now(), distinct_ids = CASE

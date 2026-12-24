@@ -14,6 +14,7 @@ use app_core::persons::{
 use app_core::secrets::Secrets;
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
+use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::erase::{self, Request};
@@ -296,6 +297,7 @@ pub(crate) async fn remove(
         .bind(&ids)
         .execute(&mut *work.transaction)
         .await?;
+    forget_deliveries(&mut work.transaction, team, &gone, &distinct_ids, None).await?;
     forget_results(work, &gone.into_iter().collect()).await?;
 
     // The same ids can come back with another person, which must not be hidden by
@@ -310,6 +312,45 @@ pub(crate) async fn remove(
     }
     work.enqueue(outbox).await?;
     Ok(uuids)
+}
+
+/// Destinations keep who an event was from for some days, and for up to 30 days whose events are
+/// left out. What waits is still sent, as it reads the event when it is sent. `until`: only
+/// events up to this time, as somebody can have come back with the same id.
+pub(crate) async fn forget_deliveries(
+    db: &mut PgConnection,
+    team: TeamId,
+    persons: &[Uuid],
+    distinct_ids: &[String],
+    until: Option<DateTime<Utc>>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE destination_deliveries SET distinct_id = NULL
+         WHERE distinct_id = ANY($2) AND ($3::timestamptz IS NULL OR event_timestamp <= $3)
+             AND destination_id IN (SELECT id FROM destinations WHERE team_id = $1)",
+    )
+    .bind(team)
+    .bind(distinct_ids)
+    .bind(until)
+    .execute(&mut *db)
+    .await?;
+    // The keys are a person or, without one, a distinct id, and then perhaps a space and the name
+    // of an event. At worst one more event of somebody else is sent.
+    let persons: Vec<String> = persons.iter().map(Uuid::to_string).collect();
+    sqlx::query(
+        "DELETE FROM destination_masks m USING destinations d
+         WHERE d.id = m.destination_id AND d.team_id = $1
+             AND (left(m.key, 36) = ANY($2) OR m.key = ANY($3)
+                 OR m.key !~ '^[0-9a-f]{8}-[0-9a-f-]{27}'
+                     AND EXISTS (SELECT FROM unnest($3::text[]) AS own (id)
+                         WHERE starts_with(m.key, own.id || ' ')))",
+    )
+    .bind(team)
+    .bind(persons)
+    .bind(distinct_ids)
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 /// The results of the last batch have the properties of its persons.

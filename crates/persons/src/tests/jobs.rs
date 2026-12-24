@@ -181,6 +181,100 @@ async fn events_of_deleted_persons() {
 }
 
 #[tokio::test]
+async fn destinations_forget_deleted_persons() {
+    let setup = Setup::new().await;
+    let _alone = setup.clickhouse_alone().await;
+    let team = setup.team();
+    let changes = vec![
+        merge("p@example.com", 1, "anon", MergeKind::Safe),
+        change("other", 2, json!({})),
+    ];
+    setup.apply(changes).await;
+    let pool = &setup.context.postgres;
+    let destination: Uuid = sqlx::query_scalar(
+        "INSERT INTO destinations (team_id, name, template_id) VALUES ($1, 'x', 'webhook')
+         RETURNING id",
+    )
+    .bind(team)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let deliver = async |id: &str, at: DateTime<Utc>| {
+        sqlx::query(
+            "INSERT INTO destination_deliveries
+                 (destination_id, event_uuid, event, event_timestamp, distinct_id, status)
+             VALUES ($1, gen_random_uuid(), 'paid', $2, $3, 'sent')",
+        )
+        .bind(destination)
+        .bind(at)
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    };
+    let kept = async || -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT distinct_id FROM destination_deliveries
+             WHERE destination_id = $1 AND distinct_id IS NOT NULL ORDER BY distinct_id",
+        )
+        .bind(destination)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    };
+    let before = Utc::now() - TimeDelta::hours(1);
+    for id in ["p@example.com", "anon", "other"] {
+        deliver(id, before).await;
+    }
+    let person = person_uuid(team, "p@example.com");
+    let other = person_uuid(team, "other");
+    let keys = [
+        person.to_string(),
+        format!("{person} paid"),
+        "p@example.com".into(),
+        "anon paid".into(),
+        String::new(),
+        format!("{other} paid"),
+        "another paid".into(),
+    ];
+    sqlx::query(
+        "INSERT INTO destination_masks (destination_id, key, until)
+         SELECT $1, key, now() + interval '30 days' FROM unnest($2::text[]) AS key",
+    )
+    .bind(destination)
+    .bind(&keys[..])
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let chosen = Selection::DistinctIds(vec!["anon".into()]);
+    edit::delete(&setup.context, &setup.access(team), chosen, EVENTS)
+        .await
+        .unwrap();
+    assert_eq!(kept().await, ["other"]);
+    let left: Vec<String> = sqlx::query_scalar(
+        "SELECT key FROM destination_masks WHERE destination_id = $1 ORDER BY key COLLATE \"C\"",
+    )
+    .bind(destination)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let mut expected = keys[4..].to_vec();
+    expected.sort();
+    assert_eq!(left, expected);
+
+    // One that was read late, and one of somebody who came back.
+    deliver("anon", before).await;
+    deliver("p@example.com", Utc::now() + TimeDelta::hours(1)).await;
+    erase_all(&setup).await;
+    assert_eq!(kept().await, ["other", "p@example.com"]);
+    let all = "SELECT count(*) FROM destination_deliveries WHERE destination_id IN
+        (SELECT id FROM destinations WHERE team_id = $1)";
+    assert_eq!(setup.number(all).await, 5);
+    setup.finish().await;
+}
+
+#[tokio::test]
 async fn recordings_of_deleted_persons() {
     let setup = Setup::new().await;
     let _alone = setup.clickhouse_alone().await;
