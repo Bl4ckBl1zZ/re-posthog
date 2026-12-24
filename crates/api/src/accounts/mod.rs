@@ -48,7 +48,7 @@ pub use app_core::mail;
 use app_core::password::Hasher;
 use clock::{Clock, RealClock};
 pub(crate) use http::body_limit;
-pub use http::{check_large, remember_peer};
+pub use http::{check_large, no_session_for_parts, remember_peer};
 pub use keys::SCOPE_OBJECTS;
 use limits::{Limits, Place, Queues, Running};
 pub use login::{make_instance_admin, reset_link};

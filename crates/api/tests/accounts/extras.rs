@@ -465,6 +465,86 @@ async fn a_server_key_is_changed_and_renewed() {
     };
     assert_eq!(ask(&made).await.status, 401);
     assert_ne!(ask(&new).await.status, 401);
+    // Who made it, and when it got its new value.
+    assert_eq!(made["created_by"]["uuid"], json!(owner.uuid));
+    assert_eq!(new["created_by"], made["created_by"]);
+    assert_eq!(made["last_rolled_at"], Value::Null);
+    assert!(new["last_rolled_at"].is_string());
+
+    // It ends by itself, and is still in the list.
+    let soon = json!({ "expires_at": "2999-01-01T00:00:00Z" });
+    let changed = server.call(&owner.cookie, "PATCH", &one, soon).await;
+    let changed = changed.expect(200).body;
+    assert_eq!(changed["expires_at"], "2999-01-01T00:00:00Z");
+    assert_eq!(changed["label"], "b");
+    assert_ne!(ask(&new).await.status, 401);
+    let past = json!({ "label": "c", "expires_at": "2020-01-01T00:00:00Z" });
+    let refused = server.call(&owner.cookie, "PATCH", &one, past.clone());
+    assert_eq!(refused.await.expect(400).body["attr"], "expires_at");
+    let refused = server.post(&owner.cookie, &path, past).await.expect(400);
+    assert_eq!(refused.body["attr"], "expires_at");
+    sqlx::query("UPDATE team_secret_keys SET expires_at = now() - interval '1 second' WHERE id = $1::text::uuid")
+        .bind(made["id"].as_str().unwrap())
+        .execute(&server.pool)
+        .await
+        .unwrap();
+    assert_eq!(ask(&new).await.status, 401);
+    let list = server.get(&owner.cookie, &path).await.expect(200).body;
+    let row = list.as_array().unwrap().iter();
+    let row = row.filter(|row| row["id"] == made["id"]);
+    assert_eq!(row.count(), 1);
+    // Another change leaves the end as it is, and null takes it away.
+    let label = json!({ "label": "d" });
+    let changed = server.call(&owner.cookie, "PATCH", &one, label).await;
+    assert!(changed.expect(200).body["expires_at"].is_string());
+    let never = json!({ "expires_at": null });
+    let changed = server.call(&owner.cookie, "PATCH", &one, never).await;
+    assert_eq!(changed.expect(200).body["expires_at"], Value::Null);
+    assert_ne!(ask(&new).await.status, 401);
+
+    // Who has left is not named.
+    let other = server.member(organization, 15).await;
+    sqlx::query("DELETE FROM organization_members WHERE user_id = $1")
+        .bind(owner.id)
+        .execute(&server.pool)
+        .await
+        .unwrap();
+    let list = server.get(&other.cookie, &path).await.expect(200).body;
+    assert_eq!(list[0]["created_by"], Value::Null);
+}
+
+/// A recorded page can name any address of this server as its picture.
+#[tokio::test]
+async fn pictures_and_styles_are_not_asked_for_as_a_person() {
+    let server = Server::new(false).await;
+    let organization = server.organization().await;
+    let owner = server.member(organization, 15).await;
+    let ask = async |path: &str, kind: Option<&str>| {
+        let mut request = axum::http::Request::get(path);
+        for (name, value) in &owner.cookie.headers() {
+            request = request.header(name, value);
+        }
+        if let Some(kind) = kind {
+            request = request.header("sec-fetch-dest", kind);
+        }
+        let request = request.body(axum::body::Body::empty()).unwrap();
+        server.send(request).await.status.as_u16()
+    };
+    for (kind, status) in [
+        (None, 200),
+        (Some("empty"), 200),
+        (Some("document"), 200),
+        (Some("image"), 401),
+        (Some("style"), 401),
+        (Some("font"), 401),
+        (Some("iframe"), 401),
+        (Some("video"), 401),
+    ] {
+        assert_eq!(ask("/api/projects/", kind).await, status, "{kind:?}");
+    }
+    // Only those of people, organisations and projects are meant to be shown so. It has none.
+    assert_eq!(ask("/api/users/@me/picture/", Some("image")).await, 404);
+    assert_eq!(ask("/api/users/@me/picture", Some("image")).await, 404);
 }
 
 #[tokio::test]

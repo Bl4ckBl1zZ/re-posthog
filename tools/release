@@ -38,6 +38,8 @@ if [[ ${1:-} == --push ]]; then
   [[ $month == "$(date -u +%Y-%m)" || $month == "$(date -u -d "$(date -u +%Y-%m-15) -1 month" +%Y-%m)" ]] ||
     { echo "the places of addresses are of $month. Run tools/release --places, commit, and build again" >&2; exit 1; }
   image=$2 tag=${2##*:}
+  version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+  [[ $tag == "v$version" ]] || { echo "the program calls itself $version: change it in Cargo.toml, Cargo.lock and web/openapi.json before the tag $tag" >&2; exit 1; }
   about() { docker image inspect -f "$2" "$1" 2> /dev/null; }
   # The images must be those of the version, so that its files and its program belong together.
   commit=$(git rev-parse -q --verify "refs/tags/$tag^{commit}") || { echo "there is no tag $tag here" >&2; exit 1; }

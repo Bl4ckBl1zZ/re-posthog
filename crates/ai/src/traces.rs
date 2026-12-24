@@ -47,12 +47,14 @@ pub fn routes() -> OpenApiRouter<Context> {
         .routes(routes!(users))
         .routes(routes!(errors))
         .routes(routes!(tools))
+        .routes(routes!(tool_order))
         .routes(routes!(previews))
         .route(&format!("{base}/events"), get(events))
         .route(&format!("{base}/sessions"), get(sessions))
         .route(&format!("{base}/users"), get(users))
         .route(&format!("{base}/errors"), get(errors))
         .route(&format!("{base}/tools"), get(tools))
+        .route(&format!("{base}/tools/order"), get(tool_order))
         .route(&format!("{base}/previews"), get(previews))
         .route(&format!("{base}/overview"), get(overview))
         .route(&format!("{base}/traces"), get(traces))
@@ -1427,6 +1429,61 @@ async fn tools(
     );
     let (results, has_more) = cut(range.rows(&context, sql).await?, limit);
     Ok(Json(AiToolPage { results, has_more }))
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+struct AiToolStep {
+    /// Null: `after` is the first tool of the trace.
+    before: Option<String>,
+    /// Null: `before` is the last tool of the trace.
+    after: Option<String>,
+    /// How often the one came right after the other.
+    count: u64,
+    traces: u64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct AiToolOrder {
+    results: Vec<AiToolStep>,
+    has_more: bool,
+}
+
+/// Which tool models asked for after which, in traces, the most frequent first. Tools in one
+/// answer count in the order in which the model named them. With `tool`, only the steps to it
+/// and from it.
+#[utoipa::path(get, path = "/api/projects/{team_id}/ai/tools/order/",
+    operation_id = "listAiToolOrder", params(("team_id" = i64, Path), ListFilters),
+    responses((status = 200, body = AiToolOrder), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 404, body = ErrorBody)))]
+async fn tool_order(
+    State(context): State<Context>,
+    Path(team): Path<String>,
+    filters: Result<Query<ListFilters>, QueryRejection>,
+    headers: HeaderMap,
+) -> Result<Json<AiToolOrder>, ApiError> {
+    let access = access(&context, &headers, &team).await?;
+    let columns = ["count", "traces"];
+    let (mut range, tail, limit) = listed(&context, &access, query(filters)?, &columns).await?;
+    // The calls of other tools are needed too, to know what was before and after.
+    let tool = std::mem::take(&mut range.tool);
+    let condition = range.condition();
+    range.tool = tool;
+    let sql = format!(
+        "SELECT nullIf(step.1, '') AS before, nullIf(step.2, '') AS after, \
+             concat(step.1, '\n', step.2) AS key, \
+             count() AS count, uniqExact(trace) AS traces \
+         FROM (SELECT trace, arrayJoin(arrayZip(arrayPushFront(all, ''), arrayPushBack(all, ''))) AS step \
+             FROM (SELECT trace, arrayFlatten(arrayMap(call -> call.3, \
+                     arraySort(groupArray(10000)((at, uuid, names))))) AS all \
+                 FROM (SELECT ai_trace_id AS trace, events.timestamp AS at, uuid, {TOOLS} AS names \
+                     FROM events FINAL WHERE {condition} AND event = '$ai_generation' \
+                         AND ai_trace_id != '' AND notEmpty(names)) \
+                 GROUP BY trace)) \
+         WHERE {{tool:String}} = '' OR step.1 = {{tool:String}} OR step.2 = {{tool:String}} \
+         GROUP BY step {tail}"
+    );
+    let (results, has_more) = cut(range.rows(&context, sql).await?, limit);
+    Ok(Json(AiToolOrder { results, has_more }))
 }
 
 const MAX_PREVIEWS: usize = 200;

@@ -164,10 +164,12 @@ fn function(mut one: Value) -> Value {
     one
 }
 
-/// The other way round. A plain value is taken as well.
 /// What our own test takes. Without an event it takes the newest that fits.
 fn a_try(saved: &Value, body: &Value) -> Value {
-    let mut test = Value::from(only(saved, &["id", "template_id", "inputs", "filters"]));
+    let mut test = Value::from(only(
+        saved,
+        &["id", "template_id", "inputs", "filters", "mappings"],
+    ));
     let changed = given(&body["configuration"]);
     for name in ["inputs", "filters"] {
         if changed[name].is_object() {
@@ -234,6 +236,7 @@ fn tried(result: &Value) -> Value {
     })
 }
 
+/// The other way round. A plain value is taken as well.
 fn given(body: &Value) -> Value {
     let fields = ["name", "description", "template_id", "filters", "enabled"];
     let mut out = only(body, &fields);

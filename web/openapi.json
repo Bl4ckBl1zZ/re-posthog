@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "0.1.0"
+    "version": "0.2.2"
   },
   "paths": {
     "/_health": {
@@ -219,7 +219,7 @@
         "tags": [
           "api keys"
         ],
-        "summary": "Secret keys of the environment that still work. Needs an admin of the project.",
+        "summary": "Secret keys of the environment that are not revoked, also expired ones. Needs an admin of\nthe project.",
         "operationId": "listSecretKeys",
         "parameters": [
           {
@@ -408,7 +408,7 @@
         "tags": [
           "api keys"
         ],
-        "summary": "Gives the key a new value. The old one stops working at once. Needs an admin of the project\nwith a session.",
+        "summary": "Gives the key a new value. The old one stops working at once. When it expires stays as it\nis. Needs an admin of the project with a session.",
         "operationId": "rollSecretKey",
         "parameters": [
           {
@@ -6582,6 +6582,177 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AiToolPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/ai/tools/order/": {
+      "get": {
+        "summary": "Which tool models asked for after which, in traces, the most frequent first. Tools in one\nanswer count in the order in which the model named them. With `tool`, only the steps to it\nand from it.",
+        "operationId": "listAiToolOrder",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "date_from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "date_to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "model",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "user",
+            "in": "query",
+            "description": "Distinct id.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filter_test_accounts",
+            "in": "query",
+            "description": "Without the project's own people, as its filter for test accounts says.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "errors",
+            "in": "query",
+            "description": "Only with an error.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "properties",
+            "in": "query",
+            "description": "Property filters as in insights, as JSON: `[{\"key\": \"plan\", \"value\": [\"pro\"],\n\"operator\": \"exact\", \"type\": \"person\"}]`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "description": "Only with this error, as the list of errors writes it.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tool",
+            "in": "query",
+            "description": "Only where a model asked for this tool.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "One of the numbers or times of a row. The largest come first.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ascending",
+            "in": "query",
+            "description": "The smallest first.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiToolOrder"
                 }
               }
             }
@@ -27641,7 +27812,7 @@
           {
             "name": "match",
             "in": "query",
-            "description": "`any`: one of these is enough: `url`, `console_errors_min`, `console_levels`,\n`console_text`, `click_count_min`, `keypress_count_min`, `snapshot_source`, `events`,\n`event_filters`, `commented`, `comment_text` and `properties`. All others always count.",
+            "description": "`any`: one of these is enough: `url`, `console_errors_min`, `console_levels`,\n`console_text`, `click_count_min`, `keypress_count_min`, `mouse_activity_count_min`,\n`snapshot_source`, `events`, `event_filters`, `commented`, `comment_text` and\n`properties`. All others always count.",
             "required": false,
             "schema": {
               "type": "string",
@@ -27711,6 +27882,17 @@
           {
             "name": "keypress_count_min",
             "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "mouse_activity_count_min",
+            "in": "query",
+            "description": "Moves of the mouse or a finger and clicks, as in `mouse_activity_count`.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -35317,6 +35499,24 @@
           }
         }
       },
+      "AiToolOrder": {
+        "type": "object",
+        "required": [
+          "results",
+          "has_more"
+        ],
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AiToolStep"
+            }
+          }
+        }
+      },
       "AiToolPage": {
         "type": "object",
         "required": [
@@ -35332,6 +35532,40 @@
             "items": {
               "$ref": "#/components/schemas/AiTool"
             }
+          }
+        }
+      },
+      "AiToolStep": {
+        "type": "object",
+        "required": [
+          "count",
+          "traces"
+        ],
+        "properties": {
+          "after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null: `before` is the last tool of the trace."
+          },
+          "before": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null: `after` is the first tool of the trace."
+          },
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How often the one came right after the other.",
+            "minimum": 0
+          },
+          "traces": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -38299,6 +38533,13 @@
           "label"
         ],
         "properties": {
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
           "label": {
             "type": "string"
           },
@@ -38864,6 +39105,17 @@
             ],
             "description": "All of them. A secret that is absent or `{\"secret\": true}` stays, and null\nremoves it."
           },
+          "mappings": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/Mapping"
+            },
+            "description": "All of them.",
+            "default": null
+          },
           "masking": {
             "oneOf": [
               {
@@ -38916,6 +39168,12 @@
           "inputs": {
             "type": "object"
           },
+          "mappings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Mapping"
+            }
+          },
           "pretend": {
             "type": "boolean",
             "description": "Only says what would be sent."
@@ -38934,6 +39192,7 @@
           "template_id",
           "inputs",
           "filters",
+          "mappings",
           "enabled",
           "failures",
           "created_at",
@@ -38997,6 +39256,13 @@
               "$ref": "#/components/schemas/DayCount"
             },
             "description": "Only in the list, where each row has a small chart."
+          },
+          "mappings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Mapping"
+            },
+            "description": "Another content for some of the events. The first that fits counts."
           },
           "masking": {
             "oneOf": [
@@ -43683,6 +43949,23 @@
           }
         }
       },
+      "Mapping": {
+        "type": "object",
+        "description": "Another content for some of the events.",
+        "required": [
+          "inputs"
+        ],
+        "properties": {
+          "filters": {
+            "type": "object",
+            "description": "Which of the events that the destination is for: `events`, `actions`, `properties` and\n`filter_test_accounts`, as in the filters of the destination."
+          },
+          "inputs": {
+            "type": "object",
+            "description": "In place of those of the destination. What is absent stays the same, and null is empty.\nNot the address, and nothing that is secret."
+          }
+        }
+      },
       "MarkViewed": {
         "type": "object",
         "required": [
@@ -43712,6 +43995,14 @@
         "properties": {
           "by": {
             "$ref": "#/components/schemas/By"
+          },
+          "events": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The next one is sent after so many events, also if the time is not over: of 250 events\nin the time with 100 here, the 1st, the 101st and the 201st. `null`: only the time counts."
           },
           "seconds": {
             "type": [
@@ -44278,6 +44569,13 @@
           },
           "inputs": {
             "type": "object"
+          },
+          "mappings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Mapping"
+            },
+            "description": "Another content for some of the events, at most 20. The first that fits counts."
           },
           "masking": {
             "oneOf": [
@@ -50660,6 +50958,25 @@
             "type": "string",
             "format": "date-time"
           },
+          "created_by": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UserBasic",
+                "description": "Null for old keys, and if the person has left the organisation."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "From then on it does not work. Null: it works until it is revoked."
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -50667,13 +50984,21 @@
           "label": {
             "type": "string"
           },
+          "last_rolled_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When it last got a new value."
+          },
           "last_used_at": {
             "type": [
               "string",
               "null"
             ],
             "format": "date-time",
-            "description": "Correct to the hour."
+            "description": "Correct to the hour. Null after a new value until that is used."
           },
           "mask_value": {
             "type": "string"
@@ -53845,6 +54170,14 @@
       "UpdateSecretKey": {
         "type": "object",
         "properties": {
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Null: does not expire."
+          },
           "label": {
             "type": [
               "string",

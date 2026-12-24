@@ -167,8 +167,9 @@ pub struct Filters {
     active_seconds_min: Option<f64>,
     active_seconds_max: Option<f64>,
     /// `any`: one of these is enough: `url`, `console_errors_min`, `console_levels`,
-    /// `console_text`, `click_count_min`, `keypress_count_min`, `snapshot_source`, `events`,
-    /// `event_filters`, `commented`, `comment_text` and `properties`. All others always count.
+    /// `console_text`, `click_count_min`, `keypress_count_min`, `mouse_activity_count_min`,
+    /// `snapshot_source`, `events`, `event_filters`, `commented`, `comment_text` and
+    /// `properties`. All others always count.
     #[serde(rename = "match")]
     #[param(inline)]
     matches: Match,
@@ -183,6 +184,8 @@ pub struct Filters {
     console_levels: Option<String>,
     click_count_min: Option<u64>,
     keypress_count_min: Option<u64>,
+    /// Moves of the mouse or a finger and clicks, as in `mouse_activity_count`.
+    mouse_activity_count_min: Option<u64>,
     /// `web` or `mobile`.
     snapshot_source: Option<String>,
     /// Leaves out what was watched.
@@ -584,6 +587,7 @@ async fn read_filters(
         ("errors_min", "errors", filters.console_errors_min),
         ("clicks_min", "clicks", filters.click_count_min),
         ("keys_min", "keypresses", filters.keypress_count_min),
+        ("mouse_min", "mouse", filters.mouse_activity_count_min),
     ] {
         if let Some(count) = count {
             sql.value(name, count);

@@ -67,6 +67,20 @@ pub async fn remember_peer(mut request: Request, next: Next) -> Response {
     PEER.scope(peer, next.run(request)).await
 }
 
+/// What pages load as a picture, a style, a frame and so on is never read as the person who is
+/// signed in, except for pictures of people. A recorded page can name any address, and is shown
+/// on this site, where the browser would send the session along. Our own pages ask with
+/// `fetch`, and a person opens a download as a document.
+pub async fn no_session_for_parts(mut request: Request, next: Next) -> Response {
+    let kind = request.headers().get("sec-fetch-dest");
+    let is_part = kind.is_some_and(|kind| !matches!(kind.as_bytes(), b"empty" | b"document"));
+    let path = request.uri().path();
+    if is_part && path.starts_with("/api/") && !path.trim_end_matches('/').ends_with("/picture") {
+        request.headers_mut().remove(header::COOKIE);
+    }
+    next.run(request).await
+}
+
 /// The largest body from someone who is not signed in and has no key.
 const STRANGER: usize = 64 * 1024;
 /// The largest body of forms that people fill in before they are signed in.

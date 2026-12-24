@@ -23,18 +23,19 @@ use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use crate::deliver::Plan;
+use crate::deliver::{Plan, contents};
 use crate::events::{self, Stored};
 use crate::filters::{self, Filter, FilterError, Members, unavailable};
 use crate::internal;
 use crate::mask::Masking;
-use crate::store::{COLUMNS, Destination, deliver_job, seal};
+use crate::store::{COLUMNS, Destination, Mapping, deliver_job, mappings, seal};
 use crate::templates::{self, Template};
 
 const SCOPE: &str = "hog_function";
 const TAG: &str = "destinations";
 const MOST: i64 = 200;
 const MAX_INPUTS: usize = 256 << 10;
+const MAX_MAPPINGS: usize = 20;
 
 pub fn routes() -> OpenApiRouter<Context> {
     let endpoints = [
@@ -200,6 +201,8 @@ pub struct DestinationView {
     filters: Value,
     /// Absent or null: it runs for each event.
     masking: Option<Masking>,
+    /// Another content for some of the events. The first that fits counts.
+    mappings: Vec<Mapping>,
     enabled: bool,
     /// Why it was switched off by itself.
     disabled_reason: Option<String>,
@@ -235,6 +238,7 @@ fn view(context: &Context, row: Destination, last_day: DeliveryCounts) -> Destin
         masking: row
             .masking
             .and_then(|masking| serde_json::from_value(masking).ok()),
+        mappings: mappings(&row.mappings),
         enabled: row.enabled,
         disabled_reason: row.disabled_reason,
         moved_note: row.moved_note,
@@ -380,6 +384,9 @@ struct NewDestination {
     #[serde(default)]
     #[schema(value_type = Option<Masking>)]
     masking: Value,
+    /// Another content for some of the events, at most 20. The first that fits counts.
+    #[serde(default)]
+    mappings: Vec<Mapping>,
     #[serde(default = "yes")]
     enabled: bool,
 }
@@ -404,6 +411,8 @@ struct DestinationChange {
     #[serde(deserialize_with = "given")]
     #[schema(value_type = Option<Masking>)]
     masking: Option<Value>,
+    /// All of them.
+    mappings: Option<Vec<Mapping>>,
     enabled: Option<bool>,
 }
 
@@ -499,6 +508,53 @@ async fn check_filters(
     })
 }
 
+/// Checks the contents for some of the events, and leaves out inputs that do not exist.
+async fn check_mappings(
+    context: &Context,
+    access: &TeamAccess,
+    template: &Template,
+    mut mappings: Vec<Mapping>,
+) -> Result<Vec<Mapping>, ApiError> {
+    if mappings.len() > MAX_MAPPINGS {
+        let detail = format!("At most {MAX_MAPPINGS} contents.");
+        return Err(ApiError::invalid("mappings", detail));
+    }
+    if json!(mappings).to_string().len() > MAX_INPUTS {
+        let detail = "The contents are longer than 256 KB.";
+        return Err(ApiError::invalid("mappings", detail));
+    }
+    for (place, mapping) in mappings.iter_mut().enumerate() {
+        let attr = |field: &str| format!("mappings.{place}.{field}");
+        let filter = check_filters(context, access, &mapping.filters).await;
+        filter.map_err(|error| match error {
+            ApiError::Invalid { detail, .. } => ApiError::invalid(&attr("filters"), detail),
+            error => error,
+        })?;
+        // Only what is given is checked: the rest is the same for all events.
+        let mut given = template.clone();
+        given
+            .inputs
+            .retain(|field| mapping.inputs.contains_key(field.key));
+        for field in &given.inputs {
+            // Or whoever may change this could send a secret to a server of their own.
+            if field.secret || field.key == "url" {
+                let detail = "This is the same for all events.";
+                return Err(ApiError::invalid(
+                    &attr(&format!("inputs.{}", field.key)),
+                    detail,
+                ));
+            }
+        }
+        let checked = given.check(&mapping.inputs, &context.config.network());
+        checked
+            .map_err(|(key, detail)| ApiError::invalid(&attr(&format!("inputs.{key}")), detail))?;
+        mapping
+            .inputs
+            .retain(|key, _| given.inputs.iter().any(|field| field.key == key));
+    }
+    Ok(mappings)
+}
+
 async fn has_room(context: &Context, team: TeamId) -> Result<(), ApiError> {
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM destinations WHERE team_id = $1 AND deleted_at IS NULL",
@@ -536,13 +592,14 @@ async fn create(
     let (inputs, secrets) = prepare(&context, &template, new.inputs, None)?;
     check_filters(&context, &access, &new.filters).await?;
     let masking = Masking::read(new.masking)?;
+    let mappings = check_mappings(&context, &access, &template, new.mappings).await?;
     has_room(&context, team).await?;
     let id = Uuid::new_v4();
     let mut transaction = context.postgres.begin().await?;
     sqlx::query(
         "INSERT INTO destinations (id, team_id, name, description, template_id, inputs,
-             secret_inputs, filters, enabled, created_by, masking)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+             secret_inputs, filters, enabled, created_by, masking, mappings)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
     )
     .bind(id)
     .bind(team)
@@ -555,6 +612,7 @@ async fn create(
     .bind(new.enabled)
     .bind(access.user_id)
     .bind(masking.map(|masking| json!(masking)))
+    .bind(json!(mappings))
     .execute(&mut *transaction)
     .await?;
     log(
@@ -603,6 +661,13 @@ async fn update(
         .await?;
     let old = find(&mut *transaction, team, id).await?;
     let name = change.name.as_deref().map(check_name).transpose()?;
+    let mappings = match change.mappings {
+        Some(new) => {
+            let template = template(&old.template_id)?;
+            Some(check_mappings(&context, &access, &template, new).await?)
+        }
+        None => None,
+    };
     let mut fields = vec![];
     let (mut inputs, mut secret_inputs) = (old.inputs.clone(), old.secret_inputs.clone());
     if let Some(new) = change.inputs {
@@ -617,6 +682,7 @@ async fn update(
         ("description", change.description.is_some()),
         ("filters", change.filters.is_some()),
         ("masking", masking.is_some()),
+        ("mappings", mappings.is_some()),
         ("enabled", change.enabled.is_some()),
     ] {
         if is_changed {
@@ -645,6 +711,7 @@ async fn update(
              failing_since = CASE WHEN $8 THEN NULL ELSE failing_since END,
              paused_until = CASE WHEN $8 OR $9 THEN NULL ELSE paused_until END,
              masking = CASE WHEN $10 THEN $11 ELSE masking END,
+             mappings = coalesce($12, mappings),
              updated_at = now()
          WHERE id = $1",
     )
@@ -660,6 +727,7 @@ async fn update(
     .bind(fields.contains(&"inputs"))
     .bind(masking.is_some())
     .bind(masking.flatten().map(|masking| json!(masking)))
+    .bind(mappings.map(|mappings| json!(mappings)))
     .execute(&mut *transaction)
     .await?;
     if is_switched_on {
@@ -713,8 +781,8 @@ async fn duplicate(
     let mut transaction = context.postgres.begin().await?;
     sqlx::query(
         "INSERT INTO destinations (id, team_id, name, description, template_id, inputs,
-             secret_inputs, filters, masking, enabled, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, false, $10)",
+             secret_inputs, filters, masking, enabled, created_by, mappings)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, false, $10, $11)",
     )
     .bind(new)
     .bind(team)
@@ -726,6 +794,7 @@ async fn duplicate(
     .bind(old.filters)
     .bind(old.masking)
     .bind(access.user_id)
+    .bind(old.mappings)
     .execute(&mut *transaction)
     .await?;
     let detail = json!({"copy_of": id});
@@ -983,6 +1052,8 @@ struct DestinationTest {
     #[serde(default)]
     #[schema(value_type = Object)]
     filters: Map<String, Value>,
+    #[serde(default)]
+    mappings: Vec<Mapping>,
     /// The newest one that fits the filters, if this is absent.
     event: Option<TestEvent>,
     /// Only says what would be sent.
@@ -1036,6 +1107,12 @@ async fn test(
     let (mut inputs, secrets) = prepare(&context, &template, input.inputs, old.as_ref())?;
     inputs.extend(secrets);
     let filter = check_filters(&context, &access, &input.filters).await?;
+    let mappings = check_mappings(&context, &access, &template, input.mappings).await?;
+    let contents = contents(&context, &access.team, mappings).await;
+    let contents = contents.map_err(|error| match error {
+        FilterError::Wrong(detail) => ApiError::invalid("mappings", detail),
+        FilterError::Database(error) => error,
+    })?;
 
     let (event, is_example) = match input.event {
         Some(event) => (events::Event::from(event).into(), false),
@@ -1058,6 +1135,7 @@ async fn test(
         title.clone(),
         template.clone(),
         masked(&template, &inputs),
+        contents.clone(),
     );
     let shown = shown.preview(&context, &event).await;
     let mut result = TestResult {
@@ -1087,7 +1165,7 @@ async fn test(
         result.ok = true;
         return Ok(Json(result));
     }
-    let plan = Plan::new(access.team.clone(), id, title, template, inputs);
+    let plan = Plan::new(access.team.clone(), id, title, template, inputs, contents);
     let outcome = plan.send(&context, &event).await;
     let outcome: Outcome = outcome.unwrap_or_else(|why| Failure::lasting(why).into());
     result.ok = outcome.error.is_none();

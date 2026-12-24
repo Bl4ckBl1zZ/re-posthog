@@ -1,5 +1,7 @@
 //! Sends deliveries. One job per destination, so that a slow one holds up only itself.
 
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
@@ -16,10 +18,10 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::events::{self, EventRef, Stored};
-use crate::filters::unavailable;
+use crate::events::{self, Event, EventRef, Stored};
+use crate::filters::{self, Filter, FilterError, unavailable};
 use crate::internal;
-use crate::store::{COLUMNS, DELIVER, Destination, deliver_job, switch_off};
+use crate::store::{COLUMNS, DELIVER, Destination, Mapping, deliver_job, mappings, switch_off};
 use crate::template;
 use crate::templates::{self, Template};
 
@@ -72,7 +74,29 @@ pub struct Plan {
     name: String,
     template: Template,
     inputs: Map<String, Value>,
+    contents: Vec<Content>,
     uses_groups: bool,
+}
+
+/// A [`Mapping`] that can be used.
+#[derive(Clone)]
+pub struct Content {
+    filter: Filter,
+    inputs: Map<String, Value>,
+}
+
+/// Those of a destination, with compiled filters.
+pub async fn contents(
+    context: &Context,
+    team: &Team,
+    mappings: Vec<Mapping>,
+) -> Result<Vec<Content>, FilterError> {
+    let mut contents = vec![];
+    for Mapping { filters, inputs } in mappings {
+        let filter = filters::for_team(context, team, &filters.into()).await?;
+        contents.push(Content { filter, inputs });
+    }
+    Ok(contents)
 }
 
 /// Why there is no message.
@@ -93,14 +117,18 @@ impl Plan {
         name: String,
         template: Template,
         inputs: Map<String, Value>,
+        contents: Vec<Content>,
     ) -> Self {
-        let uses_groups = inputs.values().any(|input| template::uses(input, "groups"));
+        let own = contents.iter().flat_map(|content| content.inputs.values());
+        let mut all = inputs.values().chain(own);
+        let uses_groups = all.any(|input| template::uses(input, "groups"));
         Self {
             team,
             id,
             name,
             template,
             inputs,
+            contents,
             uses_groups,
         }
     }
@@ -123,6 +151,31 @@ impl Plan {
         })
     }
 
+    /// What the first content that is for this event has, or all others.
+    async fn inputs_for(
+        &self,
+        context: &Context,
+        event: &Event,
+    ) -> Result<Cow<'_, Map<String, Value>>, ApiError> {
+        let cohorts: HashSet<i64> = self
+            .contents
+            .iter()
+            .flat_map(|content| content.filter.cohorts())
+            .collect();
+        let person = HashSet::from([event.person_id]);
+        let members = filters::members(context, self.team.id, &cohorts, &person).await?;
+        let mut contents = self.contents.iter();
+        let content = contents.find(|content| content.filter.matches(event, &members));
+        Ok(match content {
+            None => Cow::Borrowed(&self.inputs),
+            Some(content) => {
+                let mut inputs = self.inputs.clone();
+                inputs.extend(content.inputs.clone());
+                Cow::Owned(inputs)
+            }
+        })
+    }
+
     /// Nothing of the event is left as values after this.
     async fn message(&self, context: &Context, stored: &Stored) -> Result<Message, Unsent> {
         if stored.is_too_large() {
@@ -140,10 +193,15 @@ impl Plan {
             false => Map::new().into(),
         };
         let site = &context.config.public_url;
-        let globals = events::globals(site, &self.team, source, stored.read(), groups);
+        let event = stored.read();
+        let inputs = self.inputs_for(context, &event).await;
+        let inputs = inputs
+            .map_err(|_| Failure::temporary("The cohorts cannot be read now."))
+            .map_err(Unsent::Failed)?;
+        let globals = events::globals(site, &self.team, source, event, groups);
         // The same for each attempt, but another one for other destinations.
         let message_id = Uuid::new_v5(&self.id, stored.event.uuid.as_bytes()).to_string();
-        let message = self.template.message(&self.inputs, &globals, &message_id);
+        let message = self.template.message(&inputs, &globals, &message_id);
         message.map_err(|error| Unsent::Failed(Failure::lasting(error)))
     }
 }
@@ -216,7 +274,22 @@ async fn deliver(context: &Context, id: Uuid, stop: &CancellationToken) -> Resul
         Ok(inputs) => inputs,
         Err(why) => return switch_off(postgres, id, &why).await,
     };
-    let plan = Plan::new(team, id, destination.name.clone(), template, inputs);
+    let contents = match contents(context, &team, mappings(&destination.mappings)).await {
+        Ok(contents) => contents,
+        Err(FilterError::Wrong(why)) => {
+            let why = format!("The filters of a content do not work any more. {why}");
+            return switch_off(postgres, id, &why).await;
+        }
+        Err(FilterError::Database(error)) => return Err(error),
+    };
+    let plan = Plan::new(
+        team,
+        id,
+        destination.name.clone(),
+        template,
+        inputs,
+        contents,
+    );
 
     let started = Instant::now();
     let mut in_a_row = 0;

@@ -1292,6 +1292,131 @@ async fn once_for_each_person_in_an_hour() {
 }
 
 #[tokio::test]
+async fn again_after_so_many_events() {
+    let world = World::new().await;
+    let server = MockServer::start().await;
+    let mut hook = webhook(&server);
+    hook["masking"] = json!({"by": "all", "seconds": 3600, "events": 3});
+    let made = world.ok("POST", "destinations", hook).await;
+    assert_eq!(made["masking"]["events"], 3);
+    let mut reader = Reader::new(world.context.clone());
+    // The 1st, the 4th and the 7th, however they are put together.
+    for (names, sent) in [
+        (&["paid"][..], 1),
+        (&["paid"], 1),
+        (&["paid", "paid"], 2),
+        (&["paid", "paid", "paid"], 3),
+        (&["other"], 3),
+    ] {
+        world.send(names, true).await;
+        world.ingested().await;
+        reader.step(false).await.unwrap();
+        assert_eq!(world.statuses(&made["id"]).await.len(), sent);
+    }
+    // It counts again from the last one that was sent.
+    let left: i64 = sqlx::query_scalar(
+        "SELECT seen FROM destination_masks WHERE destination_id = $1::text::uuid",
+    )
+    .bind(made["id"].as_str().unwrap())
+    .fetch_one(&world.context.postgres)
+    .await
+    .unwrap();
+    assert_eq!(left, 1);
+}
+
+#[tokio::test]
+async fn some_events_have_another_content() {
+    let world = World::new().await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let mut hook = webhook(&server);
+    hook["filters"] = json!({"events": [{"id": "paid"}, {"id": "left"}, {"id": "came"}]});
+    hook["mappings"] = json!([
+        {"filters": {"events": [{"id": "paid", "properties": [
+            {"key": "plan", "type": "event", "operator": "exact", "value": ["pro"]}]}]},
+            "inputs": {"body": {"money": "{event.properties.plan}"}, "unknown": 1}},
+        {"filters": {"events": [{"id": "paid"}, {"id": "left"}]},
+            "inputs": {"body": {"other": "{event.event}"}}},
+    ]);
+    let made = world.ok("POST", "destinations", hook.clone()).await;
+    let inputs = &made["mappings"][0]["inputs"];
+    assert_eq!(
+        inputs,
+        &json!({"body": {"money": "{event.properties.plan}"}})
+    );
+    let mut reader = Reader::new(world.context.clone());
+    world.send_with(&["paid"], true, r#"{"plan":"pro"}"#).await;
+    world.send(&["paid", "left", "came"], true).await;
+    world.ingested().await;
+    reader.step(false).await.unwrap();
+    world.deliver(&made["id"]).await;
+    let requests = server.received_requests().await.unwrap();
+    // The rest of the inputs is the same for all.
+    assert!(requests.iter().all(|it| it.headers["x-key"] == "s3cret"));
+    let mut bodies: Vec<String> = requests
+        .iter()
+        .map(|it| String::from_utf8(it.body.clone()).unwrap())
+        .collect();
+    bodies.sort();
+    let expected = [
+        json!({"money": "pro"}),
+        json!({"other": "left"}),
+        json!({"other": "paid"}),
+        json!({"what": "came", "who": "Ann"}),
+    ];
+    let bodies: Vec<Value> = bodies
+        .iter()
+        .map(|it| serde_json::from_str(it).unwrap())
+        .collect();
+    assert_eq!(bodies, expected);
+
+    // A test shows the content of the event that is given.
+    let mut ask = hook.clone();
+    ask["pretend"] = json!(true);
+    ask["event"] = json!({"event": "left"});
+    let shown = world.ok("POST", "destinations/test", ask).await;
+    let body: Value = serde_json::from_str(shown["request"]["body"].as_str().unwrap()).unwrap();
+    assert_eq!(body, json!({"other": "left"}));
+
+    let path = format!("destinations/{}", made["id"].as_str().unwrap());
+    let renamed = world.ok("PATCH", &path, json!({"name": "b"})).await;
+    assert_eq!(renamed["mappings"], made["mappings"], "stays");
+    let copy = format!("{path}/duplicate");
+    let copy = world.ok("POST", &copy, Value::Null).await;
+    assert_eq!(copy["mappings"], made["mappings"]);
+    let who = format!("Test {}", world.team.id);
+    for (mapping, attr) in [
+        (
+            json!({"inputs": {"url": "https://other.example"}}),
+            "mappings.0.inputs.url",
+        ),
+        (
+            json!({"inputs": {"secret_headers": {"a": "b"}}}),
+            "mappings.0.inputs.secret_headers",
+        ),
+        (
+            json!({"inputs": {"body": "{event."}}),
+            "mappings.0.inputs.body",
+        ),
+        (
+            json!({"inputs": {}, "filters": {"events": "x"}}),
+            "mappings.0.filters",
+        ),
+    ] {
+        let change = json!({"mappings": [mapping]});
+        let (status, body) = world.call(&who, "PATCH", &path, change).await;
+        assert_eq!((status.as_u16(), &body["attr"]), (400, &json!(attr)));
+    }
+    let many = json!({"mappings": vec![json!({"inputs": {}}); 21]});
+    assert_eq!(world.call(&who, "PATCH", &path, many).await.0, 400);
+    let without = world.ok("PATCH", &path, json!({"mappings": []})).await;
+    assert_eq!(without["mappings"], json!([]));
+}
+
+#[tokio::test]
 async fn a_test_takes_the_event_that_is_given() {
     let world = World::new().await;
     let server = MockServer::start().await;

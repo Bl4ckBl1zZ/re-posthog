@@ -88,6 +88,12 @@ async fn filters() {
         ("click_count_min=1".into(), "ba"),
         ("click_count_min=2".into(), "b"),
         ("keypress_count_min=1".into(), ""),
+        ("mouse_activity_count_min=1".into(), "ba"),
+        ("mouse_activity_count_min=2".into(), "b"),
+        (
+            "match=any&mouse_activity_count_min=2&url=checkout".into(),
+            "cb",
+        ),
         ("snapshot_source=web".into(), "dcba"),
         ("snapshot_source=mobile".into(), ""),
         // One is enough, but what is no choice still counts.

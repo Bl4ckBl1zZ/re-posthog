@@ -58,6 +58,34 @@ async fn answers_say_whether_the_connection_ends() {
 }
 
 #[tokio::test]
+async fn errors_are_not_kept() {
+    let survey = format!("/external_surveys/{}", uuid::Uuid::nil());
+    let media = format!("/uploaded_media/{}", uuid::Uuid::nil());
+    for (method, path) in [
+        ("GET", "/assets/index-0000.js"),
+        ("HEAD", "/assets/index-0000.js"),
+        ("GET", "/static/nope.js"),
+        ("GET", "/static/1.2.3/nope.js"),
+        ("GET", "/array/phc_nobody/config.js"),
+        ("GET", "/array/phc_nobody/config"),
+        ("GET", "/site_app/1/x/y/"),
+        ("GET", media.as_str()),
+        ("GET", survey.as_str()),
+        ("GET", "/api/nope"),
+        ("POST", "/nope"),
+    ] {
+        let request = Request::builder().method(method).uri(path);
+        let request = request.body(Body::empty()).unwrap();
+        let server = app_api::router(Some(context()));
+        let response = server.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        let control = response.headers().get_all("cache-control");
+        let control: Vec<_> = control.iter().collect();
+        assert_eq!(control, ["no-store"], "{path}");
+    }
+}
+
+#[tokio::test]
 async fn api_and_sdk_paths_never_get_a_page() {
     for path in [
         "/api",

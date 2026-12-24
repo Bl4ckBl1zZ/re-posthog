@@ -312,6 +312,24 @@ async fn traces() {
         (&tool["tool"], &tool["calls"], &tool["alone"]),
         (&json!("read"), &json!(1), &json!(0.0))
     );
+    let order = api.get("ai/tools/order/").await;
+    let steps = order["results"].as_array().unwrap();
+    let step = |before: Value, after: Value| json!({"before": before, "after": after, "count": 1, "traces": 1});
+    for wanted in [
+        step(Value::Null, json!("search")),
+        step(json!("search"), json!("read")),
+        step(json!("read"), Value::Null),
+    ] {
+        assert!(steps.contains(&wanted), "{wanted} in {order}");
+    }
+    assert_eq!(steps.len(), 3);
+    let order = api
+        .get("ai/tools/order/?tool=search&sort=traces&limit=1")
+        .await;
+    assert_eq!(order["results"].as_array().unwrap().len(), 1);
+    assert_eq!(order["has_more"], true, "not the step from read to the end");
+    let none = api.get("ai/tools/order/?tool=none").await;
+    assert_eq!(none["results"], json!([]));
     let texts = api.get("ai/previews/?traces=[%22t1%22,%22t2%22]").await;
     assert_eq!(texts["results"].as_array().unwrap().len(), 2);
     assert_eq!(texts["results"][0]["input"], "Hi");
@@ -335,6 +353,7 @@ async fn traces() {
         "ai/users/",
         "ai/errors/",
         "ai/tools/",
+        "ai/tools/order/",
         "ai/previews/?traces=[%22t1%22]",
     ] {
         assert_eq!(

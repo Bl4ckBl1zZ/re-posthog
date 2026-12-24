@@ -22,6 +22,7 @@ use super::crypto::{key_hash, mask, random_token};
 use super::http::{Body, Ids, Service, nullable};
 use super::login::clean_name;
 use super::oauth;
+use super::organizations::UserBasic;
 
 const PERSONAL_KEY_PREFIX: &str = "phx_";
 /// Of one user. PostHog allows 10.
@@ -492,6 +493,24 @@ pub async fn roll_personal(
     finish(own, &id, "rolled", None, Some(key)).await
 }
 
+/// The columns of [`SecretKey`]. People who have left the organisation are not named.
+macro_rules! secret_keys {
+    ($before:literal, $after:literal) => {
+        concat!(
+            $before,
+            " id, label, mask_value, scopes, created_at, last_used_at, expires_at, last_rolled_at,
+                 (SELECT jsonb_build_object('uuid', u.uuid, 'name', u.name, 'email', u.email,
+                      'picture', u.picture)
+                  FROM teams t JOIN projects p ON p.id = t.project_id
+                  JOIN organization_members m ON m.organization_id = p.organization_id
+                  JOIN users u ON u.id = m.user_id
+                  WHERE t.id = team_secret_keys.team_id AND u.id = team_secret_keys.created_by)
+                 AS created_by ",
+            $after
+        )
+    };
+}
+
 #[derive(Serialize, ToSchema, sqlx::FromRow)]
 pub struct SecretKey {
     id: Uuid,
@@ -501,12 +520,20 @@ pub struct SecretKey {
     value: Option<String>,
     mask_value: String,
     scopes: Vec<String>,
+    /// Null for old keys, and if the person has left the organisation.
+    #[sqlx(json(nullable))]
+    created_by: Option<UserBasic>,
     created_at: DateTime<Utc>,
-    /// Correct to the hour.
+    /// Correct to the hour. Null after a new value until that is used.
     last_used_at: Option<DateTime<Utc>>,
+    /// When it last got a new value.
+    last_rolled_at: Option<DateTime<Utc>>,
+    /// From then on it does not work. Null: it works until it is revoked.
+    expires_at: Option<DateTime<Utc>>,
 }
 
-/// Secret keys of the environment that still work. Needs an admin of the project.
+/// Secret keys of the environment that are not revoked, also expired ones. Needs an admin of
+/// the project.
 #[utoipa::path(get, path = "/api/environments/{environment}/project_secret_api_keys/",
     operation_id = "listSecretKeys", tag = "api keys",
     params(("environment" = String, Path, description = "Id, or `@current`")),
@@ -518,11 +545,11 @@ pub async fn list_secret(
 ) -> Result<Json<Vec<SecretKey>>, ApiError> {
     let scope = Scope::read("project");
     let access = accounts.environment_access(&headers, &id, scope, Level::Admin);
-    let keys = sqlx::query_as(
-        "SELECT id, label, mask_value, scopes, created_at, last_used_at
-         FROM team_secret_keys WHERE team_id = $1 AND revoked_at IS NULL
-         ORDER BY created_at DESC, id",
-    )
+    let keys = sqlx::query_as(secret_keys!(
+        "SELECT",
+        "FROM team_secret_keys WHERE team_id = $1 AND revoked_at IS NULL
+         ORDER BY team_secret_keys.created_at DESC, id"
+    ))
     .bind(access.await?.0)
     .fetch_all(&accounts.pool)
     .await?;
@@ -534,6 +561,8 @@ pub struct CreateSecretKey {
     label: String,
     /// Default: `feature_flag:read`, for flag evaluation in server SDKs.
     scopes: Option<Vec<String>>,
+    #[serde(default)]
+    expires_at: Option<DateTime<Utc>>,
 }
 
 /// A key for servers. It belongs to the environment and stays when its creator
@@ -557,18 +586,22 @@ pub async fn create_secret(
     let default = || vec!["feature_flag:read".to_owned()];
     let scopes = input.scopes.unwrap_or_else(default);
     let scopes = check_scopes(scopes, |scope| TEAM_KEY_SCOPES.contains(&scope))?;
+    check_expiry(input.expires_at)?;
     let key = random_token(TEAM_KEY_PREFIX);
     let (mut db, reach) = accounts.change_project(reach, Hold::Changed).await?;
-    let mut new: SecretKey = sqlx::query_as(
-        "INSERT INTO team_secret_keys (team_id, label, secure_value, mask_value, scopes)
-         VALUES ($1, $2, $3, $4, $5)
-         RETURNING id, label, mask_value, scopes, created_at, last_used_at",
-    )
+    let mut new: SecretKey = sqlx::query_as(secret_keys!(
+        "INSERT INTO team_secret_keys (team_id, label, secure_value, mask_value, scopes,
+             created_by, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING",
+        ""
+    ))
     .bind(team)
     .bind(label)
     .bind(key_hash(&key))
     .bind(mask(&key))
     .bind(scopes)
+    .bind(reach.caller.user_id)
+    .bind(input.expires_at)
     .fetch_one(&mut *db)
     .await?;
     let detail = json!({ "name": new.label, "scopes": new.scopes });
@@ -584,6 +617,10 @@ pub async fn create_secret(
 pub struct UpdateSecretKey {
     label: Option<String>,
     scopes: Option<Vec<String>>,
+    /// Null: does not expire.
+    #[serde(default, deserialize_with = "nullable")]
+    #[schema(value_type = Option<DateTime<Utc>>)]
+    expires_at: Option<Option<DateTime<Utc>>>,
 }
 
 /// Changes only what is sent. Needs an admin of the project with a session.
@@ -607,29 +644,34 @@ pub async fn update_secret(
     let label = label.transpose()?;
     let check = |scopes| check_scopes(scopes, |scope| TEAM_KEY_SCOPES.contains(&scope));
     let scopes = input.scopes.map(check).transpose()?;
+    check_expiry(input.expires_at.flatten())?;
     let (mut db, reach) = accounts.change_project(reach, Hold::Changed).await?;
-    let old: Option<(String, Vec<String>)> = sqlx::query_as(
-        "SELECT label, scopes FROM team_secret_keys
+    let old: Option<(String, Vec<String>, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT label, scopes, expires_at FROM team_secret_keys
          WHERE id = $1 AND team_id = $2 AND revoked_at IS NULL",
     )
     .bind(key)
     .bind(team)
     .fetch_optional(&mut *db)
     .await?;
-    let (old_label, old_scopes) = old.ok_or(ApiError::NotFound)?;
-    let new: SecretKey = sqlx::query_as(
-        "UPDATE team_secret_keys SET label = coalesce($2, label), scopes = coalesce($3, scopes)
-         WHERE id = $1
-         RETURNING id, label, mask_value, scopes, created_at, last_used_at",
-    )
+    let (old_label, old_scopes, old_expiry) = old.ok_or(ApiError::NotFound)?;
+    let new: SecretKey = sqlx::query_as(secret_keys!(
+        "UPDATE team_secret_keys SET label = coalesce($2, label), scopes = coalesce($3, scopes),
+             expires_at = CASE WHEN $4 THEN $5 ELSE expires_at END
+         WHERE id = $1 RETURNING",
+        ""
+    ))
     .bind(key)
     .bind(label)
     .bind(scopes)
+    .bind(input.expires_at.is_some())
+    .bind(input.expires_at.flatten())
     .fetch_one(&mut *db)
     .await?;
     let changes: Vec<Value> = [
         change("label", &json!(old_label), &json!(new.label)),
         change("scopes", &json!(old_scopes), &json!(new.scopes)),
+        change("expires_at", &json!(old_expiry), &json!(new.expires_at)),
     ]
     .into_iter()
     .flatten()
@@ -642,8 +684,8 @@ pub async fn update_secret(
     Ok(Json(new))
 }
 
-/// Gives the key a new value. The old one stops working at once. Needs an admin of the project
-/// with a session.
+/// Gives the key a new value. The old one stops working at once. When it expires stays as it
+/// is. Needs an admin of the project with a session.
 #[utoipa::path(post,
     path = "/api/environments/{environment}/project_secret_api_keys/{key}/roll/",
     operation_id = "rollSecretKey", tag = "api keys",
@@ -661,11 +703,12 @@ pub async fn roll_secret(
     reach.caller.needs_session()?;
     let value = random_token(TEAM_KEY_PREFIX);
     let (mut db, reach) = accounts.change_project(reach, Hold::Changed).await?;
-    let new: Option<SecretKey> = sqlx::query_as(
-        "UPDATE team_secret_keys SET secure_value = $3, mask_value = $4, last_used_at = NULL
-         WHERE id = $1 AND team_id = $2 AND revoked_at IS NULL
-         RETURNING id, label, mask_value, scopes, created_at, last_used_at",
-    )
+    let new: Option<SecretKey> = sqlx::query_as(secret_keys!(
+        "UPDATE team_secret_keys SET secure_value = $3, mask_value = $4, last_used_at = NULL,
+             last_rolled_at = now()
+         WHERE id = $1 AND team_id = $2 AND revoked_at IS NULL RETURNING",
+        ""
+    ))
     .bind(key)
     .bind(team)
     .bind(key_hash(&value))

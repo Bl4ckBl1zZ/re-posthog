@@ -13,7 +13,7 @@ Of the 516 flows of [README.md](README.md) that differed from PostHog, 466 are d
 | 15 | Links to documentation, status page and changelog; a page of exports | Limit: those are PostHog's own. Files are made at once, so there is no list of them |
 | 23 | Passkeys, Google, GitHub, SSO | Owner |
 | 30 | Settings for data attributes, own bots, bounce rate, person "last seen", time of recalculation and smallest effect of experiments, usual look of surveys | Limit: the server does not use such values, so the switches would do nothing |
-| 35 | Expiry, "Created by" and "Last rolled" of the keys of a project | Small: the server does not store them |
+| 35 | Expiry, "Created by" and "Last rolled" of the keys of a project | Small: the server has it from v0.2.2 on, only the page is missing: [status/next.md](status/next.md) |
 | 39 | The activity log as an Excel file, and sending it to a destination | Small (Excel); owner (sending, a new kind of source) |
 
 ## 2-insights
@@ -40,7 +40,7 @@ Of the 516 flows of [README.md](README.md) that differed from PostHog, 466 are d
 
 | # | What is missing | Why |
 |---|---|---|
-| 9 | Filter recordings by mouse activity | Small: the number is stored, the list does not ask for it |
+| 9 | Filter recordings by mouse activity | Small: the server has it from v0.2.2 on, only the page is missing: [status/next.md](status/next.md) |
 | 28 | Clips, GIF and MP4 of a recording | Limit: no browser on the server. Picture and JSON are done |
 | 31 | Summaries of recordings by AI | Owner: assistant |
 | 32 | An issue in GitHub or Linear from a recording | Limit: no such connection |
@@ -68,7 +68,7 @@ Of the 516 flows of [README.md](README.md) that differed from PostHog, 466 are d
 |---|---|---|
 | 32 | Metrics made from logs | Owner: metrics are a product of their own |
 | 44 | Two flame graphs beside each other | Small to medium: a table with the changes is there |
-| 60 | The order in which tools are called | Small to medium |
+| 60 | The order in which tools are called | Small: the server has it from v0.2.2 on, only the page is missing: [status/next.md](status/next.md) |
 | 64 | Evaluations | Owner |
 | 65 | Playground | Owner |
 | 66 | Clusters | Owner: needs a model that groups texts |
@@ -77,7 +77,7 @@ Of the 516 flows of [README.md](README.md) that differed from PostHog, 466 are d
 | 77 | Sources, web scripts, managed migrations | Owner |
 | 83 | The number of events that filters left out of a destination | Limit: every event would have to be counted for every destination |
 | 84 | Inputs and logs of a delivery; a range of the chart by dragging | Choice (each event would be stored again); small (dragging) |
-| 85 | Another content for each event; "until N events" | Small to medium |
+| 85 | Another content for each event; "until N events" | Small: the server has it from v0.2.2 on, only the page is missing: [status/next.md](status/next.md) |
 | 87 | Batch exports of persons and sessions; other places than S3; the tab "Logs" | Owner: large |
 | 88 | Slack by signing in | Limit: needs a Slack app of ours |
 | 89 | The page of revenue | Owner: revenue analytics |

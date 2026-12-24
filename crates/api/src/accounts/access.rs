@@ -575,7 +575,8 @@ impl Accounts {
         let row: Option<TeamKeyRow> = sqlx::query_as(
             "SELECT k.id, k.team_id, k.scopes, k.last_used_at
              FROM team_secret_keys k JOIN live_teams live ON live.id = k.team_id
-             WHERE k.secure_value = $1 AND k.revoked_at IS NULL",
+             WHERE k.secure_value = $1 AND k.revoked_at IS NULL
+                 AND (k.expires_at IS NULL OR k.expires_at > now())",
         )
         .bind(key_hash(key))
         .fetch_optional(&self.pool)

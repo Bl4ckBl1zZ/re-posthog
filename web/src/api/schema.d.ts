@@ -88,7 +88,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Secret keys of the environment that still work. Needs an admin of the project. */
+        /**
+         * Secret keys of the environment that are not revoked, also expired ones. Needs an admin of
+         *     the project.
+         */
         get: operations["listSecretKeys"];
         put?: never;
         /**
@@ -130,8 +133,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Gives the key a new value. The old one stops working at once. Needs an admin of the project
-         *     with a session.
+         * Gives the key a new value. The old one stops working at once. When it expires stays as it
+         *     is. Needs an admin of the project with a session.
          */
         post: operations["rollSecretKey"];
         delete?: never;
@@ -1380,6 +1383,27 @@ export interface paths {
         };
         /** Tools that models asked for, the most used first. */
         get: operations["listAiTools"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/ai/tools/order/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Which tool models asked for after which, in traces, the most frequent first. Tools in one
+         *     answer count in the order in which the model named them. With `tool`, only the steps to it
+         *     and from it.
+         */
+        get: operations["listAiToolOrder"];
         put?: never;
         post?: never;
         delete?: never;
@@ -7254,9 +7278,26 @@ export interface components {
             /** Format: int64 */
             users: number;
         };
+        AiToolOrder: {
+            has_more: boolean;
+            results: components["schemas"]["AiToolStep"][];
+        };
         AiToolPage: {
             has_more: boolean;
             results: components["schemas"]["AiTool"][];
+        };
+        AiToolStep: {
+            /** @description Null: `before` is the last tool of the trace. */
+            after?: string | null;
+            /** @description Null: `after` is the first tool of the trace. */
+            before?: string | null;
+            /**
+             * Format: int64
+             * @description How often the one came right after the other.
+             */
+            count: number;
+            /** Format: int64 */
+            traces: number;
         };
         AiUser: {
             /**
@@ -8281,6 +8322,8 @@ export interface components {
             name: string;
         };
         CreateSecretKey: {
+            /** Format: date-time */
+            expires_at?: string | null;
             label: string;
             /** @description Default: `feature_flag:read`, for flag evaluation in server SDKs. */
             scopes?: string[] | null;
@@ -8473,6 +8516,11 @@ export interface components {
              *     removes it.
              */
             inputs?: Record<string, never> | null;
+            /**
+             * @description All of them.
+             * @default null
+             */
+            mappings: components["schemas"]["Mapping"][] | null;
             /** @default null */
             masking: components["schemas"]["Masking"] | null;
             /** @default null */
@@ -8487,6 +8535,7 @@ export interface components {
              */
             id?: string | null;
             inputs?: Record<string, never>;
+            mappings?: components["schemas"]["Mapping"][];
             /** @description Only says what would be sent. */
             pretend?: boolean;
             template_id: string;
@@ -8515,6 +8564,8 @@ export interface components {
             last_day: components["schemas"]["DeliveryCounts"];
             /** @description Only in the list, where each row has a small chart. */
             last_week?: components["schemas"]["DayCount"][];
+            /** @description Another content for some of the events. The first that fits counts. */
+            mappings: components["schemas"]["Mapping"][];
             masking?: components["schemas"]["Masking"] | null;
             /** @description Why one that was moved from PostHog is off, and what to do. */
             moved_note?: string | null;
@@ -10105,6 +10156,19 @@ export interface components {
             /** @description 1 to 500. */
             session_recording_ids: string[];
         };
+        /** @description Another content for some of the events. */
+        Mapping: {
+            /**
+             * @description Which of the events that the destination is for: `events`, `actions`, `properties` and
+             *     `filter_test_accounts`, as in the filters of the destination.
+             */
+            filters?: Record<string, never>;
+            /**
+             * @description In place of those of the destination. What is absent stays the same, and null is empty.
+             *     Not the address, and nothing that is secret.
+             */
+            inputs: Record<string, never>;
+        };
         MarkViewed: {
             /** @description 1 to 1000. */
             session_recording_ids: string[];
@@ -10113,6 +10177,12 @@ export interface components {
         };
         Masking: {
             by: components["schemas"]["By"];
+            /**
+             * Format: int64
+             * @description The next one is sent after so many events, also if the time is not over: of 250 events
+             *     in the time with 100 here, the 1st, the 101st and the 201st. `null`: only the time counts.
+             */
+            events?: number | null;
             /**
              * Format: int64
              * @description From the first event on. `null`: until the end of the day in UTC.
@@ -10326,6 +10396,8 @@ export interface components {
             /** @description PostHog's format: `events`, `actions`, `properties`, `filter_test_accounts`. */
             filters?: Record<string, never>;
             inputs?: Record<string, never>;
+            /** @description Another content for some of the events, at most 20. The first that fits counts. */
+            mappings?: components["schemas"]["Mapping"][];
             masking?: components["schemas"]["Masking"] | null;
             name: string;
             template_id: string;
@@ -12438,12 +12510,23 @@ export interface components {
         SecretKey: {
             /** Format: date-time */
             created_at: string;
+            created_by?: components["schemas"]["UserBasic"] | null;
+            /**
+             * Format: date-time
+             * @description From then on it does not work. Null: it works until it is revoked.
+             */
+            expires_at?: string | null;
             /** Format: uuid */
             id: string;
             label: string;
             /**
              * Format: date-time
-             * @description Correct to the hour.
+             * @description When it last got a new value.
+             */
+            last_rolled_at?: string | null;
+            /**
+             * Format: date-time
+             * @description Correct to the hour. Null after a new value until that is used.
              */
             last_used_at?: string | null;
             mask_value: string;
@@ -13500,6 +13583,11 @@ export interface components {
             tags?: string[] | null;
         };
         UpdateSecretKey: {
+            /**
+             * Format: date-time
+             * @description Null: does not expire.
+             */
+            expires_at?: string | null;
             label?: string | null;
             scopes?: string[] | null;
         };
@@ -17798,6 +17886,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AiToolPage"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listAiToolOrder: {
+        parameters: {
+            query?: {
+                date_from?: string;
+                date_to?: string;
+                model?: string;
+                /** @description Distinct id. */
+                user?: string;
+                /** @description Without the project's own people, as its filter for test accounts says. */
+                filter_test_accounts?: boolean;
+                /** @description Only with an error. */
+                errors?: boolean;
+                /**
+                 * @description Property filters as in insights, as JSON: `[{"key": "plan", "value": ["pro"],
+                 *     "operator": "exact", "type": "person"}]`.
+                 */
+                properties?: string;
+                /** @description Only with this error, as the list of errors writes it. */
+                error?: string;
+                /** @description Only where a model asked for this tool. */
+                tool?: string;
+                /** @description One of the numbers or times of a row. The largest come first. */
+                sort?: string;
+                /** @description The smallest first. */
+                ascending?: boolean;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiToolOrder"];
                 };
             };
             400: {
@@ -30988,8 +31146,9 @@ export interface operations {
                 active_seconds_max?: number;
                 /**
                  * @description `any`: one of these is enough: `url`, `console_errors_min`, `console_levels`,
-                 *     `console_text`, `click_count_min`, `keypress_count_min`, `snapshot_source`, `events`,
-                 *     `event_filters`, `commented`, `comment_text` and `properties`. All others always count.
+                 *     `console_text`, `click_count_min`, `keypress_count_min`, `mouse_activity_count_min`,
+                 *     `snapshot_source`, `events`, `event_filters`, `commented`, `comment_text` and
+                 *     `properties`. All others always count.
                  */
                 match?: "all" | "any";
                 /** @description All recordings of a person, also from before it was identified. */
@@ -31003,6 +31162,8 @@ export interface operations {
                 console_levels?: string;
                 click_count_min?: number;
                 keypress_count_min?: number;
+                /** @description Moves of the mouse or a finger and clicks, as in `mouse_activity_count`. */
+                mouse_activity_count_min?: number;
                 /** @description `web` or `mobile`. */
                 snapshot_source?: string;
                 /** @description Leaves out what was watched. */

@@ -1,7 +1,9 @@
 //! HTTP server, OpenAPI document and the embedded web app.
 
 use app_core::context::Context;
-use axum::{Extension, Json, Router, http::header, routing::get};
+use axum::http::{HeaderValue, header};
+use axum::response::Response;
+use axum::{Extension, Json, Router, routing::get};
 use connections::Shared;
 use serde::Serialize;
 use utoipa::{OpenApi, ToSchema};
@@ -102,6 +104,19 @@ fn guarded(router: Router) -> Router {
     router
         .layer(axum::middleware::from_fn(accounts::check_large))
         .layer(axum::middleware::from_fn(accounts::remember_peer))
+        .layer(axum::middleware::from_fn(accounts::no_session_for_parts))
+        .layer(axum::middleware::map_response(keep_no_errors))
+}
+
+/// What is missing or fails now can be there in a moment, as a file of the web app during an
+/// update. Without a word about it, Cloudflare keeps a 404 for minutes.
+async fn keep_no_errors(mut response: Response) -> Response {
+    let status = response.status();
+    if status.is_client_error() || status.is_server_error() {
+        let value = HeaderValue::from_static("no-store");
+        response.headers_mut().insert(header::CACHE_CONTROL, value);
+    }
+    response
 }
 
 /// Without the steps that name the caller's own team and translate addresses. A test reads its

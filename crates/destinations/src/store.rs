@@ -5,7 +5,9 @@ use app_core::ids::TeamId;
 use app_core::jobs::NewJob;
 use app_core::secrets::Secrets;
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use utoipa::ToSchema;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -20,6 +22,8 @@ pub struct Destination {
     pub filters: Value,
     /// See [`Masking`](crate::mask::Masking). `None`: it runs for each event.
     pub masking: Option<Value>,
+    /// A list of [`Mapping`].
+    pub mappings: Value,
     pub enabled: bool,
     pub disabled_reason: Option<String>,
     /// Why one that was moved from PostHog is off, and what to do.
@@ -35,10 +39,29 @@ pub struct Destination {
 }
 
 pub const COLUMNS: &str = "id, team_id, name, description, template_id, inputs, secret_inputs, \
-    filters, masking, enabled, disabled_reason, moved_note, failures, failing_since, paused_until, \
+    filters, masking, mappings, enabled, disabled_reason, moved_note, failures, failing_since, paused_until, \
     (SELECT jsonb_build_object('id', u.id, 'first_name', u.name, 'email', u.email) \
         FROM users u WHERE u.id = destinations.created_by) AS created_by, \
     created_at, updated_at";
+
+/// Another content for some of the events.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Mapping {
+    /// Which of the events that the destination is for: `events`, `actions`, `properties` and
+    /// `filter_test_accounts`, as in the filters of the destination.
+    #[serde(default)]
+    #[schema(value_type = Object)]
+    pub filters: Map<String, Value>,
+    /// In place of those of the destination. What is absent stays the same, and null is empty.
+    /// Not the address, and nothing that is secret.
+    #[schema(value_type = Object)]
+    pub inputs: Map<String, Value>,
+}
+
+/// Those in the column of a destination.
+pub fn mappings(stored: &Value) -> Vec<Mapping> {
+    serde_json::from_value(stored.clone()).unwrap_or_default()
+}
 
 fn purpose(id: Uuid) -> String {
     format!("destination:{id}")
