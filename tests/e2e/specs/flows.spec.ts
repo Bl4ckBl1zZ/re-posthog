@@ -196,6 +196,8 @@ test("many flags are tagged, archived and deleted at once, and the page says whi
   const tags = page.getByRole("dialog", { name: "Update tags of 2 flags" });
   await tags.getByRole("combobox", { name: "Tags" }).fill("spring");
   await page.keyboard.press("Enter");
+  // The list of tags lies over the buttons until it closes.
+  await tags.getByRole("heading").click();
   await tags.getByRole("button", { name: "Update tags" }).click();
   await expect(page.getByText("Tags of 2 flags updated")).toBeVisible();
   await expect(tags).toHaveCount(0);
