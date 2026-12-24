@@ -3,7 +3,7 @@
 // 2 CPUs and 4 GB for all. `--events 30` (the default) are the millions of events, at 15 million
 // a month, of 500,000 persons. In addition there are a million AI events, 300,000 exceptions,
 // 10 million logs, 5 million spans and 100,000 recordings. Every page is asked for three times,
-// the first time without anything in a cache. `--only ai:` measures those with that in their name.
+// the first time without anything in a cache. `--only ai:,sessions` measures those with one of these in their name.
 import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -203,7 +203,7 @@ try {
   /** `check` says what is wrong with an answer, also with one that is empty. `atOnce` queries that a
    * page sends together wait for each other: two run at a time. */
   const measure = async (name: string, ask: () => Promise<Answer>, check?: (body: any) => string | undefined, atOnce = 1) => {
-    if (only && !name.includes(only)) return;
+    if (only && !only.split(",").some((part) => name.includes(part))) return;
     const from = (await stack.analytics("SELECT toString(now64(6))")).trim();
     const taken: number[] = [];
     let note = "";
