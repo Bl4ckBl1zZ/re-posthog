@@ -1739,7 +1739,10 @@ async fn logs_are_summed_up() {
     let bodies: Vec<_> = bodies.map(|line| line["body"].as_str().unwrap()).collect();
     assert_eq!(bodies, ["order begins", "payment failed", "sent"]);
 
-    // Too young for any band.
+    // Too young for any band. Only whole parts of five minutes count, and all others may be in the
+    // one that is not over.
+    let older = vec![log(400, "info", "order begins", json!({}))];
+    s.store("/i/v1/logs", logs("shop", older)).await;
     let time =
         json!({"date_from": Utc::now() - chrono::TimeDelta::hours(1), "date_to": Utc::now()});
     let watched = json!({"serviceName": "shop", "dateRange": time});
