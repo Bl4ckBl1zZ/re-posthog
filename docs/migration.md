@@ -217,6 +217,11 @@ the attributes that link persons and sessions come with `migrate copy`.
 | Symbols of Android, Hermes, iOS and native code | The same, and used as source maps are |
 | Bundles with the sources of Java and Kotlin | Copied, but not used |
 
+### Empty filters in insights
+
+An empty filter in a saved insight, such as a row that nobody filled in, is not counted by the insight here and `migrate check` does not name it:
+all other filters stay, but an insight that PostHog refuses because of it can show numbers here.
+
 ### Metrics of old experiments
 
 PostHog had two older forms of metrics (`ExperimentTrendsQuery` and `ExperimentFunnelsQuery`, and before
