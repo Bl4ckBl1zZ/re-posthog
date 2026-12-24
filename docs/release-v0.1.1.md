@@ -3,6 +3,18 @@
 **v0.1.1 is commit `f542c19f`, built and tested on 24 December 2026.** This page says what is new since v0.1.0, what was tested on it, and what is not known. What the program does, its
 differences from PostHog, and older tests are in the [report on v0.1.0](release-v0.1.0.md). All data in the tests was made up. **OPEN** marks what is still missing.
 
+## Is it ready for a move?
+
+**v0.1.1 can be installed beside PostHog, and the [early check](move-early-check.md) and a first copy can be made with it.** Make the first copy only when the owner of the server has said yes.
+
+**It is not yet ready to take over the address.** Before that, these must be done on the server of the move:
+
+- a restore from a backup, on ARM,
+- a look at the address of the visitor and at the limits, behind the real tunnel,
+- `migrate verify` on the real data, without differences that nobody can explain.
+
+And the pause of 1.3 s in the [crash test](#what-failed) must be explained. That test is being repeated.
+
 ## In short
 
 - In the tests that stopped programs, cut the power, filled disks or sent too much, no accepted event was lost or stored twice.
@@ -117,7 +129,7 @@ The source is the branch `release-v0.1.1`. There is no tag. Install as in [insta
 
 ## Still open
 
-- [ ] **OPEN** Restore on a real ARM server. [This page](first-look.md) tries it
-- [ ] **OPEN** A real tunnel: send one event through it and look at its address, as in [operations.md](operations.md#behind-a-cloudflare-tunnel), before any address is switched
+- [ ] **OPEN** The four points of [Is it ready for a move?](#is-it-ready-for-a-move). [This page](first-look.md) tries a backup and a restore, and
+      [operations.md](operations.md#behind-a-cloudflare-tunnel) says how to look at the address behind a tunnel
 - [ ] **OPEN** The repeats: requests that Traefik holds, the check of the scripts, and one part of the server tests with the fixes
 - [ ] **OPEN** The final number of hours of rented test machines
