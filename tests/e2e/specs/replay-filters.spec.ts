@@ -60,7 +60,7 @@ test("recordings are found by person, session and cohort, also with a filter of 
   await test.step("a property of the person, picked in the form", async () => {
     await open({});
     await shows(["ann", "bob", "eve"]);
-    await page.getByRole("button", { name: "Filters", exact: true }).click();
+    await page.getByRole("button", { name: /^Filters/ }).click();
     await page.getByRole("button", { name: "Add filter" }).click();
     await expect(page.locator("input:focus")).toBeVisible();
     await page.keyboard.type("plan");
@@ -118,7 +118,7 @@ test("recordings are found by person, session and cohort, also with a filter of 
     const made = await page.request.post(`${project}/session_recordings/playlists`, { headers, data: { name: "Chrome orders", filters } });
     expect(made.status(), await made.text()).toBe(201);
     await open({});
-    await page.getByRole("button", { name: "Filters", exact: true }).click();
+    await page.getByRole("button", { name: /^Filters/ }).click();
     await page.getByRole("tab", { name: "Saved filters" }).click();
     await page.getByRole("button", { name: "Chrome orders" }).click();
     await expect(page).toHaveURL(/savedFilterId=/);

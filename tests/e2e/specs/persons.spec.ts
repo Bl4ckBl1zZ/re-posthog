@@ -7,12 +7,12 @@ test("finds a person, and shows what it did", async ({ page, data, shot }) => {
   await data.shop(12);
   await data.flags([{ key: "new-checkout", filters: { groups: [{ properties: [], rollout_percentage: 100 }] } }]);
   await page.goto(`/project/${data.team.id}/persons`);
-  await expect(page.getByRole("link", { name: "Shopper 4", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Shopper 4", exact: true })).toBeVisible();
   await shot("persons");
   await page.getByLabel("Search persons").fill("opper 11");
-  await expect(page.getByRole("link", { name: "Shopper 4", exact: true })).toBeHidden();
+  await expect(page.getByRole("button", { name: "Shopper 4", exact: true })).toBeHidden();
   // The first click opens a card, and the second one the page.
-  const eleven = page.getByRole("link", { name: "Shopper 11" }).first();
+  const eleven = page.getByRole("button", { name: "Shopper 11", exact: true });
   await eleven.click();
   await eleven.click();
   await expect(page.getByRole("heading", { name: "Shopper 11" })).toBeVisible();
@@ -40,9 +40,9 @@ test("filters persons by a property", async ({ page, data }) => {
   const filters = [{ type: "person", key: "plan", value: ["pro"], operator: "exact" }];
   await expect(async () => {
     await page.goto(`/project/${data.team.id}/persons?filters=${encodeURIComponent(JSON.stringify(filters))}`);
-    await expect(page.getByRole("link", { name: "Shopper 8", exact: true })).toBeVisible({ timeout: 2000 });
+    await expect(page.getByRole("button", { name: "Shopper 8", exact: true })).toBeVisible({ timeout: 2000 });
   }).toPass();
-  await expect(page.getByRole("link", { name: "Shopper 9", exact: true })).toBeHidden();
+  await expect(page.getByRole("button", { name: "Shopper 9", exact: true })).toBeHidden();
 });
 
 test("changes, merges, splits and deletes a person", async ({ page, data }) => {
@@ -81,8 +81,8 @@ test("changes, merges, splits and deletes a person", async ({ page, data }) => {
   await sure.getByRole("textbox").fill("delete");
   await sure.getByRole("button", { name: "Delete person" }).click();
   await expect(page).toHaveURL(/\/persons(\?|$)/);
-  await expect(page.getByRole("link", { name: "ben", exact: true })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Person ann" })).toBeHidden();
+  await expect(page.getByRole("button", { name: "ben", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Person ann", exact: true })).toBeHidden();
 });
 
 test("groups, their events and people", async ({ page, data, shot }) => {
@@ -108,10 +108,10 @@ test("groups, their events and people", async ({ page, data, shot }) => {
   // Properties of persons reach the queries within a few seconds.
   await expect(async () => {
     await page.reload();
-    await expect(page.getByRole("link", { name: "ann@example.test" })).toBeVisible({ timeout: 2000 });
+    await expect(page.getByRole("button", { name: "ann@example.test", exact: true })).toBeVisible({ timeout: 2000 });
   }).toPass({ timeout: 15_000 });
-  await expect(page.getByRole("link", { name: "ben@example.test" })).toBeHidden();
-  const ann = page.getByRole("link", { name: "ann@example.test" }).first();
+  await expect(page.getByRole("button", { name: "ben@example.test", exact: true })).toBeHidden();
+  const ann = page.getByRole("button", { name: "ann@example.test", exact: true });
   await ann.click();
   await ann.click();
   await expect(page.getByRole("heading", { name: "ann@example.test" })).toBeVisible();
@@ -136,7 +136,7 @@ test("exports persons, those of a cohort and those behind a number", async ({ pa
   const exportAll = async () => {
     await page.getByRole("button", { name: "Export", exact: true }).click();
     await page.getByRole("menuitem", { name: "Export all persons as CSV" }).click();
-    await page.getByRole("menuitem", { name: "All columns" }).click();
+    await page.getByRole("menuitem", { name: "All columns", exact: true }).click();
   };
   await page.goto(`/project/${data.team.id}/persons`);
   const all = await saved(page, exportAll);
@@ -147,7 +147,7 @@ test("exports persons, those of a cohort and those behind a number", async ({ pa
 
   const filters = [{ type: "person", key: "plan", value: ["pro"], operator: "exact" }];
   await page.goto(`/project/${data.team.id}/persons?filters=${encodeURIComponent(JSON.stringify(filters))}`);
-  await expect(page.getByRole("link", { name: "Shopper 8", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Shopper 8", exact: true })).toBeVisible();
   const pro = await saved(page, exportAll);
   expect(pro.slice(1).map((line) => line.split(",")[1]).sort()).toEqual(["Shopper 0", "Shopper 4", "Shopper 8"]);
 
@@ -184,8 +184,8 @@ test("deletes several persons at once, with their events", async ({ page, data, 
   await page.getByRole("checkbox", { name: "Also delete all corresponding events." }).click();
   await page.getByRole("alertdialog").getByRole("textbox").fill("delete");
   await page.getByRole("button", { name: "Delete 2 persons" }).click();
-  await expect(page.getByRole("link", { name: "Shopper 1", exact: true })).toHaveCount(0);
-  await expect(page.getByRole("link", { name: "Shopper 3", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Shopper 1", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Shopper 3", exact: true })).toBeVisible();
   // The events go in the background.
   const left = async () => {
     const rows = await data.api.query(data.team, "SELECT DISTINCT distinct_id FROM events ORDER BY distinct_id");
@@ -198,13 +198,13 @@ test("writes, changes and deletes an annotation", async ({ page, data, shot }) =
   await page.goto(`/project/${data.team.id}/annotations`);
   await expect(page.getByText("No annotations yet")).toBeVisible();
   await page.getByRole("button", { name: "New annotation" }).first().click();
-  await page.getByLabel("Content").fill("Version 2 released");
+  await page.getByLabel("Content", { exact: true }).fill("Version 2 released");
   await page.getByLabel(/^Date and time/).fill("2026-12-01T14:30");
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByRole("row", { name: /Version 2 released 2026-12-01 14:30 Project Test User/ })).toBeVisible();
   await shot("annotations");
   await page.getByRole("button", { name: "Edit Version 2 released" }).click();
-  await page.getByLabel("Content").fill("Version 2.1 released");
+  await page.getByLabel("Content", { exact: true }).fill("Version 2.1 released");
   await page.getByRole("button", { name: "Save" }).click();
   await page.getByRole("button", { name: "Delete Version 2.1 released" }).click();
   await expect(page.getByText("No annotations yet")).toBeVisible();
@@ -215,7 +215,7 @@ test("describes events and properties", async ({ page, data, shot }) => {
   await page.goto(`/project/${data.team.id}/data-management/events`);
   await expect(async () => {
     await page.reload();
-    await expect(page.getByRole("link", { name: "item added" })).toBeVisible({ timeout: 2000 });
+    await expect(page.getByRole("link", { name: "item added", exact: true })).toBeVisible({ timeout: 2000 });
   }).toPass();
   await page.getByRole("button", { name: "Edit item added" }).click();
   const panel = page.getByRole("dialog", { name: /item added/ });

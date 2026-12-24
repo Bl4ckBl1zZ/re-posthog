@@ -47,7 +47,7 @@ test("an experiment from the draft to the variant for everybody", async ({ page,
   await page.getByRole("option", { name: /^order paid/ }).click();
   await dialog.getByRole("button", { name: "Save metric" }).click();
   await expect(dialog).toHaveCount(0);
-  await page.getByRole("button", { name: "Launch" }).click();
+  await page.getByRole("button", { name: "Launch", exact: true }).click();
   await expect(page.getByText("Running", { exact: true })).toBeVisible();
   await shot("experiment-empty");
 

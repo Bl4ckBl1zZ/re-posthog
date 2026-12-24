@@ -548,13 +548,13 @@ const CHOICE = `replaceAll(JSONExtractRaw(properties, {property}), '"', '')`
 function Users({ flagKey, tab, onTab }: { flagKey: string; tab: 'in' | 'out'; onTab: (tab: 'in' | 'out') => void }) {
   const teamId = useTeamId()
   const property = `$feature_enrollment/${flagKey}`
-  const counts = useQueryRun<[joined: number, left: number][]>(teamId, {
-    query: {
-      kind: 'HogQLQuery',
-      query: `SELECT countIf(${CHOICE} = 'true'), countIf(${CHOICE} = 'false') FROM persons`,
-      values: { property },
-    },
-  })
+  const query = {
+    kind: 'HogQLQuery',
+    query: `SELECT countIf(${CHOICE} = 'true'), countIf(${CHOICE} = 'false') FROM persons`,
+    values: { property },
+  }
+  // The lists below ask for the persons of this moment, and the numbers must fit them.
+  const counts = useQueryRun<[joined: number, left: number][]>(teamId, { query }, { isFresh: true })
   const [joined, left] = counts.data?.results[0] ?? []
   const labelOf = (text: string, count: number | undefined) => (count === undefined ? text : `${text} (${formatNumber(count)})`)
   return (

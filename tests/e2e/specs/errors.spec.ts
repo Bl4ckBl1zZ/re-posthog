@@ -134,9 +134,11 @@ for (const [name, build] of Object.entries(WAYS)) {
     await page.getByRole("link", { name: "TypeError" }).click();
     await expect(page.getByRole("region", { name: "Code around line 4" })).toContainText("return cart.customer.name + total");
     await page.goto(`/project/${data.team.id}/error_tracking/configuration?section=symbol_sets`);
-    await expect(page.getByRole("cell", { name: "shop 1.4.0" }).first()).toBeVisible();
     await expect(page.getByRole("cell", { name: "Valid", exact: true }).first()).toBeVisible();
     if (name === "posthog-cli") await shot("errors-source-maps");
+    // The SDK names the release in its events, and the files do not.
+    await page.goto(`/project/${data.team.id}/error_tracking/configuration?section=releases`);
+    await expect(page.getByRole("row", { name: /^1\.4\.0 shop/ })).toBeVisible();
   });
 }
 

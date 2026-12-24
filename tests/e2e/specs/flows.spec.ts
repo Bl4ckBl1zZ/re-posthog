@@ -168,6 +168,7 @@ test("a flag is changed, and its history says how", async ({ page, data, shot })
   await expect(page).toHaveURL(new RegExp(`${flag.id}$`));
   await expect(page.getByText(/60\s?%/).first()).toBeVisible();
   await page.goto(`${path}?tab=history`);
+  await page.getByRole("button", { name: "Expand activity details" }).first().click();
   await expect(page.getByRole("main").getByText(/60\s?%/).first()).toBeVisible();
   await expect(page.getByRole("main").getByText(/20\s?%/).first()).toBeVisible();
   await shot("flag-history");
@@ -180,7 +181,7 @@ test("the persons of a list join a cohort that exists", async ({ page, data }) =
   await data.shop(12);
   const cohort = await ask(data, "POST", "cohorts/", { name: "Hand-picked", is_static: true, csv: "distinct_id\nshopper-1" });
   await page.goto(`/project/${data.team.id}/persons?q=${encodeURIComponent("Shopper 4")}`);
-  await expect(page.getByRole("link", { name: "Shopper 4" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Shopper 4", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Save as cohort" }).click();
   const dialog = page.getByRole("dialog", { name: "Save as cohort" });
   await dialog.getByRole("radio", { name: "A cohort that exists already" }).click();
@@ -190,7 +191,7 @@ test("the persons of a list join a cohort that exists", async ({ page, data }) =
   await page.getByRole("dialog", { name: "Persons added" }).getByRole("link", { name: "Open cohort" }).click();
   await expect(heading(page, "Hand-picked")).toBeVisible();
   await expect.poll(async () => (await ask(data, "GET", `cohorts/${cohort.id}/`)).count, { timeout: 30_000 }).toBe(2);
-  await expect(page.getByRole("link", { name: "Shopper 4" })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("button", { name: "Shopper 4", exact: true })).toBeVisible({ timeout: 15_000 });
 });
 
 test("a member sees the project and cannot change who may do what", async ({ page, data, browser, baseURL, watch, shot }) => {

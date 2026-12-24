@@ -112,7 +112,7 @@ export function WebLayout() {
           />
         </ScenePanelSection>
       </ScenePanel>
-      <nav aria-label="Web analytics" className="mb-2 overflow-x-auto border-b border-line">
+      <nav aria-label="Web analytics" className="relative mb-2 overflow-x-auto border-b border-line">
         <ul className="flex gap-4">
           {TABS.map((tab, index) => (
             <TabLink key={tab.to} {...tab} position={index + 1} />

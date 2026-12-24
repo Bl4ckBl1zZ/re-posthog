@@ -40,7 +40,7 @@ test("every page in the menu opens", async ({ page, data }) => {
 
 test("new events show in the live view", async ({ page, data, shot }) => {
   await page.goto(`/project/${data.team.id}/activity/live`);
-  await expect(page.getByText("Live", { exact: true })).toBeVisible();
+  await expect(page.getByRole("status").getByText("Live", { exact: true })).toBeVisible();
   await data.capture([{ event: "order placed", distinct_id: "ann", properties: { total: 42 } }]);
   await page.getByRole("button", { name: "order placed" }).first().click();
   await expect(page.getByRole("region", { name: "Details of order placed" })).toContainText('"total": 42');
@@ -86,7 +86,7 @@ test("other people's projects stay closed", async ({ page, data }) => {
   // The project of the first test that ran, or of the set-up.
   const other = (await data.sql(`SELECT min(id) FROM teams WHERE id <> ${data.team.id};`)).trim();
   await page.goto(`/project/${other}/activity/live`);
-  await expect(page.getByText("Live", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("status").getByText("Live", { exact: true })).toHaveCount(0);
   const answer = await page.request.get(`/api/projects/${other}/persons/`);
   expect([403, 404]).toContain(answer.status());
 });

@@ -49,3 +49,16 @@ test('a click on a value filters, and Back undoes it', async ({ page }) => {
   await expect(page).not.toHaveURL(/channel_type/)
   await expect(page.getByRole('table', { name: 'Channels' })).toBeVisible()
 })
+
+test('the tabs fit a phone, also when the installation needs attention', async ({ page, checkPage }) => {
+  // No event has arrived, which is urgent.
+  await page.route('**/query/', async (route) => {
+    const body = route.request().postDataJSON() as { query?: { tags?: { name?: string } } } | null
+    if (body?.query?.tags?.name !== 'health') return route.fallback()
+    const answer = await route.fetch()
+    await route.fulfill({ response: answer, json: { ...((await answer.json()) as object), results: [[0, 0, 0, 0, 0, 0]] } })
+  })
+  await page.goto('/project/1/web')
+  await expect(page.getByRole('link', { name: /Needs attention/ })).toBeAttached()
+  await checkPage('web-attention')
+})

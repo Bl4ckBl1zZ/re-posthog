@@ -44,7 +44,7 @@ test("cohorts by criteria find the persons, and follow a change", async ({ page,
   // Every fourth of 40 shoppers.
   await counted(page, 10);
   await expect(persons(page).getByRole("row")).toHaveCount(11);
-  await expect(persons(page).getByRole("link", { name: "Shopper 36" })).toBeVisible();
+  await expect(persons(page).getByRole("button", { name: "Shopper 36", exact: true })).toBeVisible();
   await shot("cohort");
 
   await page.getByRole("combobox", { name: "People who", exact: true }).click();
@@ -77,11 +77,11 @@ test("a list of persons is uploaded, changed, used and deleted", async ({ page, 
   await page.getByLabel("CSV file").setInputFiles({ name: "list.csv", mimeType: "text/csv", buffer });
   await save(page);
   await expect(page.getByText(/1 of the 3 IDs/)).toBeVisible();
-  await expect(persons(page).getByRole("link", { name: "Shopper 1" })).toBeVisible();
+  await expect(persons(page).getByRole("button", { name: "Shopper 1", exact: true })).toBeVisible();
   await shot("cohort-static");
   await page.getByRole("button", { name: "Remove Shopper 1 from cohort" }).click();
   await page.getByRole("alertdialog", { name: "Remove person from cohort" }).getByRole("button", { name: "Remove" }).click();
-  await expect(persons(page).getByRole("link", { name: "Shopper 1" })).toHaveCount(0);
+  await expect(persons(page).getByRole("button", { name: "Shopper 1", exact: true })).toHaveCount(0);
   await counted(page, 1);
 
   // Another cohort uses it, so it cannot be deleted.
@@ -122,7 +122,8 @@ test("an action is made and used in a cohort", async ({ page, data, shot }) => {
   await page.getByRole("option", { name: "total", exact: true }).first().click();
   await page.getByRole("combobox", { name: "Values" }).fill("5");
   await page.getByRole("option").filter({ hasText: /^5/ }).first().click();
-  await page.keyboard.press("Escape");
+  // A new filter counts from here on.
+  await page.getByRole("button", { name: "Done", exact: true }).click();
   // Of shoppers 0 and 20, now and before: the total is 5 plus the last digit.
   await expect(page.getByText(/^[2-9] events of the last 24 hours match\.$/)).toBeVisible();
   await expect(page.getByRole("table", { name: "Matching events" }).getByText(/^shopper.20$/i).first()).toBeVisible();

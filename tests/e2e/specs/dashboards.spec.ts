@@ -138,21 +138,23 @@ test("one breakdown for all insights of a dashboard", async ({ page, data, brows
   await page.goto(`/project/${team}/dashboard/${dashboard.id}`);
   const tile = (on: Page, name: string) => on.locator("section").filter({ has: heading(on, name, 2) });
   await expect(tile(page, "Browsers").getByRole("cell", { name: "Firefox" })).toBeVisible();
-  await expect(tile(page, "Visitors")).not.toContainText("Firefox");
+  // Tiles have no legend, and the chart says in words what it draws.
+  const visitors = (on: Page) => tile(on, "Visitors").getByRole("application");
+  await expect(visitors(page)).not.toHaveAccessibleName(/Firefox/);
   await page.getByRole("button", { name: "Breakdown", exact: true }).click();
   await page.getByRole("button", { name: "Add breakdown" }).click();
   await expect(page.locator("input:focus")).toBeVisible();
   await page.keyboard.type("$browser");
   await page.getByRole("option", { name: "Browser", exact: true }).first().click(); // Of the event, not of the person.
   await page.keyboard.press("Escape");
-  for (const name of ["Chrome", "Firefox", "Safari"]) await expect(tile(page, "Visitors")).toContainText(name);
+  for (const name of ["Chrome", "Firefox", "Safari"]) await expect(visitors(page)).toHaveAccessibleName(new RegExp(name));
   await page.getByRole("button", { name: "Save filters" }).click();
   await expect(page.getByRole("button", { name: "Save filters" })).toHaveCount(0);
   const saved = await (await page.request.get(`/api/projects/${team}/dashboards/${dashboard.id}/?basic=true`)).json();
   expect(saved.filters).toEqual({ breakdown_filter: { breakdown: "$browser", breakdown_type: "event" } });
   await page.reload();
   await expect(page.getByRole("button", { name: "Breakdown by Browser" })).toBeVisible();
-  await expect(tile(page, "Visitors")).toContainText("Firefox");
+  await expect(visitors(page)).toHaveAccessibleName(/Firefox/);
   // One number cannot show all of them, and says so.
   await expect(tile(page, "Buyers")).toContainText(/Only (Chrome|Firefox|Safari), the first of 3 values/);
   // SQL that does not ask for it stays as it is.
@@ -178,7 +180,7 @@ test("one breakdown for all insights of a dashboard", async ({ page, data, brows
   const { access_token } = await send(page, team, "PATCH", `dashboards/${dashboard.id}/sharing/`, { enabled: true });
   const visitor = await (await browser.newContext({ baseURL })).newPage();
   await visitor.goto(`/shared/${access_token}`);
-  await expect(tile(visitor, "Visitors")).toContainText("Firefox");
+  await expect(visitors(visitor)).toHaveAccessibleName(/Firefox/);
   await visitor.context().close();
   expect(failed).toEqual([]);
 });

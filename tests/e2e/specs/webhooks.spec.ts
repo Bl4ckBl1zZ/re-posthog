@@ -110,15 +110,30 @@ test("an alert fires and tells a webhook", async ({ page, data, hook, shot }) =>
   await dialog.getByLabel("Name", { exact: true }).fill("Many refunds");
   await dialog.getByLabel("Insight").click();
   await page.getByRole("option", { name: "Refunds" }).click();
-  await dialog.getByLabel("Above").fill("1000");
-  await dialog.getByRole("button", { name: "Create alert" }).click();
-  const panel = page.getByRole("dialog", { name: "Many refunds" });
-  await expect(panel.getByRole("list", { name: "History" }).getByRole("listitem")).toHaveCount(1, { timeout: 30_000 });
-  await panel.getByLabel("Send to").click();
+  await dialog.getByLabel("More than").fill("1000");
+  // Then when it is checked, who gets told, and a last look at all of it.
+  for (const next of ["Quiet hours", "Webhook address"]) {
+    await dialog.getByRole("button", { name: "Continue" }).click();
+    await expect(dialog.getByText(next).first()).toBeVisible();
+  }
+  await dialog.getByLabel("Send to").click();
   await page.getByRole("option", { name: "Webhook" }).click();
-  await panel.getByLabel("Webhook address").fill(`${hook.url}/alert`);
-  await panel.getByRole("button", { name: "Add", exact: true }).click();
+  await dialog.getByLabel("Webhook address").fill(`${hook.url}/alert`);
+  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(dialog.getByRole("list", { name: "Added with this form" }).getByRole("listitem")).toHaveCount(1);
+  await dialog.getByRole("button", { name: "Continue" }).click();
+  await dialog.getByRole("button", { name: "Create alert" }).click();
+  await page.getByRole("link", { name: "Many refunds" }).click();
+  const panel = page.getByRole("dialog", { name: "Edit alert" });
+  await panel.getByRole("tab", { name: "Notify" }).click();
   await expect(panel.getByRole("list", { name: "Chats and webhooks" }).getByRole("listitem")).toHaveCount(1);
+  await panel.getByRole("tab", { name: "History" }).click();
+  // The heading and the first check.
+  await expect(async () => {
+    await page.reload();
+    await panel.getByRole("tab", { name: "History" }).click();
+    await expect(panel.getByRole("table", { name: "History" }).getByRole("row")).toHaveCount(2, { timeout: 2000 });
+  }).toPass({ timeout: 30_000 });
   expect(await hook.received()).toEqual([]);
 
   const id = new URL(page.url()).searchParams.get("alert");
@@ -148,13 +163,20 @@ test("a subscription made on an insight sends its numbers, by hand and as planne
   const { short_id } = await made.json();
 
   await page.goto(`/project/${data.team.id}/insights/${short_id}`);
-  await page.getByRole("button", { name: "Alerts and subscriptions" }).click();
-  await page.getByRole("menuitem", { name: "New subscription" }).click();
+  await page.getByRole("button", { name: "Monitor" }).click();
+  await page.getByRole("menuitem", { name: /^Subscriptions/ }).click();
+  await page.getByRole("button", { name: "Create subscription" }).click();
   const dialog = page.getByRole("dialog", { name: "New subscription" });
   await dialog.getByLabel("Name", { exact: true }).fill("Refunds of the week");
-  await dialog.getByLabel("By", { exact: true }).click();
+  await expect(dialog.getByRole("switch", { name: "Send a test run now" })).toBeChecked();
+  await dialog.getByRole("button", { name: "Continue" }).click();
+  await dialog.getByLabel("Send to").click();
   await page.getByRole("option", { name: "Slack" }).click();
-  await dialog.getByLabel("Webhook address").fill(`${hook.url}/report`);
+  await dialog.getByLabel("Slack webhook URL").fill(`${hook.url}/report`);
+  // To the schedule, and to a last look.
+  await dialog.getByRole("button", { name: "Continue" }).click();
+  await expect(dialog.getByLabel("Frequency")).toBeVisible();
+  await dialog.getByRole("button", { name: "Continue" }).click();
   await dialog.getByRole("button", { name: "Create subscription" }).click();
   await expect(page.getByText("Subscription created")).toBeVisible();
   await expect.poll(async () => (await hook.received()).length, { timeout: 30_000 }).toBe(1);
@@ -168,12 +190,14 @@ test("a subscription made on an insight sends its numbers, by hand and as planne
   await expect.poll(async () => (await hook.received()).length, { timeout: 90_000 }).toBe(2);
   expect((await hook.received())[1].path).toBe("/report");
 
-  await page.getByRole("button", { name: "Alerts and subscriptions" }).click();
-  await page.getByRole("menuitem", { name: "Its subscriptions" }).click();
+  await page.goto(`/project/${data.team.id}/subscriptions`);
   await page.getByRole("link", { name: "Refunds of the week" }).click();
-  const history = page.getByRole("dialog", { name: "Refunds of the week" }).getByRole("list", { name: "History" });
-  await expect(history.getByText("As planned")).toBeVisible();
-  await expect(history.getByText("Sent", { exact: true })).toHaveCount(2, { timeout: 15_000 });
+  const history = page.getByRole("region", { name: "Delivery history" }).getByRole("table", { name: "Deliveries" });
+  // The first try and the planned one, below the heading.
+  await expect(async () => {
+    await page.reload();
+    await expect(history.getByText("Completed", { exact: true })).toHaveCount(2, { timeout: 2000 });
+  }).toPass({ timeout: 15_000 });
   // The address is a secret, and only its host is shown.
   expect(await page.content()).not.toContain("/report");
   await shot("subscription");

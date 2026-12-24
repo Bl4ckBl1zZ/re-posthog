@@ -28,6 +28,9 @@ test("what is new leaves out internal and test users, once the project says so",
 
   await page.goto(`${project}/insights/new`);
   const leaveOut = page.getByRole("switch", { name: FILTER_OUT });
+  /** The part of the editor that has the switch is closed at first. */
+  const showFilters = () => page.getByRole("region", { name: "Filters", exact: true }).getByRole("button", { name: /^Filters/ }).click();
+  await showFilters();
   await expect(leaveOut).not.toBeChecked();
 
   await page.goto(`${project}/settings/project`);
@@ -38,6 +41,7 @@ test("what is new leaves out internal and test users, once the project says so",
   // A single number, so that the hour does not matter.
   const total = { kind: "TrendsQuery", series: [{ kind: "EventsNode", event: "$pageview" }], dateRange: { date_from: "-7d" }, trendsFilter: { display: "BoldNumber" } };
   await page.goto(`${project}/insights/new`);
+  await showFilters();
   await expect(leaveOut).toBeChecked();
   await page.getByRole("combobox", { name: "Chart type" }).click();
   await page.getByRole("option", { name: "Number", exact: true }).click();
@@ -47,6 +51,7 @@ test("what is new leaves out internal and test users, once the project says so",
   await expect(figure.getByRole("button", { name: "5", exact: true })).toBeVisible();
   for (const type of ["FUNNELS", "RETENTION", "PATHS", "STICKINESS", "LIFECYCLE"]) {
     await page.goto(`${project}/insights/new?type=${type}`);
+    await showFilters();
     await expect(leaveOut).toBeChecked();
   }
 
@@ -74,12 +79,13 @@ test("what is new leaves out internal and test users, once the project says so",
   await expect(events.getByRole("cell", { name: "Pageview" })).toHaveCount(5);
 
   await page.goto(`${project}/replay`);
-  await page.getByRole("button", { name: "Filters", exact: true }).click();
+  await page.getByRole("button", { name: /^Filters/ }).click();
   await expect(page.getByRole("switch", { name: LEAVE_OUT })).toBeChecked();
 
   // What is stored says itself what it counts.
   const made = await page.request.post(`/api/projects/${data.team.id}/insights/`, { headers, data: { name: "All visits", saved: true, query: { kind: "InsightVizNode", source: total } } });
   await page.goto(`${project}/insights/${(await made.json()).short_id}/edit`);
+  await showFilters();
   await expect(leaveOut).not.toBeChecked();
   await expect(figure.getByRole("button", { name: "5", exact: true })).toBeVisible();
 });

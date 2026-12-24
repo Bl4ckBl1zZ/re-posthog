@@ -122,7 +122,8 @@ test("web analytics shows what visitors did", async ({ page, data, shot }) => {
     await expect(summary.getByText("Visitors", { exact: true }), range).toBeVisible();
     await expect(page.getByText(/could not be shown|has a mistake|query failed/i), range).toHaveCount(0);
   }
-  await page.goto(`/project/${data.team.id}/web`);
+  // Without anything in the address it would go on with the last range and filter.
+  await page.goto(`/project/${data.team.id}/web?from=-7d`);
   await page.getByRole("button", { name: /^Filters/ }).click();
   await page.getByRole("combobox", { name: "Conversion goal" }).click();
   await page.getByRole("option", { name: "signed up", exact: true }).first().click();
@@ -136,7 +137,7 @@ test("live, web vitals and session attribution", async ({ page, data, shot }) =>
   await visits(data);
   await page.goto(`/project/${data.team.id}/web/live`);
   await expect(page.getByRole("link", { name: "1 online now" })).toBeVisible();
-  await expect(row(page, "Top pages", "/orders/18")).toBeVisible();
+  await expect(row(page, "Top pages", "/orders/<id>")).toBeVisible();
   await expect(page.getByRole("region", { name: "Countries" }).getByRole("listitem").filter({ hasText: "United States" })).toBeVisible();
   await shot("web-live");
 
@@ -191,7 +192,7 @@ test("the list of sessions has their pages and people, and opens their events", 
   await expect(row(page, "Sessions", "Email")).toBeVisible();
   await expect(table(page, "Sessions").getByRole("row")).toHaveCount(3);
 
-  await page.goto(`/project/${data.team.id}/web/sessions`);
+  await page.goto(`/project/${data.team.id}/web/sessions?from=-7d`);
   await row(page, "Sessions", "Organic Search").getByRole("cell", { name: "No", exact: true }).click();
   await expect(page).toHaveURL(/activity\/sessions\//);
   await expect(page.getByRole("region", { name: "Events of the session" }).getByText("signed up").first()).toBeVisible();

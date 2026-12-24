@@ -63,7 +63,7 @@ test("a chart is saved, opened again and shown as an insight", async ({ page, da
 
   await page.goto(`/project/${team}/insights`);
   await page.getByRole("link", { name: "Events by browser" }).click();
-  await expect(page.getByRole("button", { name: "Firefox" }).or(page.getByText("Firefox")).first()).toBeVisible();
+  await expect(page.getByRole("application")).toHaveAccessibleName(/Firefox/);
   await expect(page.getByRole("figure", { name: "Events by browser" }).locator("canvas").first()).toBeVisible();
   await shot("sql-insight");
 
@@ -159,7 +159,7 @@ test("events are found, filtered, sorted and shown", async ({ page, data, shot }
 test("today has the events of today", async ({ page, data }) => {
   await data.capture([{ event: "now", distinct_id: "ann" }]);
   await page.goto(`/project/${data.team.id}/activity/explore?date_from=dStart`);
-  await expect(page.getByRole("cell", { name: "now", exact: true })).toBeVisible();
+  await expect(page.getByRole("cell", { name: /^now\b/ }).first()).toBeVisible();
 });
 
 test("events of an action", async ({ page, data }) => {
@@ -259,7 +259,7 @@ test("a copied insight keeps its axes, colours, names, numbers and rules", async
   });
 
   await page.goto(`/project/${team}/insights/${chart.short_id}`);
-  await expect(page.getByText("Income", { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("application")).toHaveAccessibleName(/Income/);
   await expect.poll(() => pointsOf(page, "#8d4887")).toBeGreaterThan(1000);
   // The line over the bars is much smaller than bars would be.
   await expect.poll(() => pointsOf(page, "#0a7a5a")).toBeGreaterThan(50);

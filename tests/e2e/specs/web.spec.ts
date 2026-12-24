@@ -72,10 +72,11 @@ test("project settings are saved, and say what is wrong", async ({ page, data, s
   await page.goto(web);
   await page.getByRole("button", { name: "Add authorized URL" }).click();
   await page.getByRole("textbox", { name: "Web address" }).fill("not an address");
-  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  const save = page.locator("form").filter({ has: page.getByRole("textbox", { name: "Web address" }) }).getByRole("button", { name: "Save", exact: true });
+  await expect(save).toBeDisabled();
   await shot("web-project-error");
   await page.getByRole("textbox", { name: "Web address" }).fill("https://shop.example.test");
-  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await save.click();
   await expect(page.getByText("Project settings saved")).toBeVisible();
   await page.reload();
   await expect(page.getByRole("list", { name: "Web addresses of your app" })).toContainText("https://shop.example.test");
@@ -247,7 +248,7 @@ test("another organisation is apart from the first", async ({ page, data, playwr
   await shot("web-new-organisation");
   await page.getByRole("button", { name: "Create organisation" }).click();
   await startProject(page);
-  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "New organisation" })).toHaveCount(0);
   const id = Number(new URL(page.url()).pathname.split("/")[2]);
   expect(teams.map((team) => team.id)).not.toContain(id);
   const token = (await page.getByText(/phc_\w{20}/).first().textContent())?.match(/phc_\w+/)?.[0];
@@ -304,7 +305,8 @@ test("a second environment has its own token, and is deleted", async ({ page, da
   await expect(page.getByText(/phc_\w{20}/).first()).toBeVisible();
   await expect(page.getByText(data.team.token)).toHaveCount(0);
   await openPlaces(page, "Staging");
-  await page.getByRole("menu").last().getByRole("menuitem", { name: "Shop", exact: true }).click();
+  // The first menu has the project of the same name.
+  await page.getByRole("menu", { name: "Staging", exact: true }).getByRole("menuitem", { name: "Shop", exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/project/${data.team.id}(/|$)`));
   await page.goto(`/project/${data.team.id}/settings/project`);
   await page.getByRole("button", { name: "Delete Staging" }).click();
@@ -317,7 +319,7 @@ test("a second environment has its own token, and is deleted", async ({ page, da
 test("persons are called by the property that the project chose", async ({ page, data }) => {
   await data.capture([{ event: "seen", distinct_id: "c-1", properties: { $set: { email: "ann@example.test", company: "Bakery Ltd" } } }]);
   await page.goto(`/project/${data.team.id}/persons`);
-  await expect(page.getByRole("link", { name: "ann@example.test", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "ann@example.test", exact: true })).toBeVisible();
   await page.goto(`/project/${data.team.id}/settings/product-analytics`);
   const names = page.getByRole("combobox", { name: "Properties for the name" });
   for (const name of ["company", "email"]) {
@@ -330,7 +332,7 @@ test("persons are called by the property that the project chose", async ({ page,
   // Every process sees the change within seconds.
   await expect(async () => {
     await page.goto(`/project/${data.team.id}/persons`);
-    await expect(page.getByRole("link", { name: "Bakery Ltd", exact: true })).toBeVisible({ timeout: 2000 });
+    await expect(page.getByRole("button", { name: "Bakery Ltd", exact: true })).toBeVisible({ timeout: 2000 });
   }).toPass({ timeout: 30_000 });
 });
 
@@ -404,13 +406,13 @@ test("when the session ends, signing in again goes on with the page", async ({ p
 
 test("the live view takes up events again after a pause", async ({ page, data, shot }) => {
   await page.goto(`/project/${data.team.id}/activity/live`);
-  await expect(page.getByText("Live", { exact: true })).toBeVisible();
+  await expect(page.getByRole("status").getByText("Live", { exact: true })).toBeVisible();
   await data.capture([{ event: "order placed", distinct_id: "ann" }]);
   await expect(page.getByRole("button", { name: "order placed" }).first()).toBeVisible();
   await page.context().setOffline(true);
   await pause(500);
   await page.context().setOffline(false);
-  await expect(page.getByText("Live", { exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole("status").getByText("Live", { exact: true })).toBeVisible({ timeout: 20_000 });
   await data.capture([{ event: "order paid", distinct_id: "ann" }]);
   await expect(page.getByRole("button", { name: "order paid" }).first()).toBeVisible();
   await shot("web-live");
@@ -422,7 +424,7 @@ test("a person with everything that is linked", async ({ page, data, shot }) => 
   ]);
   await page.goto(`/project/${data.team.id}/persons`);
   // The first click opens a card, and the second one the page.
-  const ann = page.getByRole("link", { name: "ann@example.test" }).first();
+  const ann = page.getByRole("button", { name: "ann@example.test", exact: true });
   await ann.click();
   await ann.click();
   await expect(heading(page, "ann@example.test")).toBeVisible();

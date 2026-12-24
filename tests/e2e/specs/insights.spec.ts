@@ -295,13 +295,23 @@ test("annotations are on the charts of the insight and of its dashboard", async 
   await post("annotations/", { content: "Of the dashboard", date_marker, scope: "dashboard", dashboard_id: dashboard.id });
   await post("annotations/", { content: "Of the other", date_marker, scope: "dashboard_item", dashboard_item: other.id });
 
-  const notes = page.getByRole("button", { name: /^Note, / });
+  const notes = page.getByRole("button", { name: /^\d+ annotations? on / });
+  /** The mark has a number, and says after a click what it stands for. */
+  const says = async (...texts: string[]) => {
+    await expect(notes).toHaveAccessibleName(new RegExp(`^${texts.length} annotations on `));
+    await notes.click();
+    const list = page.getByRole("dialog", { name: /^Annotations of / });
+    await expect(list.getByRole("listitem")).toHaveCount(texts.length);
+    for (const text of texts) await expect(list.getByText(text, { exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(list).toHaveCount(0);
+  };
   await page.goto(`/project/${data.team.id}/insights/${other.short_id}`);
-  await expect(notes).toHaveAccessibleName(/: (Release; Of the other|Of the other; Release)$/);
+  await says("Release", "Of the other");
   await page.goto(`/project/${data.team.id}/dashboard/${dashboard.id}`);
-  await expect(notes).toHaveAccessibleName(/: (Release; Of the dashboard|Of the dashboard; Release)$/);
+  await says("Release", "Of the dashboard");
   await page.goto(`/project/${data.team.id}/insights/${insight.short_id}`);
-  await expect(notes).toHaveAccessibleName(/: (Release; Of the dashboard|Of the dashboard; Release)$/);
+  await says("Release", "Of the dashboard");
   await shot("insight-annotations");
   await edit(page);
   await options(page);

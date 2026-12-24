@@ -188,6 +188,8 @@ test('makes an early access feature, releases it and shows who joined', async ()
   await waitFor(() => expect(flags(world).early[0]?.stage).toBe('beta'))
   expect(await screen.findByRole('tab', { name: 'Opted-In Users (3)' })).toBeTruthy()
   expect(screen.getByRole('tab', { name: 'Opted-Out Users (1)' })).toBeTruthy()
+  // Not what the server has kept from before: the lists below are always new.
+  expect(sent(world, 'POST', '/api/environments/1/query/')).toContainEqual(expect.objectContaining({ refresh: 'force_blocking' }))
 })
 
 test('general availability is asked about', async () => {

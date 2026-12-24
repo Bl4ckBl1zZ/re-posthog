@@ -58,8 +58,11 @@ test("people join a feature, leave it, and get it when it is released", async ({
   await join(ann, false);
   await expect.poll(() => has("ann"), SOON).toBe(false);
 
-  await page.reload();
-  await expect(page.getByRole("tab", { name: "Opted-Out Users (1)" })).toBeVisible(SOON);
+  // The choice is a property of the person, which is stored a moment after the event.
+  await expect(async () => {
+    await page.reload();
+    await expect(page.getByRole("tab", { name: "Opted-Out Users (1)" })).toBeVisible({ timeout: 2000 });
+  }).toPass(SOON);
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   await page.getByRole("combobox", { name: "Stage of the feature" }).click();
   await page.getByRole("option", { name: "General availability" }).click();

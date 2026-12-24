@@ -32,9 +32,9 @@ test("a flag that is made and turned off reaches the SDKs", async ({ page, data 
   await expect.poll(() => flagFor(page.request, data, "new-checkout", "ann"), SOON).toBe(true);
 
   await page.goto(list);
-  await page.getByRole("switch", { name: "Enabled: new-checkout" }).click();
+  await page.getByRole("switch", { name: /^Enabled ?: new-checkout$/ }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Disable only" }).click();
-  await expect(page.getByRole("switch", { name: "Disabled: new-checkout" })).toBeVisible();
+  await expect(page.getByRole("switch", { name: /^Disabled ?: new-checkout$/ })).toBeVisible();
   // Flags that are off are left out, or false.
   await expect.poll(async () => (await flagFor(page.request, data, "new-checkout", "ann")) ?? false, SOON).toBe(false);
 });
@@ -112,7 +112,7 @@ test("a recording plays @slow", async ({ page, data, shot }) => {
   await page.goto(`/project/${data.team.id}/replay/${session}`);
   const recorded = page.frameLocator('iframe[title="Recorded page"]');
   await expect(recorded.getByText("Beans of the month")).toBeVisible();
-  await page.getByRole("button", { name: "Play", exact: true }).click();
+  await page.getByRole("button", { name: /^Play( again)? \(space\)$/ }).click();
   await expect(recorded.getByText("Sold out")).toBeVisible({ timeout: 15_000 });
   await shot("replay");
   await page.goto(`/project/${data.team.id}/replay`);
@@ -149,12 +149,14 @@ test("a survey is made, launched and asked for by the SDK", async ({ page, data,
     return all.filter((one) => one.start_date && !one.end_date).map((one) => one.name);
   };
   await page.goto(`/project/${data.team.id}/surveys/new`);
+  await page.getByRole("button", { name: /^More templates/ }).click();
   await page.getByRole("button", { name: /Customer satisfaction/ }).click();
   await page.getByLabel("Name", { exact: true }).fill("Checkout feedback");
   await page.getByRole("button", { name: "Save as draft" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Checkout feedback" })).toBeVisible();
   expect(await surveys()).toEqual([]);
-  await page.getByRole("button", { name: "Launch" }).click();
+  await page.getByRole("button", { name: "Launch survey" }).click();
+  await page.getByRole("dialog", { name: "Launch this survey?" }).getByRole("button", { name: "Launch", exact: true }).click();
   await expect(page.getByText("Running", { exact: true })).toBeVisible();
   await expect.poll(surveys, SOON).toEqual(["Checkout feedback"]);
   await shot("survey");
@@ -224,6 +226,7 @@ test("planned changes of a flag happen, repeat and can be removed @slow", async 
   /** The form is open as long as nothing is planned. */
   const form = page.getByRole("region", { name: "Schedule a change" });
   const plan = async (state: "enabled" | "disabled", repeat?: string) => {
+    await expect(form.or(page.getByRole("button", { name: "Schedule a change" })).first()).toBeVisible();
     if (!(await form.isVisible())) await page.getByRole("button", { name: "Schedule a change" }).click();
     const status = form.getByRole("switch", { name: /Flag will be/ });
     if (!((await status.getAttribute("aria-checked")) === String(state === "enabled"))) await status.click();

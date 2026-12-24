@@ -126,23 +126,20 @@ test("a prompt contains another one, and is gone when it is archived", async ({ 
 test("an assistant connects with what the page shows", async ({ page, data, shot }) => {
   test.setTimeout(60_000);
   /** Makes a key on its page, which shows it once. */
-  const newKey = async (label: string, access: "Read" | "Read and write") => {
+  const newKey = async (label: string, access: "Read" | "Write") => {
     await page.goto(`/project/${data.team.id}/ai/mcp`);
     await page.getByRole("link", { name: "API keys" }).last().click();
-    await page.getByRole("button", { name: "New key" }).click();
-    const dialog = page.getByRole("dialog", { name: "New key" });
-    await dialog.getByLabel("Name", { exact: true }).fill(label);
-    await dialog.getByRole("combobox", { name: "Access", exact: true }).click();
-    await page.getByRole("option", { name: /^Limited/ }).click();
-    await dialog.getByRole("combobox", { name: "Access to Feature flags" }).click();
-    await page.getByRole("option", { name: access, exact: true }).click();
+    await page.getByRole("button", { name: "Create personal API key" }).first().click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Label").fill(label);
+    await dialog.getByRole("searchbox", { name: "Search scopes" }).fill("feature flags");
+    await dialog.getByRole("radiogroup", { name: "Access to Feature flags" }).getByRole("radio", { name: access, exact: true }).click();
     await dialog.getByRole("button", { name: "Create key" }).click();
-    const shown = page.getByRole("dialog", { name: "Copy your key now" });
-    const key = await shown.locator("code").textContent();
-    await shown.getByRole("button", { name: "I have copied it" }).click();
+    const key = await page.getByText(/^phx_\w{20}/).textContent();
+    await page.getByRole("button", { name: "I have copied it" }).click();
     return key ?? "";
   };
-  const writer = await newKey("Assistant", "Read and write");
+  const writer = await newKey("Assistant", "Write");
   const reader = await newKey("Only looks", "Read");
 
   await page.goto(`/project/${data.team.id}/ai/mcp`);

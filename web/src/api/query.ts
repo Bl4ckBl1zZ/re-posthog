@@ -123,15 +123,16 @@ function useWaitsForLong(teamId: number, hash: string, isRunning: boolean): bool
 
 /**
  * Runs a query and keeps its result. When the query changes, the one before is stopped, and its
- * result stays until the new one arrives. `null` runs nothing, for a query that is not finished.
+ * result stays until the new one arrives. `null` runs nothing, for a query that is not finished. `isFresh` goes past
+ * what the server has kept, for small queries whose numbers stand beside a list that is always new.
  */
-export function useQueryRun<Results = unknown>(teamId: number, spec: QuerySpec | null): QueryRun<Results> {
+export function useQueryRun<Results = unknown>(teamId: number, spec: QuerySpec | null, { isFresh = false } = {}): QueryRun<Results> {
   const client = useQueryClient()
   const { data, error, fetchStatus, isPlaceholderData, isPending } = useQuery({
-    ...options<Results>(teamId, spec),
+    ...options<Results>(teamId, spec, isFresh),
     enabled: spec !== null,
     // As long as the server keeps a result.
-    staleTime: 60_000,
+    staleTime: isFresh ? 0 : 60_000,
     // Queries are expensive. People ask for new numbers with a button.
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,

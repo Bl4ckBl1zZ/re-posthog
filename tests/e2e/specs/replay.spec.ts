@@ -149,6 +149,8 @@ test("a visit is recorded, played, found, shared and deleted @slow", async ({ pa
     const line = inspector.getByRole("button", { name: /The basket is broken 2/ });
     await expect(line).toHaveCount(1);
     await line.click();
+    // It stands a second before the line, still in the other tab.
+    await page.getByRole("button", { name: "Play (space)" }).click();
     await expect(recorded.getByRole("heading", { name: "First tab" })).toBeVisible();
     await search.fill("/basket?clicks=1");
     await expect(inspector.getByRole("button", { name: /503.*\/basket\?clicks=1/ }).first()).toBeVisible();
