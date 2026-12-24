@@ -101,7 +101,7 @@ const ROUTES: Record<string, Record<string, (made: Filled) => string[]>> = {
   logs: {
     logs: () => ["logs"],
     "logs/alerts": () => ["logs/alerts"],
-    "logs/alerts/$alertId": () => ["logs/alerts/new"],
+    "logs/alerts/$alertId": ({ logAlert }) => [`logs/alerts/${logAlert}`, "logs/alerts/new"],
     "logs/sql": () => ["logs/sql"],
     "logs/settings": () => ["logs/settings"],
     "logs/drop-rules/$ruleId": ({ rule }) => [`logs/drop-rules/${rule}`, "logs/drop-rules/new"],
@@ -176,12 +176,21 @@ interface Look {
   empty: string[];
 }
 
+/** What a page may say though nothing is wrong. */
+const HARMLESS = [
+  // The player shows a recorded page in a frame that must not run scripts, and Chromium says each time that none ran.
+  /^Blocked script execution in .* the document's frame is sandboxed/,
+  // Why a line of code is not the one of the source: nobody answers at shop.example.test.
+  /^The script could not be loaded$/,
+];
+const isHarmless = (text: string) => HARMLESS.some((one) => one.test(text.trim()));
+
 /** Opens one address, and says what is wrong with it. */
 async function look(page: Page, project: string, address: string): Promise<Look> {
   const problems: string[] = [];
   const listeners = {
     pageerror: (error: Error) => problems.push(String(error)),
-    console: (message: { type: () => string; text: () => string }) => message.type() === "error" && !message.text().startsWith("Failed to load resource") && problems.push(`console: ${message.text().slice(0, 600)}`),
+    console: (message: { type: () => string; text: () => string }) => message.type() === "error" && !message.text().startsWith("Failed to load resource") && !isHarmless(message.text()) && problems.push(`console: ${message.text().slice(0, 600)}`),
     response: (answer: { status: () => number; url: () => string; request: () => { method: () => string } }) => {
       if (answer.status() >= 400) problems.push(`${answer.status()} ${answer.request().method()} ${answer.url().replace(/^https?:\/\/[^/]+/, "")}`);
     },
@@ -197,7 +206,7 @@ async function look(page: Page, project: string, address: string): Promise<Look>
     const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     if (wide > 0) problems.push(`${wide} px too wide`);
     const failed = await page.getByText(/went wrong|not found\b|could not be (loaded|calculated)|has a mistake|This page does not exist/i).allInnerTexts();
-    problems.push(...failed.map((text) => `says: ${text.slice(0, 300)}`));
+    problems.push(...failed.filter((text) => !isHarmless(text)).map((text) => `says: ${text.slice(0, 300)}`));
     empty = await page.locator("main").getByText(/^(No |Nothing|There (is|are) no|You have no|Nobody)/).allInnerTexts();
   } catch (error) {
     problems.push(String(error).split("\n").slice(0, 4).join(" "));

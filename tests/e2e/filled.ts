@@ -67,6 +67,7 @@ export interface Filled {
   destination: string;
   batchExport: string;
   alert: string;
+  logAlert: string;
   subscription: number;
   variable: string;
   playlist: string;
@@ -155,7 +156,7 @@ export async function fill(data: Data): Promise<Filled> {
         initialOffset: { left: 0, top: 0 },
       },
     },
-    ...Array.from({ length: 12 }, (_, step) => ({ type: 3, timestamp: start + 5000 + step * 18_000, data: { source: 2, type: 2, id: 7, x: 60 + step * 5, y: 130 } })),
+    ...Array.from({ length: 12 }, (_, step) => ({ type: 3, timestamp: start + 5000 + step * 2_000, data: { source: 2, type: 2, id: 7, x: 60 + step * 5, y: 130 } })),
     { type: 6, timestamp: start + 60_000, data: { plugin: "rrweb/console@1", payload: { level: "error", payload: ['"The price is missing"'], trace: [] } } },
     { type: 6, timestamp: start + 61_000, data: { plugin: "rrweb/network@1", payload: { requests: [{ name: "https://shop.example.test/api/cart", entryType: "resource", initiatorType: "fetch", method: "GET", responseStatus: 500, startTime: 61_000, duration: 320, timestamp: start + 61_000 }] } } },
     { type: 5, timestamp: start + 4 * MINUTE, data: { tag: "end", payload: {} } },
@@ -231,6 +232,13 @@ export async function fill(data: Data): Promise<Filled> {
   const destination = await post("destinations/", { name: "Orders to the shop", enabled: false, template_id: "webhook", inputs: { url: "https://shop.example.test/orders" }, filters: { events: [{ id: "order completed", name: "order completed", type: "events" }] } });
   const batchExport = await post("batch_exports/", { name: "All events", interval: "day", format: "jsonl", bucket: "exports", region: "eu-central-1", access_key_id: "synthetic", secret_access_key: "synthetic-secret", enabled: false });
   const alert = await post("alerts/", { name: "Many visits", insight: first.id, enabled: true, calculation_interval: "daily", subscribed_users: [data.accounts.userId], config: { type: "TrendsAlertConfig", series_index: 0 }, condition: { type: "absolute_value" }, threshold: { configuration: { type: "absolute", bounds: { upper: 100_000 } } } });
+  // As the form for logs makes them.
+  const counted = await post("insights/", { name: "Payment errors", query: { kind: "DataVisualizationNode", source: { kind: "HogQLQuery", query: "SELECT count() AS logs FROM logs WHERE timestamp > now() - INTERVAL 5 MINUTE" } } });
+  const logAlert = await post("alerts/", {
+    name: "Payment errors", insight: counted.id, enabled: true, calculation_interval: "every_15_minutes", subscribed_users: [data.accounts.userId], condition: { type: "absolute_value" },
+    threshold: { configuration: { type: "absolute", bounds: { lower: null, upper: 100 } } },
+    config: { type: "HogQLAlertConfig", once: true, cooldown_minutes: 0, notify_on_end: true, logs: { filter: { severityLevels: ["error"] }, trigger: { operator: "above", threshold: 100, windowMinutes: 5, datapoints: 1, periods: 1, everyMinutes: 15 } } },
+  });
   const subscription = await post("subscriptions/", { insight: first.id, title: "Visits of the week", target_type: "email", target_value: "team@example.test", frequency: "weekly", byweekday: ["monday"], interval: 1, start_date: new Date(now + DAY).toISOString(), send_test_now: false });
   const variable = await post("insight_variables/", { name: "Browser", type: "String", default_value: "Chrome" });
   const playlist = await post("session_recordings/playlists/", { name: "To watch" });
@@ -269,6 +277,7 @@ export async function fill(data: Data): Promise<Filled> {
     destination: destination.id,
     batchExport: batchExport.id,
     alert: alert.id,
+    logAlert: logAlert.id,
     subscription: subscription.id,
     variable: variable.id,
     playlist: playlist.short_id,

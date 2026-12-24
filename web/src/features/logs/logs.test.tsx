@@ -347,3 +347,9 @@ test('compares operations and opens one', async () => {
   expect(await screen.findByText('1 of 1')).toBeTruthy()
   expect(await screen.findByRole('list', { name: 'Spans' })).toBeTruthy()
 })
+
+test('the address of a new alert leads to the list, where it is made', async () => {
+  const { router } = renderApp('/project/1/logs/alerts/new')
+  expect(await screen.findAllByRole('button', { name: 'New alert' })).not.toHaveLength(0)
+  expect(router.state.location.pathname).toBe('/project/1/logs/alerts')
+})

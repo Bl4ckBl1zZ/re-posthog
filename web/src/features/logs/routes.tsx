@@ -35,6 +35,10 @@ const alerts = createRoute({
 const alert = createRoute({
   getParentRoute: () => projectRoute,
   path: 'logs/alerts/$alertId',
+  // A new one is made in a window over the list.
+  beforeLoad: ({ params: { teamId, alertId } }) => {
+    if (alertId === 'new') throw redirect({ to: '/project/$teamId/logs/alerts', params: { teamId }, replace: true })
+  },
   component: lazyRouteComponent(() => import('./alert-page'), 'LogsAlertPage'),
 })
 
