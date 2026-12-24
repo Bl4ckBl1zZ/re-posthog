@@ -150,7 +150,7 @@ Those were VMs with 4 CPUs. A new VM is ready after about 30 s, and the source i
   and the job takes another. `tools/dev/test-clean` proves it on a real VM.
 - Before a job, all cores of the VM are kept busy for 3 seconds. If others on its host take more than 20 % of that time
   (steal), the job takes another VM, twice at most. From 10 % during the job, the script says so at the end: do not compare such times.
-  plan. The last 40 of the 345 are for the final round: from 305 on, only lanes in
+  plan. None are kept back now. When some are (`RESERVE`), only lanes in
   `/home/dev/state/boat/first` get a new VM or more time on one. If only the time promised to running VMs is in the way, these lanes wait for it. A line `<lane> <minutes>` (10 to 59) in `minutes` there promises less than an hour for a job known to be short; its VM lives no longer. The script refuses to start or extend a VM beyond these. The time that
   running VMs have left counts as used. If it cannot create one, the job waits for
   a VM that is there.

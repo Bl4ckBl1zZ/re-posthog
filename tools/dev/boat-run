@@ -20,13 +20,13 @@ BOAT=/mnt/c/Users/user/.ascii/bin/boat.exe
 WINTAR=/mnt/c/Windows/System32/tar.exe
 GIT="/mnt/c/Program Files/Git/cmd/git.exe"
 # The user allowed any size and number on 2026-12-23, if none runs idle, and 350 hours
-# for the whole job (raised from 300 that evening). 345 leaves room for what is billed late.
-# MAX_VMS is for all sizes together. OWN of these places are only for small ones, so that
+# for the whole job (raised from 300 that evening). For v0.2.0 the owner allowed more on 2026-12-24: 385 in all,
+# as long as 200 stay in the plan. # MAX_VMS is for all sizes together. OWN of these places are only for small ones, so that
 # those that cost most never keep out those that cost least. $DIR/max, "<all> <own>", goes
 # before both, also for jobs that wait already.
-MAX_VMS=12 OWN=4 MAX_HOURS=345 start=1
+MAX_VMS=6 OWN=2 MAX_HOURS=385 start=1
 MOST=24      # an older version ends if it sees more large VMs than this, or more others
-RESERVE=40   # of them: these last ones are for the lanes in $DIR/first
+RESERVE=0    # of them: these last ones are for the lanes in $DIR/first
 # What an hour costs, in the seconds that boat.dev counts: 2 CPUs and 4 GB, 4 and 8, 8 and 16.
 declare -A HOUR=([small]=1800 [default]=3600 [large]=7200)
 SIZE=default
@@ -36,7 +36,7 @@ SIZE=default
 IDLE=45 WATCH_EVERY=30 WATCH_ON=600
 # Set while the hours are used up: a job would extend the time of its VM past the limit.
 closed=
-MIN_PLAN_HOURS=300   # never start a VM below this
+MIN_PLAN_HOURS=202   # never start a VM below this
 TTL=3600
 MIN_LEFT=3500        # a job starts with at least this many seconds left, else its VM is extended to TTL
 FULL=1024            # under this many free MB a disk is full
