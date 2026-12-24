@@ -92,7 +92,9 @@ Migration `postgres/0066_event_owners.sql`: `owner` and `primary_property` of `e
 - Counted are insights, the persons behind them, SQL (`event = '…'` and `event IN (…)`) and AI and web queries that name an event, also those of
   alerts. Names behind an action count too. Not counted: lists of events and sessions, so that looking at the page of an event does not raise its number.
 - It is about events and not about properties.
-- **How it merges:** MERGE_RESULT
+- **How it merges:** tried with `git merge-tree`. `engine.rs` merges without conflicts with `insights`, `people`, `sql` and `mcp` together.
+  `query/src/lib.rs` has one conflict, between `people` (`mod sessions_query;`) and `mcp` (`mod system;`), not from here: keep both lines.
+  `definitions/src/lib.rs` has one between this lane (`mod bulk;`) and `settings` (`mod drops;`): keep both lines. This lane has none with any other.
 
 ## Stars, recents and folders (asked for by `shell`)
 
