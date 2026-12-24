@@ -16,7 +16,9 @@ use utoipa_axum::routes;
 
 mod export;
 mod groups;
+mod order;
 mod persons;
+mod views;
 
 /// PostHog's paths end in a slash. Both forms work, ours are documented.
 pub(crate) fn routes() -> OpenApiRouter<Context> {
@@ -36,6 +38,8 @@ pub(crate) fn routes() -> OpenApiRouter<Context> {
         .routes(routes!(persons::split))
         .routes(routes!(persons::merge))
         .routes(routes!(persons::cohorts))
+        .routes(routes!(views::list, views::create))
+        .routes(routes!(views::update, views::delete))
         .routes(routes!(groups::list))
         .routes(routes!(groups::find))
         .routes(routes!(groups::types))
@@ -92,6 +96,14 @@ pub(crate) fn routes() -> OpenApiRouter<Context> {
         .route(
             &format!("{groups}_types/update_metadata/"),
             patch(groups::rename_types),
+        )
+        .route(
+            "/api/projects/{team_id}/saved_views/",
+            get(views::list).post(views::create),
+        )
+        .route(
+            "/api/projects/{team_id}/saved_views/{id}/",
+            patch(views::update).delete(views::delete),
         )
         .layer(axum::middleware::from_fn(app_core::http::weigh_json))
 }

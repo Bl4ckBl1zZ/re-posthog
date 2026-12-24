@@ -1,8 +1,9 @@
 use app_core::auth::Scope;
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
-use app_core::ids::ProjectId;
+use app_core::ids::{ProjectId, TeamId};
 use app_core::persons::{MAX_ID_CHARS, Properties};
+use app_core::query::{Freshness, QueryRequest};
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -10,8 +11,10 @@ use axum::http::HeaderMap;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
+use serde_json::{Value, json};
 use utoipa::{IntoParams, ToSchema};
 
+use super::order::{Order, first_column};
 use super::persons::{Keys, PropertyDeletion};
 use super::{
     MAX_PAGE_BYTES, Stored, begin_search, body, next, pattern, query, read_stored, team, too_slow,
@@ -63,13 +66,94 @@ pub(crate) struct Filters {
     search: Option<String>,
     /// A part of the key.
     group_key: Option<String>,
+    /// Property filters as JSON, in the format of insights. New groups are found by them a
+    /// few seconds later.
+    properties: Option<String>,
+    /// Such as `created_at DESC` or `properties.name`; by key if not given. Other HogQL on
+    /// the table `groups` needs the scope `query:read`. Groups without a value come last.
+    order_by: Option<String>,
     /// 1 to 1,000; 100 if not given. Large groups can make a page shorter.
     limit: Option<i64>,
     /// From the address in `next`.
     cursor: Option<String>,
 }
 
-/// The groups of one type, by key.
+/// Groups that ClickHouse finds and sorts, and how many come before the next page.
+async fn sorted(
+    context: &Context,
+    team: TeamId,
+    filters: &Filters,
+    (term, key): (Option<&str>, Option<&str>),
+    order: Option<&Order>,
+    limit: i64,
+) -> Result<(Vec<Row>, Option<u32>), ApiError> {
+    let properties = filters.properties.as_deref().filter(|text| !text.is_empty());
+    let properties: Value = serde_json::from_str(properties.unwrap_or("[]"))
+        .map_err(|_| ApiError::invalid("properties", "Must be JSON."))?;
+    let place = filters.cursor.as_deref().filter(|text| !text.is_empty());
+    let place: u32 = place
+        .map_or(Ok(0), str::parse)
+        .map_err(|_| ApiError::invalid("cursor", "Belongs to another list."))?;
+    let order = order.map_or("key".to_owned(), |order| order.clause("key"));
+    let query = json!({
+        "kind": "HogQLQuery", "filters": {"properties": properties},
+        "values": {
+            "index": filters.group_type_index,
+            "all": term.is_none(), "pattern": pattern(term.unwrap_or_default()),
+            "key": pattern(key.unwrap_or_default()),
+        },
+        "query": format!(
+            "SELECT key FROM groups WHERE index = {{index}} AND {{filters}}
+                 AND ({{all}} OR key ILIKE {{pattern}} OR properties.name ILIKE {{pattern}})
+                 AND key ILIKE {{key}}
+             ORDER BY {order} LIMIT {} OFFSET {place}",
+            limit + 1
+        ),
+    });
+    let request = QueryRequest {
+        query,
+        filters_override: None,
+        variables_override: None,
+        freshness: Freshness::Recalculate,
+    };
+    let answer = context.query.run(team, request).await?;
+    let mut keys = first_column(&answer.results);
+    let has_more = keys.len() as i64 > limit;
+    keys.truncate(limit as usize);
+    type Found = (i16, String, Stored, DateTime<Utc>, i64, i64);
+    let rows: Vec<Found> = sqlx::query_as(
+        "SELECT type_index, group_key, properties, created_at, position, found FROM (
+             SELECT *, count(*) OVER () AS found,
+                 sum(octet_length(properties::text)) OVER (ORDER BY position) AS total
+             FROM (
+                 SELECT type_index, group_key, properties, created_at, position
+                 FROM unnest($3::text[]) WITH ORDINALITY AS wanted (group_key, position)
+                 JOIN groups USING (group_key) WHERE team_id = $1 AND type_index = $2
+             ) AS found
+         ) AS page
+         WHERE total <= $4 OR total = octet_length(properties::text) ORDER BY position",
+    )
+    .bind(team)
+    .bind(filters.group_type_index)
+    .bind(&keys)
+    .bind(MAX_PAGE_BYTES)
+    .fetch_all(&context.postgres)
+    .await?;
+    let shown = match rows.last() {
+        // The page was cut.
+        Some(last) if last.5 > rows.len() as i64 => Some(last.4),
+        _ => has_more.then_some(keys.len() as i64),
+    };
+    let shown = shown.and_then(|shown| u32::try_from(shown).ok());
+    let rows = rows.into_iter();
+    let rows = rows.map(|(index, key, properties, at, ..)| (index, key, properties, at));
+    Ok((
+        rows.collect(),
+        shown.map(|shown| place.saturating_add(shown)),
+    ))
+}
+
+/// The groups of one type, by key if no order is given.
 #[utoipa::path(get, path = "/api/projects/{team_id}/groups", operation_id = "listGroups",
     params(("team_id" = i64, Path), Filters),
     responses((status = 200, body = GroupPage), (status = 400, body = ErrorBody),
@@ -90,7 +174,40 @@ pub(crate) async fn list(
         return Err(ApiError::invalid("limit", "Must be between 1 and 1000."));
     }
     let given = |text: Option<String>| text.filter(|text| !text.is_empty()).map(|t| clean(&t));
-    let (term, key) = (given(filters.search), given(filters.group_key));
+    let (term, key) = (
+        given(filters.search.clone()),
+        given(filters.group_key.clone()),
+    );
+    let order_by = given(filters.order_by.clone());
+    if order_by.is_some() || given(filters.properties.clone()).is_some() {
+        let order = order_by.as_deref();
+        let order = order.map(|text| Order::parse(text, &["key", "created_at"], &[]));
+        let order = order.transpose()?;
+        if order.as_ref().is_some_and(|order| !order.is_plain) {
+            let scope = Scope::read("query");
+            context.auth.team(&headers, team, scope).await?;
+        }
+        let wanted = (term.as_deref(), key.as_deref());
+        let (rows, last) = sorted(&context, team, &filters, wanted, order.as_ref(), limit).await?;
+        let params = [
+            (
+                "group_type_index",
+                Some(filters.group_type_index.to_string()),
+            ),
+            ("search", term),
+            ("group_key", key),
+            ("properties", filters.properties),
+            ("order_by", order_by),
+            ("limit", Some(limit.to_string())),
+            ("cursor", last.map(|last| last.to_string())),
+        ];
+        let path = format!("/api/projects/{team}/groups");
+        return Ok(Json(GroupPage {
+            next: last.is_some().then(|| next(&context, &path, &params)),
+            previous: None,
+            results: rows.into_iter().map(GroupBody::from).collect(),
+        }));
+    }
     let begin = begin_search!("20s");
     let mut transaction = context.postgres.begin_with(begin).await?;
     type Found = (i16, String, Stored, DateTime<Utc>, i64);

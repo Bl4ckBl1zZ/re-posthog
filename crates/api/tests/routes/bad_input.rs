@@ -472,6 +472,9 @@ fn full_body(route: &str) -> Option<Value> {
         ("POST", "persons/bulk_delete") => json!({ "ids": [uuid], "delete_events": false }),
         ("POST", "persons/{id}/merge") => json!({ "ids": [uuid] }),
         ("POST", "persons/{id}/update_property") => json!({ "key": "a", "value": 1 }),
+        ("POST", "saved_views") => json!({
+            "context": "events", "name": "x", "columns": ["event"], "filters": {},
+        }),
         ("POST", "session_recordings/bulk_delete") => json!({ "session_recording_ids": ["x"] }),
         ("POST", "scheduled_changes") => json!({
             "model_name": "FeatureFlag", "record_id": "1", "scheduled_at": "2099-01-01T00:00:00Z",
