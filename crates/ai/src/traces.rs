@@ -303,6 +303,24 @@ fn query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiError> {
     Ok(query.0)
 }
 
+/// What the JSON of an event must have somewhere if this filter lets it through. To look for a word
+/// in the text costs much less than to read a property out of it, which prompts make long. Only
+/// letters and digits, since JSON can write all others in another way.
+fn word_in_event(filter: &Value) -> Option<&str> {
+    let is_of_event = matches!(filter["type"].as_str(), None | Some("event"));
+    // Those are calculated, and the event does not have them.
+    let is_stored = !filter["key"].as_str()?.starts_with("$virt_");
+    let value = match &filter["value"] {
+        Value::Array(list) if list.len() == 1 => &list[0],
+        value => value,
+    };
+    let word = value.as_str()?;
+    let is_plain = word.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ');
+    let is_word = !word.is_empty() && is_plain;
+    let is_text = filter["operator"] == "icontains";
+    (is_of_event && is_stored && is_text && is_word).then_some(word)
+}
+
 /// The query that finds the AI events which the filter for test accounts and the filters of
 /// the page let through. They can ask for anything that insights can, such as persons and
 /// cohorts.
@@ -342,6 +360,9 @@ async fn matching(
     if !chosen.is_empty() {
         let condition = target.filter("events", Of::Event, &properties);
         conditions.push(format!("({})", condition.map_err(wrong)?));
+        for word in chosen.iter().filter_map(word_in_event) {
+            conditions.insert(0, format!("toString(properties) ILIKE '%{word}%'"));
+        }
     }
     let query = format!(
         "SELECT uuid FROM events WHERE startsWith(event, '$ai_') \

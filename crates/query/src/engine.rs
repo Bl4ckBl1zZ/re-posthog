@@ -1328,7 +1328,10 @@ impl Engine {
         let answer = answer.await.map_err(author)?;
         let (mut rows, mut types) = (answer.rows.rows, answer.rows.types);
         let has_more = rows.len() > plan.limit as usize;
-        rows.truncate(plan.limit as usize);
+        // If they are not sorted yet, nobody knows here which one is too many.
+        if plan.sorted_by.is_none() {
+            rows.truncate(plan.limit as usize);
+        }
         let later = plan
             .query_later(&rows)
             .map_err(|error| author(error.into()))?;
@@ -1336,7 +1339,7 @@ impl Engine {
         if let Some(query) = later {
             let own = target.clone();
             let options = Options {
-                max_limit: u64::from(plan.limit),
+                max_limit: u64::from(plan.limit) + 1,
                 ..Options::default()
             };
             let compiled = aside(move || {
@@ -1349,6 +1352,7 @@ impl Engine {
             (found, found_types) = (later.rows.rows, later.rows.types);
         }
         plan.fill(&mut rows, found);
+        rows.truncate(plan.limit as usize);
         plan.fill_types(&mut types, &found_types);
         Ok(QueryResponse {
             results: rows.into_iter().map(Value::Array).collect(),

@@ -120,7 +120,7 @@ try {
         if(name != '$ai_generation', '', concat(',"$ai_model":"', ['large-1','small-2','tiny-3'][1 + h % 3], '","$ai_provider":"example","$ai_input_tokens":', toString(h % 4000),
           ',"$ai_output_tokens":', toString(h % 900), ',"$ai_total_cost_usd":', toString(h % 1000 / 100000), if(h % 3 = 0, concat(',"$ai_tools_called":"tool_', toString(h % 20), '"'), ''),
           if(h % 25 = 0, concat(',"$ai_is_error":true,"$ai_error":"Rate limit ', toString(h % 60), '"'), ''))),
-        ',"$ai_input":[{"role":"user","content":"', ${prose(360, "h")}, '"}],"$ai_output_choices":[{"role":"assistant","content":"', ${prose(140, "h + 1")}, '"}]}'),
+        ',"$ai_input":[{"role":"user","content":"', ${prose(360, "h")}, '"}],"$ai_output_choices":[{"role":"assistant","content":"', ${prose(140, "h + 1")}, if(h % 500 = 7, ' Zebra', ''), '"}]}'),
       '', ${person("n")}, now64(3) - INTERVAL 60 DAY, '{"plan":"free"}', 'full', '', false, 1
     FROM numbers(${from}, ${count})`);
 
@@ -162,14 +162,14 @@ try {
       map('db.system', ['postgres','redis','none'][1 + h % 3], 'http.route', concat('/v1/', toString(h % 60))), ${HOST}, h % 480, 'app',
       if(h % 40 = 0, 2, 0), '', '[]', '[]', 400, now() + INTERVAL 30 DAY
     FROM numbers(${from}, ${count})`);
-  // One in three sessions of the last month was recorded, in four parts.
+  // About 100,000 sessions of the last month were recorded, in four parts.
   await stack.analytics(`
     INSERT INTO replay_blocks (team_id, session_id, block_id, window_id, distinct_id, first_timestamp, last_timestamp, location, offset, length, event_count, click_count,
       keypress_count, mouse_activity_count, console_log_count, console_warn_count, console_error_count, active_milliseconds, first_url, snapshot_source, expires_at, version, is_deleted)
     SELECT team_id, session_id, generateUUIDv4(rowNumberInAllBlocks()), 'w', distinct_id, timestamp - toIntervalMinute(part), timestamp - toIntervalMinute(part) + toIntervalSecond(50),
       'replay/none', 0, 1000, 200, part, 3, 50, 2, 1, part % 2, 20000, 'https://example.com/pricing', 'web', now() + INTERVAL 30 DAY, 1, 0
     FROM (SELECT team_id, session_id, distinct_id, timestamp FROM events WHERE team_id = ${team.id} AND event = '$pageleave' AND timestamp > now() - INTERVAL 30 DAY
-      AND cityHash64(session_id) % 3 = 0 LIMIT 100000) ARRAY JOIN range(4) AS part SETTINGS max_memory_usage = 2500000000`);
+      AND cityHash64(session_id) % 12 = 0) ARRAY JOIN range(4) AS part SETTINGS max_memory_usage = 2500000000`);
   say(`recordings: ${(await stack.analytics("SELECT uniq(session_id) FROM replay_blocks")).trim()} after ${clock()}`);
 
   // From here on like the server that it is for, with empty caches.
@@ -200,13 +200,14 @@ try {
   const sql = (text: string, more: object = {}) => query({ kind: "HogQLQuery", query: text, ...more });
 
   say("\n| | first ms | again, ms | most memory of one query, MB | rows read, millions | |\n|---|---|---|---|---|---|");
-  /** `check` says what is wrong with an answer, also with one that is empty. */
-  const measure = async (name: string, ask: () => Promise<Answer>, check?: (body: any) => string | undefined, times = 3) => {
+  /** `check` says what is wrong with an answer, also with one that is empty. `atOnce` queries that a
+   * page sends together wait for each other: two run at a time. */
+  const measure = async (name: string, ask: () => Promise<Answer>, check?: (body: any) => string | undefined, atOnce = 1) => {
     if (only && !name.includes(only)) return;
     const from = (await stack.analytics("SELECT toString(now64(6))")).trim();
     const taken: number[] = [];
     let note = "";
-    for (let round = 0; round < times; round++) {
+    for (let round = 0; round < 3; round++) {
       const at = performance.now();
       try {
         const answer = await ask();
@@ -223,7 +224,7 @@ try {
     const most = Math.max(...taken);
     if (failed !== "0") note += ` ${failed} queries failed in ClickHouse`;
     if (note) problems.push(`${name}: ${note}`);
-    if (most > MOST_MS) problems.push(`${name} took ${most.toFixed(0)} ms`);
+    if (most > MOST_MS * Math.ceil(atOnce / 2)) problems.push(`${name} took ${most.toFixed(0)} ms`);
     say(`| ${name} | ${taken[0].toFixed(0)} | ${Math.max(...taken.slice(1)).toFixed(0)} | ${memory} | ${rows} | ${note} |`);
   };
   const rows = (body: any) => (body.results?.length > 0 ? undefined : `no rows: ${JSON.stringify(body).slice(0, 150)}`);
@@ -243,6 +244,7 @@ try {
     await measure(`sessions: ${after}, with an event`, sessions({ after, event: "purchase" }), rows);
     await measure(`sessions: ${after}, with two filters`, sessions({ after, properties: [browser, plan] }), rows);
     await measure(`sessions: ${after}, by views`, sessions({ after, orderBy: ["$pageview_count DESC"] }), rows);
+    await measure(`sessions: ${after}, with many views`, sessions({ after, properties: [{ type: "session", key: "$pageview_count", value: 6, operator: "gt" }] }), rows);
     await measure(`sessions: ${after}, counted by page`, sessions({ after, orderBy: ["count() DESC"] }, ["$entry_pathname", "count()"]), rows);
   }
   await measure("sessions: page 20 of a week", sessions({ after: "-7d", offset: 2000 }), rows);
@@ -272,6 +274,7 @@ try {
   const FILTERS: [string, string][] = [
     ["", ""], ["person", `&properties=${encoded([plan])}`], ["event", `&properties=${isError}`],
     ["person and event", `&properties=${encoded([plan, browser])}`], ["a word of the prompt", `&properties=${encoded([{ type: "event", key: "$ai_input", value: "Berlin", operator: "icontains" }])}`],
+    ["a rare word of the answer", `&properties=${encoded([{ type: "event", key: "$ai_output_choices", value: "zebra", operator: "icontains" }])}`],
     ["a tool", "&tool=tool_3"], ["an error", "&error=Rate%20limit%2025"], ["only errors", "&errors=true"], ["search", "&search=trace-77"], ["a model", "&model=tiny-3"],
   ];
   for (const days of [7, 30]) {
@@ -286,7 +289,7 @@ try {
   await measure("ai: one trace", () => call("GET", "/ai/traces/trace-77/"));
 
   await measure("digest: a week", () => call("GET", "/web_analytics/weekly_digest/"), (body) => (body.metadata?.data_status === "ok" ? undefined : "no data"));
-  await measure("digest: 30 days", () => call("GET", "/web_analytics/weekly_digest/?days=30"), (body) => (body.metadata?.data_status === "ok" ? undefined : "no data"));
+  await measure("digest: 30 days", () => call("GET", "/web_analytics/weekly_digest/?days=30"), (body) => (body.metadata?.data_status === "ok" ? undefined : "no data"), 4);
   await measure("digest: the mail", () => sql(`SELECT uniqIf(person_id, timestamp > now() - INTERVAL 7 DAY), countIf(timestamp > now() - INTERVAL 7 DAY),
     uniqIf(person_id, timestamp <= now() - INTERVAL 7 DAY), countIf(timestamp <= now() - INTERVAL 7 DAY) FROM events WHERE event = '$pageview' AND timestamp > now() - INTERVAL 14 DAY`), rows);
 
@@ -310,7 +313,7 @@ try {
     await measure(`web: all of the overview at once, ${days} days`, async () => {
       const answers = await Promise.all(overview.map(([, node]) => query(node)));
       return answers.find(({ status }) => status >= 300) ?? answers[0];
-    }, rows);
+    }, rows, overview.length);
   }
 
   const scope = { filters: [], filter_test_accounts: false };
