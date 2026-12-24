@@ -17,7 +17,7 @@ The branch does not compile alone: it uses parts of seven other lanes (see "Like
 | 6 | Short ones hidden | done | More than 5 seconds of use. "0" shows all |
 | 7 | One search for every filter | done | `TaxonomicPicker` |
 | 8 | Match any | done | Dates, length, person and the choice for test users always count |
-| 9 | More kinds of filter | partly | Events with their own properties, actions, visited page, level, clicks, keys, web or mobile. **Not by the text of comments or by mouse activity** |
+| 9 | More kinds of filter | partly | Events with their own properties, actions, visited page, level, clicks, keys, web or mobile, with comments, text of a comment. **Not by mouse activity** |
 | 10 | More in each row | done | Browser, device, system, country, clicks, keys, errors, live, "Up next" |
 | 11 | Bulk actions | done | Collection, watched or not (with undo), delete; Shift for a range |
 | 12 | Reload | done | |
@@ -35,7 +35,7 @@ The branch does not compile alone: it uses parts of seven other lanes (see "Like
 | 24 | Page and window | done | Address with copy and link; follow one window |
 | 25 | Facts of the session | done | Session, person, device; each can become a filter; person properties can be pinned |
 | 26 | Name leads to the person | done | `PersonName` of lane `people` |
-| 27 | Comments and emoji | done | Through `features/discussion`. The moment is the start of the text, `[1:23] …`, as its table has no field for a time |
+| 27 | Comments and emoji | done | Through `features/discussion`, with the moment in `item_time`. Marks on the seek bar, in the inspector and below the player; a click jumps there |
 | 28 | Screenshot, clip, export | partly | Screenshot (PNG) and JSON. **No clips, GIF or MP4**: they need a browser on the server, and the task says not to build them. Pictures of other servers are missing in a screenshot |
 | 29 | Pictures and fonts of others | not | On purpose: only after a click, or their servers see who watches (`docs/differences.md`) |
 | 30 | Stylesheets of others | not | On purpose: a sheet can read parts of the page (`docs/differences.md`) |
@@ -47,7 +47,7 @@ The branch does not compile alone: it uses parts of seven other lanes (see "Like
 | 36 | Speed 3× | done | |
 | 37 | Kiosk and live number | done | |
 | 38 | A playlist plays in place | done | Starts at the first that was not watched; "Add recordings" in a large dialog |
-| 39 | Page of playlists | done | "Collections": search, creator, date, pin, duplicate, watch next. Three of PostHog's six ready lists, see below |
+| 39 | Page of playlists | done | "Collections": search, creator, date, pin, duplicate, watch next. Four of PostHog's six ready lists, see below |
 | 40 | Where it is already | done | Ticks, and a number on the button |
 | 41 | Private link at a time | done | |
 | 42 | Embed and inspector | done | |
@@ -59,8 +59,7 @@ The branch does not compile alone: it uses parts of seven other lanes (see "Like
 
 - **List and player** (`SessionRecordings.tsx`, `playlist`, `player`): no "Load recording file" (needs a licence there). PostHog has a button for clips.
   Ours has one more button, for pictures of other servers.
-- **Collections** (`collections`): the ready lists "commented", "exported" and "frustrated" are missing. The first needs a query on comments, the others
-  need data that we do not keep. The recordings in a collection cannot be sorted there. "New collection" makes one at once, as in PostHog, but
+- **Collections** (`collections`): the ready lists "exported" and "frustrated" are missing. They need data that we do not keep. The recordings in a collection cannot be sorted there. "New collection" makes one at once, as in PostHog, but
   `?new=true` asks for a name first, so that a link alone never stores anything.
 - **Settings**: web and mobile share one form for the conditions; PostHog has tabs. Authorised domains can still be changed, PostHog only shows them.
   The selector for masking is one more field, as SDKs know it. Retention has our own numbers of days.
@@ -71,18 +70,24 @@ The branch does not compile alone: it uses parts of seven other lanes (see "Like
 
 - Line 103 (paths of funnels) and what it says of recordings behind numbers: lane `insights` decides.
 - Line 129 becomes shorter. Still left out: a choice ("or") inside of other filters, events that must *not* have happened, inactive time, both kinds of
-  length at once, comments, console messages other than "contains" and levels, people in an experiment. The page names each of them.
+  length at once, comments other than "contains" and "is set", console messages other than "contains" and levels, people in an experiment. The page names each of them.
 - Line 130 (no editor for trigger groups) goes.
 - Line 131 becomes: no summaries by AI. Point 3 of the summary ("Recordings have no comments") goes, its second sentence stays.
 - Lines 132, 133, 134 and point 5 stay.
-- New: no clips, GIF and MP4 of recordings; three ready collections less; the time of a comment is a part of its text.
-  Comments that PostHog has on recordings show at no moment unless their text begins with one.
+- New: no clips, GIF and MP4 of recordings; two ready collections less. The filter by comments and the collection "Commented recordings" look at the
+  500 recordings with the newest comments.
+
+## Last additions
+
+- Comments use `item_time`. The filter is answered by our own list and not with `commentedItemsQuery`: "match any", pages and the order work with it,
+  and the browser does not send hundreds of ids in an address. The meaning of the text is the same as in `comments/items/`.
+- The search box of the collections uses `useSearchText`. It is the only one here whose text is in the address and remembered. The boxes in the
+  table of saved filters, in the inspector, the network tab and the popover of collections keep their text to themselves.
 
 ## Wanted from others
 
 - **data**: migration `0066` (`event_definitions.primary_property`) has to be merged before or with this branch, or the events of a recording fail.
-- **settings**: a time in the table of comments, and a way to ask which recordings have comments. Then the filter by comment, the list "commented" and
-  the comments of PostHog at their moment can follow. The names of settings in the search of all settings: "Record user sessions", "Log capture",
+- **settings**: migration `0055` (`comments`) has to be merged before or with this branch, or the ready collections and the filter by comments fail. The names of settings in the search of all settings: "Record user sessions", "Log capture",
   "Canvas capture", "Recording conditions", "Privacy and masking", "Network capture", "Network headers and payloads", "Authorized domains", "Data retention".
 - **shell**: things of the kind `session_recording_playlist` are called "Collection" on their pages now.
 - **people**: `<RecordingsFor filter={{ person: id }} />` from `@/features/replay/recordings-list` for the tab of a person, and `group: { type, key }` for a group.
@@ -93,22 +98,24 @@ The branch does not compile alone: it uses parts of seven other lanes (see "Like
 
 All below `/api/projects/{team_id}/session_recordings`. Nothing was taken away.
 
-- List: `match`, `event_filters`, `console_levels`, `click_count_min`, `keypress_count_min`, `snapshot_source`, `hide_viewed`.
+- List: `match`, `event_filters`, `console_levels`, `click_count_min`, `keypress_count_min`, `snapshot_source`, `hide_viewed`, `commented`, `comment_text`.
+  The last two also need the scope `comment:read`, and so does the ready list `commented`.
 - A recording has `activity_score`, `viewed` and `viewers` more.
 - `POST /viewed`, `POST /batch_check_exists`, `GET /live`, `GET /properties?session_ids=`.
+- `GET /live` leaves out recordings that were deleted.
 - Events of a recording have `primary` more.
 - Playlists: `pinned`, `updated_at`, `created_by_name`, `watched_count`, and `contains` with `?session_id=`. `POST` takes `copy_of`; `PATCH` takes `pinned` and
   `deleted: false`, which brings one back. `POST /playlists/{id}/recordings/bulk_add` and `bulk_remove`.
-- `GET /built_in_playlists` and `/built_in_playlists/{history|shared|expiring}/recordings`.
+- `GET /built_in_playlists` and `/built_in_playlists/{history|commented|shared|expiring}/recordings`.
 - Sharing: `show_inspector`.
 - Migration `0062`: table `recording_views`; `recording_playlists.pinned` and `updated_at`. `0063` was not needed.
 
 ## Likely to break on the first compile
 
-- **Imports of other lanes**: `parts` (scene, back-link, list-memory, shortcuts, taxonomic-picker, labels, `toast.undo`, `disabledReason`, `rowMenu`, `size` and
-  `withTime` of the date picker), `people` (`PersonName`, `PropertiesTable`), `settings` (`features/discussion`), `insights` (`newInsightLink`), `shell`
+- **Imports of other lanes**: `parts` (scene, back-link, list-memory, shortcuts, `useSearchText`, taxonomic-picker, labels, `toast.undo`, `disabledReason`, `rowMenu`, `size` and
+  `withTime` of the date picker), `people` (`PersonName`, `PropertiesTable`), `settings` (`features/discussion` with `item_time`, migration 0055), `insights` (`newInsightLink`), `shell`
   (`app/star`, `app/folders`), `logs` (search of the route `traces`), `data` (migration 0066). By a search in the text, each name is exported there; types were not checked.
 - **Types**: `exactOptionalPropertyTypes` where `undefined` is passed on, spread links in `LinkButton` and `Link`, `Select<Masking | 'own'>`.
-- **SQL that never ran**: the list with `match=any`, the primary property (`transform` for the key of `JSONType`), `recording_views`, the ready lists, `properties`.
+- **SQL that never ran**: the list with `match=any`, the primary property (`transform` for the key of `JSONType`), `recording_views`, `comments`, the ready lists, `properties`.
 - **Tests**: labels from `eventLabel`; lists that only draw what is seen have no height in happy-dom, so the test of the inspector looks at buttons, not at rows.
 - **Pictures** of the replay pages in the e2e run are all new. Tests of other lanes that look for "Playlists" or for the old table of recordings have to change.
