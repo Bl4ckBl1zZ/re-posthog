@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Regenerates the OpenAPI document and the web client types.
 # With --check, changes nothing and fails if the committed files are out of date.
+# ANALYTICS=<program> takes a server that is compiled already.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-cargo run --quiet --locked --bin analytics -- openapi > "$out/openapi.json"
+if [[ -n ${ANALYTICS:-} ]]; then server=("$ANALYTICS"); else server=(cargo run --quiet --locked --bin analytics --); fi
+"${server[@]}" openapi > "$out/openapi.json"
 pnpm --dir web exec openapi-typescript "$out/openapi.json" -o "$out/schema.d.ts"
 if [[ ${1:-} == --check ]]; then
   diff -u web/openapi.json "$out/openapi.json"

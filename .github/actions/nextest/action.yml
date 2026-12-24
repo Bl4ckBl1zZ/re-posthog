@@ -1,0 +1,10 @@
+name: nextest
+description: The same runner as on the build machine. Every test has its own process
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        curl -fsSL --retry 3 -o "$RUNNER_TEMP/nextest.tgz" https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-x86_64-unknown-linux-gnu.tar.gz
+        echo "4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31  $RUNNER_TEMP/nextest.tgz" | sha256sum -c
+        tar -xzf "$RUNNER_TEMP/nextest.tgz" -C ~/.cargo/bin

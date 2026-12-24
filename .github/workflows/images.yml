@@ -37,8 +37,8 @@ jobs:
       matrix:
         arch: ${{ fromJSON(inputs.arch && format('["{0}"]', inputs.arch) || '["amd64", "arm64"]') }}
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    # Usually 20. It once took 40, and then the time ended while it stored the cache.
-    timeout-minutes: 60
+    # The code has doubled since it took 20 to 40. With 8 CPUs it takes 12 to 19, and here are 2.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -56,7 +56,7 @@ jobs:
             PLACES=yes
           provenance: false
           cache-from: type=gha,scope=image-${{ matrix.arch }}
-          cache-to: type=gha,scope=image-${{ matrix.arch }},mode=max
+          cache-to: type=gha,scope=image-${{ matrix.arch }},mode=max,ignore-error=true
       - run: bash deploy/test/image.sh analytics:test 8000
       # The push job gets exactly the image that was tested.
       - if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
