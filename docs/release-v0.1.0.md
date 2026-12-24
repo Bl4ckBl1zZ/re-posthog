@@ -79,6 +79,7 @@ together right after the start.
 | 6 hours without a break | Not run. [Cut short](#the-6-hour-run) on `96e1db1b` |
 | The move beside a real PostHog | Not run. Passed on `1107cf16`, and the code of the move changed after that |
 | Dokploy, full disks, data that does not fit together | Not run. Passed on `1107cf16` |
+| Three ways for a [stuck app](operations.md#the-app-restarts-again-and-again-killed-for-lack-of-memory): `APP_MEMORY=3g` with `./analytics install`, the same in Dokploy, and blocking the addresses at the proxy | Never tried. The four blocks of commands there were, and worked |
 | Restore on ARM | **Not proven.** Passed only on `83b45b01`, under emulation |
 
 After `6515b2ad`, `master` got corrected tests and documentation, and with `34a9ad0b` the first change for v0.1.1, for a Cloudflare Tunnel. That one is not in v0.1.0, and not
@@ -445,8 +446,8 @@ v0.1.0 has a faster version (`ecdc3914`, `7aa2a68f`), which should also no longe
 
 **Changes to persons can be slow while many events come in.** Measured on v0.1.0 with a million persons, a million events and 500
 new events a second: setting a property took up to 2.3 s, deleting one person up to 3.1 s, and deleting 1,000 at once up to 7.2 s. The first two were tried 8 times each, with a median
-under 0.1 s, the last one twice. They most likely wait while a batch of new events
-reads its persons from the disk, which is not proven. In this test no event was lost or refused. An improvement is planned for v0.1.1.
+under 0.1 s, the last one twice. They may wait while a batch of new events
+reads its persons from the disk, or the machine was slow: others took 30 % of its CPU time. Neither is proven. In this test no event was lost or refused. An improvement is planned for v0.1.1.
 
 **An exception without its issue.** In one server test, 2 of 2 times on one machine, an exception was stored but belonged to no issue.
 It passed 13 of 13 times on another machine. The cause is not found.
