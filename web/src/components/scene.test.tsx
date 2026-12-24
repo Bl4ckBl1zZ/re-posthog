@@ -37,6 +37,22 @@ test('a click on the name edits it: Enter saves once, Escape gives up', async ()
   expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Orders')
 })
 
+test('a new thing starts with its name in the box, and only once', async () => {
+  const onRename = vi.fn(() => Promise.resolve())
+  const { user, rerender } = renderWithData(<SceneHeader name="" onRename={onRename} startEditing />)
+  expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Name' }))
+  await user.keyboard('Orders{Enter}')
+  expect(onRename.mock.calls).toEqual([['Orders']])
+  rerender(<SceneHeader name="Orders" onRename={onRename} startEditing />)
+  expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Orders' })).toBeTruthy()
+})
+
+test('nobody starts to edit what they may not change', () => {
+  renderWithData(<SceneHeader name="Sales" onRename={() => Promise.resolve()} canEdit={false} startEditing />)
+  expect(screen.queryByRole('textbox')).toBeNull()
+})
+
 test('leaving the box saves, and a name that is empty or the same is not sent', async () => {
   const onRename = vi.fn(() => Promise.resolve())
   const { user } = renderWithData(<SceneHeader name="Sales" onRename={onRename} />)

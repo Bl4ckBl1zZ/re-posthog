@@ -68,7 +68,10 @@ An unknown `$foo_bar` is shown as "Foo bar"; PostHog shows it raw.
 
 ## Added to the signatures
 
-- `SceneHeader`: `suffix`, right behind the name.
+- `SceneHeader`: `suffix`, right behind the name. `startEditing` opens it with the name in its box, for a new thing. It counts once, when the
+  head is first drawn, so draw the head only when it is known that the thing is new.
+- `useShortcut` takes any number of keys in a row: `s then q then l`, each within 1.5 s of the one before. Keys that do something by themselves run
+  at once, so while a page has a shortcut `s`, lines that begin with `s` do not work there.
 - `TaxonomicGroup`: `email_addresses`, `flags`. `TaxonomicItem`: `propertyType`. `name` is the raw name; use `labels.ts` to show it. The value of a
   flag in an event is `$feature/<key>`.
 - `TaxonomicPicker`: `teamId`, `defaultOpen`, `onOpenChange`, `align`, `accept`. `FilterBar`: `teamId`. It only ever gives finished filters.

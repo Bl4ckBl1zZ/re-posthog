@@ -30,13 +30,17 @@ interface SceneHeaderProps {
   children?: ReactNode
   /** Right behind the name, such as the state of a thing. */
   suffix?: ReactNode
+  /** Opens with the name in its box, for a new thing. Only counts when the head is first drawn, and once. */
+  startEditing?: boolean
 }
 
 /**
  * The head of a page. Stays in sight while the page scrolls. A click on the name or the text edits it in place: Enter or
  * leaving the box saves, Escape gives up. Also sets the title of the browser tab.
  */
-export function SceneHeader({ name, onRename, description, onDescribe, canEdit = true, icon, back, actions, children, suffix }: SceneHeaderProps) {
+export function SceneHeader({ name, onRename, description, onDescribe, canEdit = true, icon, back, actions, children, suffix, startEditing = false }: SceneHeaderProps) {
+  // The box gets another key with the name that was saved, and must not open again then.
+  const [isStarting, setStarting] = useState(startEditing)
   const [showText, setShowText] = useStored('scene-description', isBoolean, true)
   const hasPanel = useHasScenePanel()
   const panel = useScenePanel()
@@ -62,6 +66,8 @@ export function SceneHeader({ name, onRename, description, onDescribe, canEdit =
               value={name}
               placeholder="Untitled"
               {...(canEdit && onRename && { onSave: onRename })}
+              startEditing={isStarting}
+              onEnd={() => setStarting(false)}
               isHeading
             />
             {suffix}
@@ -130,11 +136,14 @@ interface EditInPlaceProps {
   onSave?: (value: string) => Promise<unknown>
   /** The name of the page, on one line. */
   isHeading?: boolean
+  startEditing?: boolean
+  /** The box has closed, saved or not. */
+  onEnd?: () => void
 }
 
 /** Text that turns into a box when it is pressed. Give it a `key` with the value, so that it follows the server. */
-export function EditInPlace({ label, value, placeholder, onSave, isHeading = false }: EditInPlaceProps) {
-  const [text, setText] = useState<string | null>(null)
+export function EditInPlace({ label, value, placeholder, onSave, isHeading = false, startEditing = false, onEnd }: EditInPlaceProps) {
+  const [text, setText] = useState<string | null>(startEditing && onSave ? value : null)
   // Shown at once, before the server has answered.
   const [saved, setSaved] = useState(value)
   const button = useRef<HTMLButtonElement>(null)
@@ -146,6 +155,7 @@ export function EditInPlace({ label, value, placeholder, onSave, isHeading = fal
     if (hasEnded.current) return
     hasEnded.current = true
     setText(null)
+    onEnd?.()
     if (byKey) requestAnimationFrame(() => button.current?.focus())
     const clean = next?.trim()
     if (clean === undefined || clean === saved || !onSave) return
