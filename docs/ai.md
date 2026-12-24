@@ -70,7 +70,8 @@ endpoint is there by itself. What PostHog calls by another address is translated
 steps in only where no endpoint answers.
 
 - **Dangerous tools** are marked as such. Of a client that can ask its user, the server wants a confirmation first
-  (`input_required`). The sealed note in it counts for the same person, tool, project and arguments, for 10 minutes.
+  (`input_required`). The sealed note in it counts for the same person, tool, project and arguments, for 10
+  minutes and once: the number of an answered one is kept in `mcp_confirmations` until then.
 - **A slow call** becomes a stream after 2 seconds, with progress. Closing it stops the query in ClickHouse. A change
   that has begun is finished.
 - Roots, sampling, logging and HTTP+SSE are not there: they are deprecated.

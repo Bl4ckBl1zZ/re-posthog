@@ -451,10 +451,15 @@ async fn the_newest_protocol(ann: &Person, key: &str) {
         .await
         .1;
     assert_eq!(other["result"]["resultType"], "input_required", "{other}");
-    let done = send("/mcp", "tools/call", yes, Some("annotation-delete"))
+    let done = send("/mcp", "tools/call", yes.clone(), Some("annotation-delete"))
         .await
         .1;
     assert_eq!(done["result"]["isError"], false, "{done}");
+    // And once.
+    let again = send("/mcp", "tools/call", yes, Some("annotation-delete"))
+        .await
+        .1;
+    assert_eq!(again["result"]["resultType"], "input_required", "{again}");
 }
 
 /// The addresses that PostHog's own MCP server has, which are not those of our API.

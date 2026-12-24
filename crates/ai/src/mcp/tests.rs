@@ -47,6 +47,7 @@ fn api() -> Router {
     let setup = Setup {
         doc: json!({}),
         secrets: confirm::tests::secrets(),
+        answered: confirm::tests::answered(),
         site: "https://analytics.example".into(),
     };
     router(Router::new().fallback(any(echo)), setup)
@@ -392,8 +393,12 @@ async fn asks_for_more_rights() {
     let answer = modern("/mcp", "app", "tools/call", parameters.clone(), json!({})).await;
     assert_eq!(answer.status(), 403);
     let how = answer.headers()[header::WWW_AUTHENTICATE].to_str().unwrap();
+    // With those that it has, or the new connection would lose them.
     assert!(how.contains("error=\"insufficient_scope\""), "{how}");
-    assert!(how.contains("scope=\"insight:write\""), "{how}");
+    assert!(
+        how.contains("scope=\"insight:read query:read insight:write\""),
+        "{how}"
+    );
     let through = json!({"name": "exec", "arguments": {"command": "call annotation-create {}"}});
     let answer = modern("/mcp", "app", "tools/call", through, json!({})).await;
     assert_eq!(answer.status(), 403);

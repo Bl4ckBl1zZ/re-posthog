@@ -600,8 +600,14 @@ async fn a_second_factor_that_is_due_comes_first() {
     let mut no = body;
     no["allow"] = false.into();
     server.post(&person.cookie, AUTHORIZE, no).await.expect(200);
+    // Nor by a key that they make themselves.
+    let keys = "/api/personal_api_keys/";
+    let key = json!({"label": "Around it", "scopes": ["insight:read"]});
+    let made = server.post(&person.cookie, keys, key.clone()).await;
+    assert!(made.expect(403).body["value"].is_null());
     server.second_factor(person.id).await;
     allow(&server, &person, &client, json!({})).await;
+    server.post(&person.cookie, keys, key).await.expect(201);
 }
 
 #[tokio::test]
