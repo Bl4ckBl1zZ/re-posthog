@@ -17,6 +17,9 @@ interface FilterRowProps {
 /** Whether `FilterRow` has boxes for it. Others can only be shown, as text. */
 export const canEdit = (filter: PropertyFilter, types: readonly FilterType[]) => isEditable(filter) || (filter.type === 'hogql' && types.includes('hogql'))
 
+/** Filters of insights look at events, so pages and screens make sense there. A flag or a cohort knows nothing of them. */
+export const hasShortcuts = (types: readonly FilterType[]) => types.includes('event') && types.includes('feature')
+
 /** The boxes of one condition: property, comparison and value. */
 export function FilterRow({ filter, onChange, ...props }: FilterRowProps) {
   if (isEditable(filter)) return <PropertyRow {...props} filter={filter} onChange={onChange} />
@@ -47,7 +50,7 @@ function PropertyRow({ teamId, types, filter: stored, onChange, eventNames }: Fi
     // Wraps by itself: the same editor is as wide as a page, or in the narrow settings of an insight.
     <div className="flex min-w-0 flex-1 flex-wrap gap-1.5">
       <div className="max-w-56 min-w-0 flex-[1_1_8rem]">
-        <KeyPicker teamId={teamId} types={types} filter={filter} onPick={onChange} {...(eventNames && { eventNames })} />
+        <KeyPicker teamId={teamId} types={types} filter={filter} onPick={onChange} withShortcuts={hasShortcuts(types)} {...(eventNames && { eventNames })} />
       </div>
       <Select
         aria-label="Condition"

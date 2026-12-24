@@ -3,7 +3,7 @@ import { useState } from 'react'
 
 import { Button, IconButton } from '../button'
 import { describeFilter, type FilterType, type PropertyFilter } from './filter'
-import { canEdit, FilterRow } from './filter-row'
+import { canEdit, FilterRow, hasShortcuts } from './filter-row'
 import { KeyPicker } from './key-picker'
 
 export { describeFilter, type FilterType, isComplete, type PropertyFilter } from './filter'
@@ -73,6 +73,7 @@ export function PropertyFilterEditor({
             types={types}
             filter={null}
             defaultOpen
+            withShortcuts={hasShortcuts(types)}
             {...(eventNames && { eventNames })}
             onPick={(filter) => {
               onChange([...filters, filter])

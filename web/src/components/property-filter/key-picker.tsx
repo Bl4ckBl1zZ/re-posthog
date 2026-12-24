@@ -1,7 +1,7 @@
 import { propertyLabel } from '@/lib/labels'
 
 import { PickerButton } from '../taxonomic/button'
-import { filterOf, groupsOf, itemOf, type TaxonomicItem } from '../taxonomic/groups'
+import { filterOf, groupsOf, itemOf, type TaxonomicItem, withShortcutGroups } from '../taxonomic/groups'
 import { TaxonomicPanel } from '../taxonomic/panel'
 import { PickerPopover } from '../taxonomic-picker'
 import { type GroupType, useGroupTypes } from './api'
@@ -20,6 +20,8 @@ interface KeyPickerProps {
   onlyNumbers?: boolean
   /** Properties that these events never had are left out, until someone asks for them. */
   eventNames?: readonly string[]
+  /** Also offers addresses of pages, screens and email addresses, which give a filter that has its value already. */
+  withShortcuts?: boolean
 }
 
 const isNumber = ({ propertyType }: TaxonomicItem) => !propertyType || propertyType === 'Numeric' || propertyType === 'Duration'
@@ -35,6 +37,7 @@ export function KeyPicker({
   placeholder = 'Property or cohort',
   onlyNumbers = false,
   eventNames,
+  withShortcuts = false,
 }: KeyPickerProps) {
   const groupTypes = useGroupTypes(teamId)
   const origin = filter ? originOf(filter, groupTypes.data ?? []) : ''
@@ -55,7 +58,7 @@ export function KeyPicker({
       {(close, input) => (
         <TaxonomicPanel
           teamId={teamId}
-          groups={groupsOf(types)}
+          groups={withShortcuts ? withShortcutGroups(groupsOf(types)) : groupsOf(types)}
           value={filter ? (itemOf(filter) ?? undefined) : undefined}
           inputRef={input}
           {...(eventNames && { eventNames })}

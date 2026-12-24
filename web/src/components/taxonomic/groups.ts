@@ -142,6 +142,12 @@ const GROUP_OF_TYPE: Record<FilterType, TaxonomicGroup> = {
 /** The groups of the picker that make filters of these types. */
 export const groupsOf = (types: readonly FilterType[]): TaxonomicGroup[] => types.map((type) => GROUP_OF_TYPE[type])
 
+/** Finished filters on the address of a page, a screen or an email address stand behind the properties, as in PostHog. */
+export function withShortcutGroups(groups: readonly TaxonomicGroup[]): TaxonomicGroup[] {
+  const position = Math.max(...(['event_properties', 'person_properties', 'feature_flags', 'event_metadata'] as const).map((group) => groups.indexOf(group))) + 1
+  return [...groups.slice(0, position), 'page_urls', 'screens', 'email_addresses', ...groups.slice(position)]
+}
+
 /** The item that a filter was made of. `null` if no picker has such a thing. */
 export function itemOf(filter: PropertyFilter): TaxonomicItem | null {
   if (filter.type === 'person_metadata') return null

@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 
-import { describeEvent, describeProperty, eventLabel, fitsSearch, hiddenEventNames, hiddenPropertyNames, propertyLabel } from './labels'
+import { describeEvent, describeProperty, eventLabel, examplesOf, fitsSearch, hiddenEventNames, hiddenPropertyNames, propertyLabel } from './labels'
 
 test.each([
   ['$pageview', 'Pageview'],
@@ -29,6 +29,8 @@ test('explains what the libraries send, and nothing else', () => {
   expect(describeEvent('order placed')).toBeUndefined()
   expect(describeProperty('$browser')).toBeTruthy()
   expect(describeProperty('plan')).toBeUndefined()
+  expect(examplesOf('$browser')).toContain('Chrome')
+  expect(examplesOf('toString')).toEqual([])
 })
 
 test('a search fits the raw and the readable name, word by word', () => {

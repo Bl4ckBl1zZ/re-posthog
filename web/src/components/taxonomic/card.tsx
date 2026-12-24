@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { cx } from '@/lib/cx'
 import { formatRelative } from '@/lib/format'
-import { describeEvent, describeProperty } from '@/lib/labels'
+import { describeEvent, describeProperty, examplesOf } from '@/lib/labels'
 
 import { Badge } from '../badge'
 import { Button } from '../button'
@@ -71,6 +71,7 @@ export function EntryCard({ teamId, entry, isPinned, onPin }: EntryCardProps) {
   const { item, label, about } = entry
   const page = pageOf(teamId, entry)
   const text = about?.description ?? (item.group === 'events' ? describeEvent(item.name) : describeProperty(item.name))
+  const examples = item.group.endsWith('_properties') ? examplesOf(item.name) : []
   const raw = String(item.group === 'actions' || item.group === 'cohorts' || item.group === 'flags' ? '' : item.value)
   return (
     <div
@@ -103,6 +104,7 @@ export function EntryCard({ teamId, entry, isPinned, onPin }: EntryCardProps) {
       )}
       <dl className="flex flex-col gap-1 text-xs">
         {item.propertyType && <Fact name="Type">{item.propertyType}</Fact>}
+        {examples.length > 0 && <Fact name="Examples">{examples.join(', ')}</Fact>}
         {about?.createdAt && <Fact name="First seen">{formatRelative(about.createdAt)}</Fact>}
         {about?.lastSeenAt && <Fact name="Last seen">{formatRelative(about.lastSeenAt)}</Fact>}
         {raw !== '' && raw !== label && (

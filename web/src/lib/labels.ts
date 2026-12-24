@@ -138,7 +138,7 @@ function toWords(name: string): string {
   return capitalize(text.split(/_+/).filter(Boolean).map((word) => WORDS[word.toLowerCase()] ?? word).join(' '))
 }
 
-const has = (table: Record<string, string>, name: string) => (Object.hasOwn(table, name) ? table[name] : undefined)
+const has = <T,>(table: Record<string, T>, name: string): T | undefined => (Object.hasOwn(table, name) ? table[name] : undefined)
 
 /** A name of our own in the middle of a sentence: `Current URL` to `current URL`, but `OS` and `GeoIP` stay. */
 const lower = (label: string) => (/^[A-Z][a-z]+(\s|$)/.test(label) ? label.charAt(0).toLowerCase() + label.slice(1) : label)
@@ -264,6 +264,33 @@ const PROPERTY_DESCRIPTIONS: Record<string, string> = {
   utm_medium: 'Which kind of link it was, such as `email` or `cpc`.',
   utm_campaign: 'Which campaign the link belongs to.',
 }
+
+const EXAMPLES: Record<string, string[]> = {
+  $current_url: ['https://example.com/pricing?plan=team'],
+  $pathname: ['/pricing', '/account/settings'],
+  $host: ['example.com', 'localhost:8000'],
+  $browser: ['Chrome', 'Safari', 'Firefox'],
+  $browser_version: ['131', '18.1'],
+  $os: ['Windows', 'macOS', 'Android'],
+  $device_type: ['Desktop', 'Mobile', 'Tablet'],
+  $referrer: ['https://search.example.com/', '$direct'],
+  $referring_domain: ['search.example.com', '$direct'],
+  $screen_name: ['Home', 'Checkout'],
+  $lib: ['web', 'ios', 'python'],
+  $ip: ['203.0.113.7'],
+  $geoip_country_name: ['Germany', 'Japan'],
+  $geoip_country_code: ['DE', 'JP'],
+  $geoip_city_name: ['Berlin', 'Osaka'],
+  $session_duration: ['30', '146'],
+  $channel_type: ['Direct', 'Organic Search', 'Referral'],
+  $is_bounce: ['true', 'false'],
+  utm_source: ['newsletter', 'google'],
+  utm_medium: ['email', 'cpc'],
+  utm_campaign: ['spring sale'],
+}
+
+/** Values that a property of the libraries can have. */
+export const examplesOf = (name: string): readonly string[] => has(EXAMPLES, name) ?? []
 
 /** One sentence about an event that the libraries send by themselves. */
 export const describeEvent = (name: string): string | undefined => has(DESCRIPTIONS, name)

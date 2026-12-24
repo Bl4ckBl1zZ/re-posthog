@@ -4,7 +4,7 @@ import { expect, test, vi } from 'vitest'
 
 import { renderWithData } from '@/testing/render'
 
-import { describeFilter, type FilterType, isComplete, type PropertyFilter, PropertyFilterEditor } from '.'
+import { describeFilter, type FilterType, INSIGHT_TYPES, isComplete, type PropertyFilter, PropertyFilterEditor } from '.'
 import { withOperator } from './filter'
 import { OPERATORS, operatorsFor } from './operators'
 
@@ -204,4 +204,16 @@ test('Escape closes the list and keeps the values, also when it is closed alread
   await user.keyboard('{Escape}{Escape}{Escape}')
   expect(onChange).not.toHaveBeenCalled()
   expect(screen.getByRole('button', { name: 'Remove Firefox' })).toBeTruthy()
+})
+
+test('filters of insights take the address of a page or an email address at once', async () => {
+  const { user } = renderWithData(<Editor start={[]} types={INSIGHT_TYPES} />)
+  await user.click(screen.getByRole('button', { name: 'Add filter' }))
+  await user.keyboard('pricing')
+  await user.click(await screen.findByRole('option', { name: 'https://shop.example.com/pricing' }))
+  expect(last()).toEqual([{ type: 'event', key: '$current_url', operator: 'exact', value: ['https://shop.example.com/pricing'] }])
+  await user.click(screen.getByRole('button', { name: 'Add filter' }))
+  await user.keyboard('ada@')
+  await user.click(await screen.findByRole('option', { name: 'ada@example.com' }))
+  expect(last()?.[1]).toEqual({ type: 'person', key: 'email', operator: 'exact', value: ['ada@example.com'] })
 })
