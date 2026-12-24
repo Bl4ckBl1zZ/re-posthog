@@ -30,7 +30,7 @@ const last = () => onChange.mock.lastCall?.[0]
 test('adds an event filter with values from a list and free text', async () => {
   const { user } = renderWithData(<Editor start={[]} />)
   await user.click(screen.getByRole('button', { name: 'Add filter' }))
-  await user.click(await screen.findByRole('option', { name: '$browser' }))
+  await user.click(await screen.findByRole('option', { name: 'Browser' }))
   expect(last()).toEqual([{ type: 'event', key: '$browser', operator: 'exact' }])
   const values = screen.getByRole('combobox', { name: 'Values' })
   await user.click(values)
@@ -84,7 +84,7 @@ test('typing asks the server once, not for every letter', async () => {
   await screen.findByRole('option', { name: 'industry' })
   world.requests = []
   await user.keyboard('current')
-  await screen.findByRole('option', { name: '$current_url' })
+  await screen.findByRole('option', { name: 'Current URL' })
   await new Promise((resolve) => setTimeout(resolve, 600))
   // One for each kind: event, person, company and cohort.
   expect(world.requests).toHaveLength(4)
@@ -93,12 +93,12 @@ test('typing asks the server once, not for every letter', async () => {
 test('another project has its own properties', async () => {
   const { user, rerender } = renderWithData(<PropertyFilterEditor teamId={1} filters={[]} onChange={onChange} />)
   await user.click(screen.getByRole('button', { name: 'Add filter' }))
-  await screen.findByRole('option', { name: '$browser' })
+  await screen.findByRole('option', { name: 'Browser' })
   await user.keyboard('{Escape}')
   rerender(<PropertyFilterEditor teamId={7} filters={[]} onChange={onChange} key="7" />)
   await user.click(screen.getByRole('button', { name: 'Add filter' }))
   await screen.findByRole('option', { name: 'only_in_7' })
-  expect(screen.queryByRole('option', { name: '$browser' })).toBeNull()
+  expect(screen.queryByRole('option', { name: 'Browser' })).toBeNull()
 })
 
 test('a filter says whose property it uses', () => {
