@@ -223,7 +223,7 @@ export function withDropped(filter: EventFilter | null, event: string): EventFil
   return { type: 'or', children: isThere ? rules : [...rules, rule] }
 }
 
-/** New events of this name are dropped from now on. Settings → Filters takes it back. */
+/** New events of this name are dropped from now on. The page “Event ingestion filtering” takes it back. */
 export async function stopStoring(client: QueryClient, teamId: number, event: string) {
   // Read again: somebody may have changed the rules since this page was opened.
   const { settings } = await client.fetchQuery({ ...environmentQuery(teamId), staleTime: 0 })

@@ -34,7 +34,7 @@ export function TestAccounts({ teamId, checked, onChange }: TestAccountsProps) {
           }}
         />
       </div>
-      <LinkButton size="sm" variant="ghost" icon={<Settings size={14} aria-hidden />} aria-label="Settings of internal and test users" title="Settings of internal and test users" to="/project/$teamId/settings/filters" params={{ teamId }} />
+      <LinkButton size="sm" variant="ghost" icon={<Settings size={14} aria-hidden />} aria-label="Settings of internal and test users" title="Settings of internal and test users" to="/project/$teamId/settings/project" hash="internal-user-filtering" params={{ teamId }} />
     </div>
   )
 }

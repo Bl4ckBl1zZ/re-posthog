@@ -59,15 +59,3 @@ export function usePersonName(teamId: number, person: { distinctId: string; prop
   const name = isKnown ? nameOf(properties, Array.isArray(keys) ? (keys as string[]) : undefined) : asked.data
   return name ? { name, isId: false } : { name: distinctId, isId: true }
 }
-
-/** Only the text: the address or name of whom an id belongs to, or the id. `person-card.tsx` has the one with a card. */
-export function PersonName({ teamId, distinctId }: { teamId: number; distinctId: string }) {
-  const { name, isId } = usePersonName(teamId, { distinctId })
-  return isId ? (
-    <span className="font-mono text-xs wrap-anywhere">{name}</span>
-  ) : (
-    <span className="wrap-break-word" title={distinctId}>
-      {name}
-    </span>
-  )
-}

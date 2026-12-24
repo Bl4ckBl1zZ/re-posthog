@@ -226,11 +226,27 @@ async fn insights_are_saved_found_and_changed() {
 #[tokio::test]
 async fn insights_of_alerts_on_logs_can_be_left_out() {
     let api = Api::start().await;
-    api.insight("Mine").await;
+    let mine = api.insight("Mine").await;
     let body = json!({"name": "Errors", "description": "Made for an alert on logs.", "query": trends()});
     api.ok("POST", "insights/", body).await;
+    // Someone wrote another description. The alert still says what it is for.
+    let body = json!({"name": "Warnings", "description": "Too many?", "query": trends()});
+    let other = api.ok("POST", "insights/", body).await;
+    for (insight, config) in [
+        (&other["id"], json!({"type": "HogQLAlertConfig", "logs": {"filter": {}, "trigger": {}}})),
+        // An alert of another kind does not hide its insight.
+        (&mine["id"], json!({"type": "TrendsAlertConfig", "series_index": 0})),
+    ] {
+        sqlx::query("INSERT INTO alerts (team_id, insight_id, name, config) VALUES ($1, $2, 'One', $3)")
+            .bind(api.team.id)
+            .bind(insight.as_i64())
+            .bind(config)
+            .execute(&api.context.postgres)
+            .await
+            .unwrap();
+    }
     let all = api.ok("GET", "insights/", Value::Null).await;
-    assert_eq!(all["count"], 2);
+    assert_eq!(all["count"], 3);
     let own = api
         .ok("GET", "insights/?hide_log_alerts=true", Value::Null)
         .await;

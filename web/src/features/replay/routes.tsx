@@ -141,7 +141,23 @@ const recording = createRoute({
   component: lazyRouteComponent(() => import('./recording-page'), 'RecordingPage'),
 })
 
-export const routes = [list, playlists, playlist, builtIn, kiosk, settings, recording] as const
+/** Addresses of PostHog. In `redirects.ts` they would come after the page of one recording, which takes any id. */
+const home = createRoute({
+  getParentRoute: () => projectRoute,
+  path: 'replay/home',
+  beforeLoad: ({ params, location }) => {
+    throw redirect({ href: `/project/${params.teamId}/replay${location.searchStr}`, replace: true })
+  },
+})
+const recent = createRoute({
+  getParentRoute: () => projectRoute,
+  path: 'replay/recent',
+  beforeLoad: ({ params, location }) => {
+    throw redirect({ href: `/project/${params.teamId}/replay${location.searchStr}`, replace: true })
+  },
+})
+
+export const routes = [list, playlists, playlist, builtIn, kiosk, settings, home, recent, recording] as const
 
 declare module '@/app/routes' {
   interface FeatureRoutes {

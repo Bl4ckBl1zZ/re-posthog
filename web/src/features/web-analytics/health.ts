@@ -98,8 +98,8 @@ const RULES: Rule[] = [
     good: 'The addresses of your sites are known, so you can choose between them.',
     bad: 'No authorized URLs yet. The choice of a domain is empty until you say which sites send events.',
     passes: (_, urls) => urls.length > 0,
-    goodAction: { label: 'Manage domains', page: 'settings/project' },
-    badAction: { label: 'Add domains', page: 'settings/project' },
+    goodAction: { label: 'Manage domains', page: 'settings/web-analytics' },
+    badAction: { label: 'Add domains', page: 'settings/web-analytics' },
   },
   {
     id: 'proxy',

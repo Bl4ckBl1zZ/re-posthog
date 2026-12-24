@@ -387,6 +387,11 @@ test('old addresses open the dialog or the tile that they are about', async () =
   cleanup()
   renderApp('/project/1/dashboard/1?tile=new&tileType=button')
   await screen.findByRole('dialog', { name: 'Add button' })
+  cleanup()
+  // The name of this page of PostHog is no number of a dashboard.
+  const { router: other } = renderApp('/project/1/dashboard/templates')
+  await screen.findByRole('dialog')
+  expect(other.state.location).toMatchObject({ pathname: '/project/1/dashboard', search: { templates: true } })
 })
 
 test('one result filters the other tiles, until somebody takes it away', async () => {

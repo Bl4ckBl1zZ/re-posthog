@@ -70,7 +70,8 @@ export function TestUsersPicker({ value, onChange, inherit }: { value: boolean |
         aria-label="Settings of internal and test users"
         title="Settings of internal and test users"
         icon={<Settings size={14} aria-hidden />}
-        to="/project/$teamId/settings/filters"
+        to="/project/$teamId/settings/project"
+        hash="internal-user-filtering"
         params={{ teamId }}
       />
     </div>

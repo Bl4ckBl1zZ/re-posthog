@@ -9,13 +9,13 @@ that only read, and its report counts more than this table.
 
 | State | Tools | |
 |---|---|---|
-| works | 217 | Every address that the tool asks was in our API before. Not all fields were compared |
+| works | 220 | Every address that the tool asks was in our API before. Not all fields were compared |
 | fixed | 66 | At least one address is new, or is translated to ours |
 | no product | 1024 | We do not have the product. The answer is 404 with the code `product_not_available` and its name |
-| not here | 98 | We have the product, or nearly, but not this part of it. The answer is a plain 404 |
+| not here | 95 | We have the product, or nearly, but not this part of it. The answer is a plain 404 |
 
 473 of the tools are behind a feature flag of PostHog's own, marked with \*. Their server does not show them without it.
-256 tools have the same name in our `/mcp`.
+264 tools have the same name in our `/mcp`.
 
 ## access control
 
@@ -992,7 +992,7 @@ that only read, and its report counts more than this table.
 | `logs-count` | works | yes | `POST …/logs/count/` |
 | `logs-count-ranges` | not here |  | `POST …/logs/count-ranges/` |
 | `logs-facet-values-create` | works | yes | `POST …/logs/facet_values/` |
-| `logs-group-by` | not here |  | `POST …/logs/group-by/` |
+| `logs-group-by` | not here | yes | `POST …/logs/group-by/` |
 | `logs-impact` | not here |  | `POST …/logs/impact/` |
 | `logs-patterns` | works | yes | `POST …/logs/patterns/` |
 | `logs-patterns-diff` | not here |  | `POST …/logs/patterns_diff/` |
@@ -1143,13 +1143,13 @@ that only read, and its report counts more than this table.
 | `change-requests-list` | no product: approvals of changes |  | `GET …/change_requests/` |
 | `change-requests-reject-execute` | no product: approvals of changes |  | `POST …/change_requests/{id}/reject/` |
 | `change-requests-reject-prepare` | no product: approvals of changes |  | by its own code |
-| `comment-count` | not here |  | `GET …/comments/count/` |
+| `comment-count` | works | yes | `GET …/comments/count/` |
 | `comment-get` | not here |  | `GET …/comments/{id}/` |
 | `comment-thread` | not here |  | `GET …/comments/{id}/thread/` |
-| `comments-create` | not here |  | `POST …/comments/` |
+| `comments-create` | works | yes | `POST …/comments/` |
 | `comments-link-slack-thread-execute` \* | not here |  | `POST …/comments/link_slack_thread/` |
 | `comments-link-slack-thread-prepare` \* | not here |  | by its own code |
-| `comments-list` | not here |  | `GET …/comments/` |
+| `comments-list` | works | yes | `GET …/comments/` |
 | `comments-send-to-slack-execute` \* | not here |  | `POST …/comments/{id}/send_to_slack/` |
 | `comments-send-to-slack-prepare` \* | not here |  | by its own code |
 | `comments-unlink-slack-thread-execute` \* | not here |  | `POST …/comments/{id}/unlink_slack_thread/` |
@@ -1213,11 +1213,11 @@ that only read, and its report counts more than this table.
 
 | Tool | State | In `/mcp` | Asks |
 |---|---|---|---|
-| `reminder-create` | not here |  | `POST /api/reminders/` |
-| `reminder-delete` | not here |  | `PATCH /api/reminders/{id}/` |
+| `reminder-create` | not here | yes | `POST /api/reminders/` |
+| `reminder-delete` | not here | yes | `PATCH /api/reminders/{id}/` |
 | `reminder-get` | not here |  | `GET /api/reminders/{id}/` |
-| `reminder-update` | not here |  | `PATCH /api/reminders/{id}/` |
-| `reminders-list` | not here |  | `GET /api/reminders/` |
+| `reminder-update` | not here | yes | `PATCH /api/reminders/{id}/` |
+| `reminders-list` | not here | yes | `GET /api/reminders/` |
 
 ## replay
 

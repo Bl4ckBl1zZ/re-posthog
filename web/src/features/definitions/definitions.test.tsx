@@ -156,7 +156,9 @@ test('deletes a definition and drops its events', async () => {
   const { user, world } = renderApp(ORDER)
   await user.click(await screen.findByRole('button', { name: 'Delete' }))
   const dialog = within(await screen.findByRole('alertdialog'))
+  expect(dialog.queryByRole('status')).toBeNull()
   await user.click(dialog.getByRole('radio', { name: 'Delete and stop ingesting' }))
+  expect((await dialog.findByText(/^In the last 24 hours/)).textContent).toMatch(/had this name/)
   await user.click(dialog.getByRole('button', { name: 'Delete and drop events' }))
   await waitFor(() => expect(sent(world, 'DELETE', '/api/projects/1/event_definitions/event-order%20placed/')).toHaveLength(1))
   const rule = { type: 'condition', field: 'event_name', operator: 'exact', value: 'order placed' }

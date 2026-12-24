@@ -52,6 +52,12 @@ test('filters of an address are chips, and each can be taken away', async () => 
   expect(router.state.location.search).not.toHaveProperty('errors')
 })
 
+test('the old names of the list are not taken for recordings', async () => {
+  const { router } = renderApp('/project/1/replay/recent?errors=true')
+  await row('visitor-1001')
+  expect(router.state.location).toMatchObject({ pathname: '/project/1/replay', search: { errors: true } })
+})
+
 test('filters count at once, without a button', async () => {
   const { user, world } = renderApp(base)
   await row('visitor-1001')

@@ -321,6 +321,6 @@ test('installation health says what is missing', () => {
   const arrived = { views: 10, leaves: 5, scrolls: 0, withoutSession: 0, vitals: 0, proxied: 0 }
   const failed = checksOf(1, arrived, []).filter(({ status }) => status === 'warning')
   expect(failed.map(({ id }) => id)).toEqual(['scroll', 'urls', 'proxy', 'vitals'])
-  expect(failed.find(({ id }) => id === 'urls')?.action).toEqual({ label: 'Add domains', href: '/project/1/settings/project' })
+  expect(failed.find(({ id }) => id === 'urls')?.action).toEqual({ label: 'Add domains', href: '/project/1/settings/web-analytics' })
   expect(checksOf(1, undefined, []).every(({ status }) => status === 'loading')).toBe(true)
 })

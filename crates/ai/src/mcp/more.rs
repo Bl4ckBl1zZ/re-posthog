@@ -1166,6 +1166,18 @@ pub(super) static MORE: &[Tool] = &[
     )
     .with(LOG_QUERY),
     open(
+        "logs-group-by",
+        "logs:read",
+        POST,
+        "/api/projects/{project_id}/logs/group_by",
+        "Counts logs by one to three keys, such as the service.",
+    )
+    .with(&[(
+        "query*",
+        "any",
+        "As in query-logs, with \"groupBys\":[{\"type\":\"log\",\"key\":\"service_name\"}] as well",
+    )]),
+    open(
         "logs-facet-values-create",
         "logs:read",
         POST,
@@ -1443,6 +1455,78 @@ pub(super) static MORE: &[Tool] = &[
             ("before", "integer", "Id of the last row of the page before"),
             LIMIT,
         ],
+    ),
+    // Comments and reminders
+    tool(
+        "comments-list",
+        "comment:read",
+        GET,
+        "/api/projects/{project_id}/comments/",
+        "Comments on one thing, the oldest thread first.",
+        &[
+            ("scope*", "string", "Such as Insight, Dashboard, FeatureFlag"),
+            ("item_id*", "string", "Id of the thing"),
+            ("limit", "integer", "Most threads, the newest ones"),
+        ],
+    ),
+    tool(
+        "comment-count",
+        "comment:read",
+        GET,
+        "/api/projects/{project_id}/comments/count/",
+        "How many comments a thing has.",
+        &[
+            ("scope*", "string", "Such as Insight, Dashboard, FeatureFlag"),
+            ("item_id*", "string", "Id of the thing"),
+        ],
+    ),
+    open(
+        "comments-create",
+        "comment:write",
+        POST,
+        "/api/projects/{project_id}/comments/",
+        "Writes a comment on a thing, or an answer to one.",
+    ),
+    tool(
+        "reminders-list",
+        "project:read",
+        GET,
+        "/api/projects/{project_id}/reminders/",
+        "Your own reminders in this project.",
+        &[],
+    ),
+    tool(
+        "reminder-create",
+        "project:write",
+        POST,
+        "/api/projects/{project_id}/reminders/",
+        "Makes a reminder for yourself, which comes as a notification.",
+        &[
+            ("title*", "string", "What to remember"),
+            ("next_at*", "string", "When, such as 2026-12-24T09:00:00Z"),
+            ("frequency", "string", "once, daily, weekly or monthly"),
+        ],
+    ),
+    tool(
+        "reminder-update",
+        "project:write",
+        PATCH,
+        "/api/projects/{project_id}/reminders/{id}/",
+        "Changes one of your reminders.",
+        &[
+            ("id*", "integer", "Id of the reminder"),
+            ("title", "string", "What to remember"),
+            ("next_at", "string", "When, such as 2026-12-24T09:00:00Z"),
+            ("frequency", "string", "once, daily, weekly or monthly"),
+        ],
+    ),
+    tool(
+        "reminder-delete",
+        "project:write",
+        DELETE,
+        "/api/projects/{project_id}/reminders/{id}/",
+        "Deletes one of your reminders.",
+        &[("id*", "integer", "Id of the reminder")],
     ),
     tool(
         "entity-search",

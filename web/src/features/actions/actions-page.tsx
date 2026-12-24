@@ -14,7 +14,7 @@ import { AuthorSelect, isBy } from '@/features/definitions/author-select'
 import { TagList } from '@/features/definitions/definition-name'
 import { TableBox } from '@/features/definitions/section'
 import { TagSelect } from '@/features/definitions/tag-select'
-import { useSearchText } from '@/features/definitions/use-search-text'
+import { useSearchText } from '@/lib/search-text'
 import { useListMemory } from '@/lib/list-memory'
 import { useShortcut } from '@/lib/shortcuts'
 

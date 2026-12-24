@@ -73,9 +73,9 @@ As in PostHog, an API key with `query:read` can read logs and spans by SQL witho
 other numbers, ids and times in them. From 10,000 logs on it looks at a part, and the numbers are
 estimates. **CSV** saves up to 10,000 logs, the latest first.
 
-## Sampling rules
+## Drop rules
 
-A rule under Logs, Settings leaves out logs before they are stored: by attribute, by text, a part
+A rule under Logs, Configuration, Drop rules leaves out logs before they are stored: by attribute, by text, a part
 of one level, or all over a number per second. What is left out cannot be brought back, and still
 counts for the daily limit. The first rule that fits decides, and limits count what is left. Logs
 of the same trace are kept or left out together. The API (`logs/sampling_rules`) takes all that

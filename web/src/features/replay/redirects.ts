@@ -8,7 +8,5 @@ export const redirects: readonly Redirect[] = [
   ['recordings/kiosk', 'replay/kiosk'],
   ['recordings/settings', 'replay/settings'],
   ['recordings/:id', 'replay/:id'],
-  ['replay/home', 'replay'],
-  ['replay/recent', 'replay'],
   ['session_recordings/:id', 'replay/:id'],
 ]
