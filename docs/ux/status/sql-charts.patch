@@ -1,0 +1,257 @@
+diff --git a/web/src/charts/BarChart.tsx b/web/src/charts/BarChart.tsx
+index 030e88c..4d959ac 100644
+--- a/web/src/charts/BarChart.tsx
++++ b/web/src/charts/BarChart.tsx
+@@ -3,21 +3,36 @@ import { cell, type TableData } from './core/csv'
+ import { formatTicks, formatValue } from './core/format'
+ import { useHidden, type Hidden } from './core/hooks'
+ import { textWidth, truncate } from './core/measure'
+-import { linearScale } from './core/scale'
+-import { PREVIOUS_ALPHA } from './core/slots'
++import { linearScale, logScale } from './core/scale'
++import { colorOf, PREVIOUS_ALPHA } from './core/slots'
+ import { queryKey, seriesKey, seriesNames } from './series/trends'
+-import type { ChartProps, LegendProps, TrendPoint, TrendResult, ValueFormat } from './types'
++import type { AxisLook, ChartProps, LegendProps, TrendPoint, TrendResult, ValueFormat, ValueTextLook } from './types'
+ import { Frame } from './ui/Frame'
+ import { Legend } from './ui/Legend'
+ import { MarkPlot, type Mark } from './ui/Plot'
+ import { slotFill, Textures } from './ui/Swatch'
+ 
++/** The two axes of horizontal bars. */
++export interface FlatAxes {
++  /** The one at the bottom, with the numbers. It always starts at zero. */
++  values: Omit<AxisLook, 'range'> & { border?: boolean | undefined }
++  /** The one at the left. */
++  names: { name?: string | undefined; labels?: boolean | undefined; border?: boolean | undefined }
++}
++
+ export interface BarChartProps extends ChartProps, LegendProps {
+   /** One bar per result, from `aggregated_value`, or `count` without it. */
+   results: readonly TrendResult[]
+   /** Default horizontal, which has room for long names. */
+   orientation?: 'horizontal' | 'vertical'
+   format?: ValueFormat
++  /** For horizontal bars, which have none otherwise. The bars then fill the height. */
++  axes?: FlatAxes | undefined
++  /** The part between bars that stays empty, from 0 to 1. Only with `axes`. */
++  barGap?: number | undefined
++  /** Writes the values at the bars, for results that do not say so themselves. Default true. */
++  showValues?: boolean
++  valueLook?: ValueTextLook | undefined
+   onPointClick?: (point: TrendPoint) => void
+ }
+ 
+@@ -28,7 +43,7 @@ export const totalOf = ({ aggregated_value, count }: TrendResult): number | null
+   aggregated_value === undefined ? count : aggregated_value
+ 
+ /** Ranked values. Bars of one query share a colour, since their names tell them apart. */
+-export function BarChart({ results, orientation = 'horizontal', format, onPointClick, ...props }: BarChartProps) {
++export function BarChart({ results, orientation = 'horizontal', format, axes, barGap = 0.2, showValues = true, valueLook, onPointClick, ...props }: BarChartProps) {
+   const { locale } = props
+   const id = useId()
+   const { labels, queries } = useMemo(() => {
+@@ -80,6 +95,9 @@ export function BarChart({ results, orientation = 'horizontal', format, onPointC
+     formatValue(valueOf(index), (index === undefined ? undefined : results[index]!.look?.format) ?? format, { locale })
+   const valueOf = (index: number | undefined) => (index === undefined ? null : totalOf(results[index]!))
+ 
++  const hasValue = (index: number | undefined) => (index === undefined ? undefined : results[index]!.look?.showValues) ?? showValues
++  const fillOf = (index: number) => colorOf({ slot: slotOf(results[index]!), color: results[index]!.look?.color })
++
+   const seriesOf = (result: TrendResult) => queries.find(([key]) => key === queryKey(result))![1]
+ 
+   const table = (): TableData => ({
+@@ -146,21 +164,61 @@ export function BarChart({ results, orientation = 'horizontal', format, onPointC
+         let grid: ReactNode = null
+         let size: { width: number; height: number }
+         if (flat) {
+-          const pitch = 10 + bars * (THICKNESS - (bars - 1) * 6)
+-          const names = visible.map(({ any }) => truncate(labels[any]!, Math.min(260, width * 0.35), measure))
+-          const left = Math.max(0, ...names.map(measure)) + 12
+-          const valueRoom = Math.max(0, ...visible.map(({ index }) => measure(text(index)))) + 12
++          const foot = axes ? 24 + (axes.values.name ? 16 : 0) : 0
++          const pitch = axes ? Math.max(bars * 16 + 8, (height - foot) / Math.max(1, visible.length)) : 10 + bars * (THICKNESS - (bars - 1) * 6)
++          const space = axes ? pitch * Math.min(0.9, Math.max(0, barGap)) : 10
++          const names = visible.map(({ any }) => (axes?.names.labels === false ? '' : truncate(labels[any]!, Math.min(260, width * 0.35), measure)))
++          const left = Math.max(0, ...names.map(measure)) + 12 + (axes?.names.name ? 18 : 0)
++          const valueRoom = Math.max(0, ...visible.map(({ index }) => (hasValue(index) ? (measure(text(index)) * (valueLook?.size ?? 12)) / 12 : 0))) + 12
+           const tall = Math.max(visible.length * pitch, 1)
+-          size = { width, height: Math.max(tall, height) }
+-          const x = barScale(min, max, left + (min < 0 ? valueRoom : 0), Math.max(width - valueRoom, left + 20))
++          size = { width, height: Math.max(tall + foot, height) }
++          const [start, end] = [left + (min < 0 ? valueRoom : 0), Math.max(width - valueRoom, left + 20)]
++          const most = Math.max(1, Math.floor(width / 90))
++          const own = results[0]?.look?.format ?? format
++          const above = values.filter((value) => value > 0)
++          const scale = !axes ? null : axes.values.log ? logScale(Math.min(...above) * 0.999, Math.max(...above), start, end, most) : linearScale(min, max, start, end, most, own)
++          const x = scale ? scale.at : barScale(min, max, start, end)
++          const zero = scale ? scale.base : x(0)
++          if (axes && scale) {
++            const floor = size.height - foot
++            const tickText = formatTicks(scale.ticks, own, locale)
++            grid = (
++              <>
++                {scale.ticks.map((tick, index) => (
++                  <g key={tick}>
++                    {axes.values.grid !== false && <path d={`M${Math.round(x(tick)) + 0.5} 0V${floor}`} stroke="var(--chart-grid)" />}
++                    {axes.values.labels !== false && (
++                      <text className="muted" x={x(tick)} y={floor + 15} textAnchor="middle">
++                        {tickText[index]}
++                      </text>
++                    )}
++                  </g>
++                ))}
++                {axes.values.border !== false && <path d={`M${left} ${Math.round(floor) - 0.5}H${end}`} stroke="var(--chart-axis)" />}
++                {axes.names.border !== false && <path d={`M${Math.round(zero) + 0.5} 0V${floor}`} stroke="var(--chart-axis)" />}
++                {axes.values.name && (
++                  <text className="muted" x={(start + end) / 2} y={size.height - 5} textAnchor="middle">
++                    {axes.values.name}
++                  </text>
++                )}
++                {axes.names.name && (
++                  <text className="muted" transform={`translate(12 ${floor / 2}) rotate(-90)`} textAnchor="middle">
++                    {axes.names.name}
++                  </text>
++                )}
++              </>
++            )
++          }
+           content = visible.map(({ any, index, previous }, row) => {
+-            const y = row * pitch + 5
+-            const thick = (pitch - 10) / bars - (bars - 1)
++            const y = row * pitch + space / 2
++            const thick = (pitch - space) / bars - (bars - 1)
+             ;[index, previous].forEach((i, bar) => {
+               const value = valueOf(i)
+               if (i === undefined || value === null) return
+-              const from = x(0)
++              const from = zero
+               const to = x(value)
++              // A log scale has no place for it.
++              if (Number.isNaN(to)) return
+               const top = y + bar * (thick + 2)
+               const box = { x: Math.min(from, to), y: top, width: Math.max(1, Math.abs(to - from)), height: thick }
+               add(i, bar === 1, { ...box, x: 0, width }, barPath(box, value < 0 ? 'left' : 'right'))
+@@ -169,18 +227,22 @@ export function BarChart({ results, orientation = 'horizontal', format, onPointC
+             const value = valueOf(index) ?? 0
+             return (
+               <g key={any}>
+-                <text x={left - 10} y={y + (pitch - 10) / 2} textAnchor="end" dominantBaseline="central">
++                <text x={left - 10} y={y + (pitch - space) / 2} textAnchor="end" dominantBaseline="central">
+                   {names[row]}
+                 </text>
+-                <text
+-                  className="muted"
+-                  x={x(value) + (value < 0 ? -6 : 6)}
+-                  y={y + thick / 2}
+-                  textAnchor={value < 0 ? 'end' : 'start'}
+-                  dominantBaseline="central"
+-                >
+-                  {text(index)}
+-                </text>
++                {!hasValue(index) || Number.isNaN(x(value)) ? null : valueLook ? (
++                  <ValueText look={valueLook} text={text(index)} fill={fillOf(any)} from={zero} to={x(value)} y={y + thick / 2} />
++                ) : (
++                  <text
++                    className="muted"
++                    x={x(value) + (value < 0 ? -6 : 6)}
++                    y={y + thick / 2}
++                    textAnchor={value < 0 ? 'end' : 'start'}
++                    dominantBaseline="central"
++                  >
++                    {text(index)}
++                  </text>
++                )}
+               </g>
+             )
+           })
+@@ -234,7 +296,7 @@ export function BarChart({ results, orientation = 'horizontal', format, onPointC
+                         {truncate(labels[any]!, pitch - 8, measure)}
+                       </text>
+                     )}
+-                    {bars === 1 && measure(label) < pitch - 2 && (
++                    {bars === 1 && hasValue(index) && measure(label) < pitch - 2 && (
+                       <text className="muted" x={middle} y={y.at(value) + (value < 0 ? 14 : -5)} textAnchor="middle">
+                         {label}
+                       </text>
+@@ -268,6 +330,22 @@ export function BarChart({ results, orientation = 'horizontal', format, onPointC
+   )
+ }
+ 
++/** A value at the end of a horizontal bar, or in it. */
++function ValueText({ look, text, fill, from, to, y }: { look: ValueTextLook; text: string; fill: string; from: number; to: number; y: number }) {
++  const { size = 12, rotation = 0, background = false } = look
++  const wide = (measure(text) * size) / 12 + 8
++  const isIn = look.position === 'center' && Math.abs(to - from) >= wide
++  const x = isIn ? (from + to) / 2 : to + (to < from ? -1 : 1) * (wide / 2 + 2)
++  return (
++    <g transform={`translate(${x} ${y}) rotate(${rotation})`}>
++      {background && <rect data-value-box x={-wide / 2} y={-size / 2 - 2} width={wide} height={size + 4} rx={3} fill={look.backgroundColor ?? fill} />}
++      <text textAnchor="middle" dominantBaseline="central" style={{ fontSize: size, fill: look.color ?? (background ? 'var(--color-surface)' : 'var(--color-text)') }}>
++        {text}
++      </text>
++    </g>
++  )
++}
++
+ function barScale(min: number, max: number, from: number, to: number) {
+   const span = max - min || 1
+   return (value: number) => from + ((value - min) / span) * (to - from)
+diff --git a/web/src/charts/PieChart.tsx b/web/src/charts/PieChart.tsx
+index 14b1105..a390dd6 100644
+--- a/web/src/charts/PieChart.tsx
++++ b/web/src/charts/PieChart.tsx
+@@ -24,6 +24,8 @@ export interface PieChartProps extends ChartProps, LegendProps {
+   total?: boolean | undefined
+   /** The value of each slice in place of its share. */
+   showValues?: boolean
++  /** Text on the slices instead of beside them: this alone, on those of at least a tenth. In place of `names` and `labels`. */
++  inside?: 'names' | 'values' | 'none' | undefined
+   format?: ValueFormat
+   /** Not called for the slice that groups the smallest values. */
+   onPointClick?: (point: TrendPoint) => void
+@@ -44,7 +46,7 @@ interface Slice {
+   index: number | null
+ }
+ 
+-export function PieChart({ results, donut = false, names = true, labels = true, total: hasTotal = donut, showValues = false, format, onPointClick, ...props }: PieChartProps) {
++export function PieChart({ results, donut = false, names = true, labels = true, total: hasTotal = donut, showValues = false, inside, format, onPointClick, ...props }: PieChartProps) {
+   const { locale } = props
+   const id = useId()
+   const values = useMemo(() => {
+@@ -107,7 +109,7 @@ export function PieChart({ results, donut = false, names = true, labels = true,
+     >
+       {(width, whole) => {
+         const height = hasTotal && !donut ? Math.max(80, whole - 34) : whole
+-        const radius = Math.max(20, Math.min(height / 2 - 22, width / 2 - 90))
++        const radius = Math.max(20, inside ? Math.min(height, width) / 2 - 6 : Math.min(height / 2 - 22, width / 2 - 90))
+         const inner = donut ? radius * 0.62 : 0
+         const cx = width / 2
+         const cy = height / 2
+@@ -167,8 +169,25 @@ export function PieChart({ results, donut = false, names = true, labels = true,
+               ))}
+               {arcs.map(({ slice, start, end }) => {
+                 // Names beside the larger slices, so colour is not the only key.
+-                if (!labels || end - start < 0.35) return null
++                if (!inside && (!labels || end - start < 0.35)) return null
+                 const middle = (start + end) / 2
++                if (inside) {
++                  if (inside === 'none' || slice.value / total < 0.1) return null
++                  const at = inner + (radius - inner) * 0.72
++                  const own = inside === 'names' ? slice.label : showValues ? text(slice.value) : formatShare(slice.value / total, locale)
++                  return (
++                    <text
++                      key={slice.key}
++                      x={cx + Math.sin(middle) * at}
++                      y={cy - Math.cos(middle) * at}
++                      textAnchor="middle"
++                      dominantBaseline="central"
++                      style={{ fill: '#fff', fontWeight: 600, paintOrder: 'stroke', stroke: 'rgb(0 0 0 / 0.45)', strokeWidth: 2.5 }}
++                    >
++                      {truncate(own, radius, measure)}
++                    </text>
++                  )
++                }
+                 const x = cx + Math.sin(middle) * (radius + 8)
+                 const y = cy - Math.cos(middle) * (radius + 10)
+                 const right = Math.sin(middle) >= 0

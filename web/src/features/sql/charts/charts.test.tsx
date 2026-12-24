@@ -57,6 +57,44 @@ test('points, boxes, shares and a number with its change are drawn', () => {
   expect(screen.getByText('+50%')).toBeTruthy()
 })
 
+test('a pie has its values on the slices, the total below and no legend', () => {
+  const rows = [['paid', 750], ['open', 250]]
+  const texts = (chartSettings: object = {}) => {
+    const { container, unmount } = show('ActionsPie', ['state', 'n'], ['String', 'Int64'], rows, chartSettings)
+    const found = [...container.querySelectorAll('svg text')].map(({ textContent }) => textContent)
+    const hasLegend = container.querySelector('[data-legend]') !== null
+    unmount()
+    return { found, hasLegend }
+  }
+  expect(texts()).toEqual({ found: ['750', '250', '1,000'], hasLegend: false })
+  expect(texts({ pie: { valueDisplay: 'percentage', showTotal: false } }).found).toEqual(['75%', '25%'])
+  expect(texts({ pie: { sliceContent: 'labels' }, showLegend: true })).toEqual({ found: ['paid', 'open'], hasLegend: true })
+})
+
+test('horizontal bars and boxes have axes with the stored settings', () => {
+  const bars = (chartSettings: object = {}) => show('ActionsBarValue', ['state', 'n'], ['String', 'Int64'], [['paid', 750], ['open', 250]], chartSettings)
+  const usual = bars()
+  // Values are only there when somebody asks for them.
+  expect(usual.container.textContent).not.toContain('750')
+  expect(usual.container.querySelectorAll('[stroke="var(--chart-grid)"]').length).toBeGreaterThan(1)
+  usual.unmount()
+  const chosen = bars({ showValuesOnSeries: true, xAxisLabel: 'State', leftYAxisSettings: { label: 'Orders', showGridLines: false } })
+  expect(chosen.container.querySelectorAll('[data-value-box]')).toHaveLength(2)
+  expect(chosen.container.querySelectorAll('[stroke="var(--chart-grid)"]')).toHaveLength(0)
+  for (const text of ['State', 'Orders', '750']) expect(screen.getByText(text)).toBeTruthy()
+  chosen.unmount()
+
+  const columns = ['day', 'min', 'p25', 'median', 'mean', 'p75', 'max']
+  const types = ['String', ...Array.from({ length: 6 }, () => 'Float64')]
+  const look = { xAxisLabel: 'Day', showXAxisTicks: false, leftYAxisSettings: { label: 'Seconds', scale: 'logarithmic', showGridLines: false } }
+  const boxes = show('BoxPlot', columns, types, [['Mon', 1, 2, 3, 3, 4, 5], ['Tue', -1, 2, 3, 3, 4, 5]], look)
+  expect(boxes.container.querySelectorAll('[data-box]')).toHaveLength(1)
+  expect(boxes.container.querySelectorAll('[stroke="var(--chart-grid)"]')).toHaveLength(0)
+  expect(boxes.container.textContent).toContain('Without a place on a logarithmic axis: 1')
+  for (const text of ['Day', 'Seconds']) expect(screen.getByText(text)).toBeTruthy()
+  expect(screen.queryByText('Mon')).toBeNull()
+})
+
 test('a kind that does not exist here is a table', () => {
   const query = { kind: 'DataVisualizationNode', source: { kind: 'HogQLQuery', query: 'SELECT 1' }, display: 'WorldMap' }
   const stored = storedSql(query, { results: [[1]], columns: ['n'] })

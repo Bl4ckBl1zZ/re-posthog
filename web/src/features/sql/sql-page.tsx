@@ -28,7 +28,8 @@ import { EditorMenu } from './editor-menu'
 import { statementAt, statementsOf, withoutEnd } from './editor/statements'
 import { FiltersMenu } from './filters-menu'
 import { History } from './history'
-import { type Draft, emptyDraft, fromInsight, quoteName, toInsight, toQuery, usesFilters, withoutVariable } from './node'
+import { pickedLook } from './looks'
+import { type Display, type Draft, emptyDraft, fromInsight, looksOf, quoteName, toInsight, toQuery, usesFilters, withoutVariable } from './node'
 import { startResize, useStored } from './panes'
 import { RatesNote } from './rates-note'
 import { Results } from './results'
@@ -42,6 +43,7 @@ import { Versions } from './versions'
 const route = getRouteApi('/signed-in/project/$teamId/sql')
 const NO_VARIABLES: Variable[] = []
 const NO_DASHBOARDS: number[] = []
+const PIES: Display[] = ['ActionsPie', 'ActionsDonut']
 /** Of the tree at the left, in pixels. Dragged to less than `CLOSES`, it goes away. */
 const TREE = { usual: 300, least: 200, most: 600, closes: 60 }
 const EDITOR = { usual: 300, least: 100 }
@@ -334,7 +336,7 @@ function Editor({ teamId, timezone }: { teamId: number; timezone: string }) {
             place={{ insight: saved?.id ?? null, dashboards: saved?.dashboards ?? NO_DASHBOARDS }}
             tab={output}
             onTab={(tab) => change(active.id, (now) => ({ ...now, output: tab }))}
-            onDisplay={(display) => changeDraft(active.id, { display })}
+            onDisplay={(display) => changeDraft(active.id, { display, ...(PIES.includes(display) && { chart: { ...draft.chart, look: pickedLook(looksOf(draft).look, display) } }) })}
             onChart={(chart) => changeDraft(active.id, { chart })}
             onShare={() => void share()}
           />

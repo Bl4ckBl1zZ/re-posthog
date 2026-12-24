@@ -13,11 +13,22 @@ export function Notes({ notes }: { notes: readonly string[] }) {
   ))
 }
 
+interface AcrossProps {
+  ticks: readonly number[]
+  labels: readonly string[]
+  at: (value: number) => number
+  left: number
+  right: number
+  grid?: boolean
+  /** The line at zero is darker. */
+  border?: boolean
+}
+
 /** Lines across the chart with their numbers at the left. */
-export function Across({ ticks, labels, at, left, right }: { ticks: readonly number[]; labels: readonly string[]; at: (value: number) => number; left: number; right: number }) {
+export function Across({ ticks, labels, at, left, right, grid = true, border = true }: AcrossProps) {
   return ticks.map((tick, index) => (
     <g key={tick}>
-      <path d={`M${left} ${Math.round(at(tick)) + 0.5}H${right}`} stroke={tick === 0 ? 'var(--chart-axis)' : 'var(--chart-grid)'} />
+      {(grid || (border && tick === 0)) && <path d={`M${left} ${Math.round(at(tick)) + 0.5}H${right}`} stroke={border && tick === 0 ? 'var(--chart-axis)' : 'var(--chart-grid)'} />}
       <text className="muted" x={left - 8} y={at(tick)} textAnchor="end" dominantBaseline="central">
         {labels[index]}
       </text>

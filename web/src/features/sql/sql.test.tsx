@@ -349,7 +349,7 @@ test('settings of the axes and goal lines are stored in the words of PostHog', a
   await user.keyboard('{Escape}')
   await user.click(screen.getByRole('button', { name: 'Update insight' }))
   await waitFor(() =>
-    expect(sqlData(world).insights.at(-1)?.query).toMatchObject({ chartSettings: { showTotalRow: true, showXAxisBorder: false, goalLines: [{ label: 'Q4 Goal', value: 2035, displayLabel: false }] } }),
+    expect(sqlData(world).insights.at(-1)?.query).toMatchObject({ chartSettings: { showTotalRow: false, showXAxisBorder: false, goalLines: [{ label: 'Q4 Goal', value: 2035, displayLabel: false }] } }),
   )
 })
 

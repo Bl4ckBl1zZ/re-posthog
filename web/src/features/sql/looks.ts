@@ -119,6 +119,33 @@ export interface ScatterSettings {
   showBestFit?: boolean | undefined
 }
 
+/** What PostHog draws where nobody has chosen anything, for the settings that our charts would draw in another way. */
+export const withUsual = (look: ChartLook): ChartLook => ({
+  ...look,
+  valueLabelBackground: look.valueLabelBackground ?? true,
+  showTotalRow: look.showTotalRow ?? true,
+  barGap: look.barGap ?? 0.2,
+})
+
+export const isSmooth = ({ chartStyle }: ChartLook) => chartStyle?.curve !== 'linear'
+
+/** The same for a pie, a ring or a bar of shares. The total is there with the values, and always in a bar. */
+export function pieOf({ pie, showPieTotal }: ChartLook, isBar = false) {
+  const { sliceContent, valueDisplay, showTotal } = record<PieSettings>(pie)
+  const content = sliceContent ?? 'values'
+  return { sliceContent: content, valueDisplay: valueDisplay ?? 'absolute', showTotal: showTotal ?? showPieTotal ?? (isBar || content === 'values') } as const
+}
+
+/** What PostHog stores when somebody chooses a pie or a ring: names on the slices, and in a ring the total. */
+export function pickedLook(look: ChartLook, display: string): ChartLook {
+  const pie = record<PieSettings>(look.pie)
+  if (display !== 'ActionsPie' && display !== 'ActionsDonut') return look
+  return { ...look, pie: { ...pie, sliceContent: pie.sliceContent ?? 'labels', ...(display === 'ActionsDonut' && { showTotal: pie.showTotal ?? true }) } }
+}
+
+/** Where the legend is if nobody says so. */
+export const legendPlace = (display: string) => (display === 'ActionsPie' || display === 'ActionsDonut' ? 'right' : display === 'ActionsProportionBar' ? 'bottom' : 'top')
+
 /** Names of columns. `null` is none, also where one has the usual name. */
 export interface BoxSettings {
   xAxisColumn?: string | null | undefined
@@ -286,7 +313,8 @@ export function seriesLook(settings: ColumnSettings | undefined, base: SeriesKin
     ...(!split && display.trendLine === true && { trend: true }),
     ...(!split && display.valueLabels === 'show' && { showValues: true }),
     ...(!split && display.valueLabels === 'hide' && { showValues: false }),
-    ...(isLeftOut(display) && { leftOutOfTotal: true }),
+    // Shares do not add up.
+    ...((isLeftOut(display) || record<Formatting>(formatting).style === 'percent') && { leftOutOfTotal: true }),
   }
 }
 

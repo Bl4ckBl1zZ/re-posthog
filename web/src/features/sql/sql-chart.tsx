@@ -4,7 +4,7 @@ import type { QueryNode } from '@/api/query'
 import { type Annotation, BarChart, CategoryChart, type GoalLine, type LegendPosition, PieChart, SingleNumber, TimeSeriesChart } from '@/charts'
 import { EmptyState } from '@/components/states'
 import { LEGEND_PLACES } from '@/features/insights/query'
-import { axisExtras, pieExtras } from '@/features/insights/sql-extras'
+import { axisExtras } from '@/features/insights/sql-extras'
 
 import { byName, byRow, type Choice, choose, isNumeric, isTime, type Looks, overTime, parts, type Rows, toLabel, typesOf } from './chart-data'
 import { BoxChart } from './charts/BoxChart'
@@ -14,7 +14,7 @@ import { MetricChart } from './charts/MetricChart'
 import { Notes } from './charts/parts'
 import { ProportionBar } from './charts/ProportionBar'
 import { ScatterChart } from './charts/ScatterChart'
-import { type BoxSettings, fitLooks, formatOf, goalsOf, type HeatSettings, type MetricSettings, type PieSettings, type SeriesKind, seriesLook } from './looks'
+import { type AxisSettings, type BoxSettings, fitLooks, formatOf, goalsOf, type HeatSettings, isSmooth, legendPlace, type MetricSettings, pieOf, record, type SeriesKind, seriesLook, withUsual } from './looks'
 import { type Display, fromInsight, isUnknown, looksOf, type StoredLooks } from './node'
 
 type Drawn = Exclude<Display, 'ActionsTable' | 'Auto'>
@@ -59,25 +59,24 @@ const averageOf = ({ showMovingAverage, movingAverageIntervals = 3 }: Looks['loo
 /** The rows of a query as a chart. */
 export function SqlChart({ data, choice, display, looks, title, timezone, computedAt, height = 360, toolbar, lines = [], notes = [] }: SqlChartProps) {
   const [first] = choice.y
+  const look = useMemo(() => withUsual(looks.look), [looks.look])
   if (data.rows.length === 0) return <EmptyState title="No rows">There is nothing to draw.</EmptyState>
-  const { look } = looks
-  const plain = { title, height, ...(toolbar !== undefined && { toolbar }), legendPosition: LEGEND_PLACES.find((place) => place === look.legendPosition) }
-  const common = { ...plain, ...(look.showLegend === false && { legend: false }) }
-  /** Only what somebody said about it: some charts have none by themselves. */
-  const legend = typeof look.showLegend === 'boolean' ? { legend: look.showLegend } : {}
+  const plain = { title, height, ...(toolbar !== undefined && { toolbar }), legendPosition: LEGEND_PLACES.find((place) => place === look.legendPosition) ?? legendPlace(display) }
+  // As in PostHog, only a bar of shares has one without being asked.
+  const common = { ...plain, legend: look.showLegend === true }
   if (display === 'TwoDimensionalHeatmap') {
     const settings = settingOf<HeatSettings>(look, 'heatmap')
     const { value } = heatColumns(data, settings)
     return <HeatMap {...plain} data={data} settings={settings} format={formatOf(value === null ? {} : looks.columns[value]?.formatting)} />
   }
   if (display === 'BoxPlot') {
-    return <BoxChart {...plain} {...legend} boxes={boxesOf(data, settingOf<BoxSettings>(look, 'boxPlot'))} format={formatOf(first === undefined ? {} : looks.columns[first]?.formatting)} />
+    return <BoxChart {...common} look={look} boxes={boxesOf(data, settingOf<BoxSettings>(look, 'boxPlot'))} format={formatOf(first === undefined ? {} : looks.columns[first]?.formatting)} />
   }
   if (display === 'ScatterPlot') {
     const { x, y } = pointColumns(data, choice)
     const sets = pointsOf(data, { x, y, breakdown: null })
     const own = y.map((name) => seriesLook(looks.columns[name], 'line'))
-    return <ScatterChart {...plain} {...legend} sets={sets} xName={x ?? ''} looks={own} look={look} />
+    return <ScatterChart {...common} sets={sets} xName={x ?? ''} looks={own} look={look} />
   }
   if (first === undefined) return <EmptyState title="No column with numbers">Add one to the query, such as count().</EmptyState>
   if (display === 'BoldNumber') {
@@ -96,26 +95,24 @@ export function SqlChart({ data, choice, display, looks, title, timezone, comput
     return <MetricChart {...plain} metric={metricOf(data, first, settings)} settings={settings} labels={labels} format={formatOf(looks.columns[first]?.formatting)} />
   }
   if (display === 'ActionsProportionBar') {
-    const pie = settingOf<PieSettings>(look, 'pie')
-    const settings = { ...pie, showTotal: pie.showTotal ?? look.showPieTotal }
-    return <ProportionBar {...plain} {...legend} parts={parts(data, choice, { ...looks, kind: 'bar' })} settings={settings} format={formatOf(looks.columns[first]?.formatting)} />
+    const legend = typeof look.showLegend === 'boolean' ? { legend: look.showLegend } : {}
+    return <ProportionBar {...plain} {...legend} parts={parts(data, choice, { ...looks, kind: 'bar' })} settings={pieOf(look, true)} format={formatOf(looks.columns[first]?.formatting)} />
   }
   if (display === 'ActionsPie' || display === 'ActionsDonut') {
     const format = formatOf(looks.columns[first]?.formatting)
-    return <PieChart {...common} {...pieExtras(look)} results={parts(data, choice, { ...looks, kind: 'bar' })} donut={display === 'ActionsDonut'} format={format} />
+    const { sliceContent, valueDisplay, showTotal } = pieOf(look)
+    const inside = sliceContent === 'labels' ? 'names' : sliceContent
+    return <PieChart {...common} inside={inside} showValues={valueDisplay === 'absolute'} total={showTotal} results={parts(data, choice, { ...looks, kind: 'bar' })} donut={display === 'ActionsDonut'} format={format} />
   }
-  return <Axes {...{ data, choice, display, looks, timezone, computedAt, lines, notes, common }} />
+  return <Axes {...{ data, choice, display, looks: { ...looks, look }, timezone, computedAt, lines, notes, common }} />
 }
 
 type AxesProps = Pick<SqlChartProps, 'data' | 'choice' | 'looks' | 'timezone' | 'computedAt'> & {
   display: 'ActionsLineGraph' | 'ActionsAreaGraph' | 'ActionsBar' | 'ActionsStackedBar' | 'ActionsBarValue'
   lines: readonly GoalLine[]
   notes: readonly Annotation[]
-  common: { title: string; height: number; toolbar?: boolean; legend?: boolean; legendPosition: LegendPosition | undefined }
+  common: { title: string; height: number; toolbar?: boolean; legend: boolean; legendPosition: LegendPosition }
 }
-
-/** Settings that the simple bars do not know. */
-const AXES = ['xAxisTickRotation', 'showXAxisTicks', 'showXAxisBorder', 'showYAxisBorder', 'barGap', 'showTotalRow'] as const
 
 /** Lines, areas and bars. */
 function Axes({ data, choice, display, looks, timezone, computedAt, lines, notes, common }: AxesProps) {
@@ -136,18 +133,9 @@ function Axes({ data, choice, display, looks, timezone, computedAt, lines, notes
   }, [data, choice, look, columns, kind, isFlat, hasTimes, percent])
   const { results, axes, labels, interval } = made
   const [only] = choice.y
-  // Bars of one column have room for long names, and each can have a colour of its own.
-  const isSimple = choice.y.length === 1 && choice.breakdown === null && results[0]?.look?.display === 'bar'
-  const hasExtras = lines.length + (look.goalLines?.length ?? 0) > 0 || look.showNullsAsZero === true || AXES.some((key) => look[key] !== undefined) || axes[0]?.log === true || !!axes[0]?.name || !!look.xAxisLabel || results[0]?.look?.trend === true
-  if (isFlat || (labels && isSimple && !hasExtras && !stacked)) {
-    const bars = isFlat ? made : byRow(data, choice, { look, columns, kind })
-    return (
-      <>
-        <Notes notes={bars.notes} />
-        <BarChart {...common} results={bars.results} orientation={isFlat ? 'horizontal' : 'vertical'} />
-      </>
-    )
-  }
+  // Only the simple bars can each have a colour of their own.
+  const isByCategory = look.colorBarsByCategory === true && display === 'ActionsBar' && choice.y.length === 1 && choice.breakdown === null && results[0]?.look?.display === 'bar'
+  const hasExtras = lines.length + (look.goalLines?.length ?? 0) > 0 || look.showNullsAsZero === true || axes[0]?.log === true || !!axes[0]?.name || !!look.xAxisLabel || results[0]?.look?.trend === true
   const extras = {
     ...axisExtras(look),
     stacked,
@@ -158,7 +146,22 @@ function Axes({ data, choice, display, looks, timezone, computedAt, lines, notes
     goalLines: [...goalsOf(look, results, percent), ...lines],
     showValues: look.showValuesOnSeries === true,
     average: averageOf(look),
-    smooth: look.chartStyle?.curve === 'smooth',
+    smooth: isSmooth(look),
+  }
+  if (isFlat || (labels && isByCategory && !hasExtras)) {
+    const bars = isFlat ? made : byRow(data, choice, { look, columns, kind })
+    const { label, scale, showGridLines, showTicks } = record<AxisSettings>(look.leftYAxisSettings)
+    // The names are at the left here, and still have the settings of the X-axis.
+    const flat = {
+      values: { name: label, log: scale === 'logarithmic', grid: showGridLines !== false, labels: showTicks !== false, border: look.showYAxisBorder !== false },
+      names: { name: look.xAxisLabel, labels: look.showXAxisTicks !== false, border: look.showXAxisBorder !== false },
+    }
+    return (
+      <>
+        <Notes notes={bars.notes} />
+        <BarChart {...common} results={bars.results} showValues={look.showValuesOnSeries === true} {...(isFlat ? { axes: flat, barGap: look.barGap, valueLook: extras.valueLook } : { orientation: 'vertical' as const })} />
+      </>
+    )
   }
   return (
     <>

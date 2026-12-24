@@ -12,10 +12,10 @@ import { Message } from './parts'
 
 const THICK = 40
 /** So many parts have a legend without being asked. */
-const FEW = 12
+export const FEW = 12
 
 /** One bar, divided into the shares of a whole. */
-export function ProportionBar({ parts, settings, format, legend, ...chart }: ChartProps & { parts: readonly TrendResult[]; settings: PieSettings; format: ValueFormat; legend?: boolean }) {
+export function ProportionBar({ parts, settings, format, legend, ...chart }: ChartProps & { parts: readonly TrendResult[]; settings: Pick<PieSettings, 'showTotal' | 'valueDisplay'>; format: ValueFormat; legend?: boolean }) {
   const all = parts
     .filter(({ count }) => count > 0)
     .map(({ label, count, look }, index) => ({ key: label, label: look?.label ?? label, count, slot: look?.slot ?? index, color: look?.color }))

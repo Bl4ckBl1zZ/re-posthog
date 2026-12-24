@@ -72,7 +72,7 @@ export function ScatterChart({ sets, xName, looks, look, legend, ...chart }: Sca
         const [lowY, highY] = rangeOf(all.map(({ y }) => y), !isLogY && left.startAtZero === true)
         const rows = Math.max(1, Math.floor(height / 60))
         const y = isLogY ? logScale(lowY, highY, bottom, 10, rows) : linearScale(lowY, highY, bottom, 10, rows)
-        const labels = formatTicks(y.ticks, format)
+        const labels = left.showTicks === false ? y.ticks.map(() => '') : formatTicks(y.ticks, format)
         const start = Math.max(...labels.map((label) => textWidth(label))) + (yName ? 28 : 10)
         const end = width - 14
         const [lowX, highX] = rangeOf(all.map(({ x }) => x), !isLogX && xStartAtZero)
@@ -113,8 +113,8 @@ export function ScatterChart({ sets, xName, looks, look, legend, ...chart }: Sca
         return (
           <MarkPlot width={width} height={height} label={`${chart.title}. ${all.length} points.`} marks={marks} pickable={false}>
             <svg width={width} height={height} aria-hidden="true">
-              <Across ticks={y.ticks} labels={labels} at={y.at} left={start} right={end} />
-              {formatTicks(x.ticks, undefined).map((label, index) => (
+              <Across ticks={y.ticks} labels={labels} at={y.at} left={start} right={end} grid={left.showGridLines !== false} />
+              {look.showXAxisTicks !== false && formatTicks(x.ticks, undefined).map((label, index) => (
                 <text key={index} className="muted" x={x.at(x.ticks[index]!)} y={bottom + 16} textAnchor="middle">
                   {label}
                 </text>

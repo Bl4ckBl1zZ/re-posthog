@@ -3,7 +3,7 @@ import { expect, test } from 'vitest'
 import type { TrendResult } from '@/charts'
 
 import { type Choice, overTime, type Rows } from './chart-data'
-import { bytecodeOf, cellColors, colorLook, fitLooks, formatCell, formatOf, goalsOf, matches, type Rule, seriesLook, tidy } from './looks'
+import { bytecodeOf, cellColors, colorLook, fitLooks, formatCell, formatOf, goalsOf, isSmooth, legendPlace, matches, pickedLook, pieOf, type Rule, seriesLook, tidy, withUsual } from './looks'
 import { emptyDraft, fromInsight, looksOf, toInsight } from './node'
 
 const rule = (next: Partial<Rule>): Rule => ({ id: 'a', templateId: 'greater_than', columnName: 'n', input: '10', color: '#ffadad', colorMode: 'light', bytecode: [], ...next })
@@ -70,6 +70,26 @@ test('a goal line has the looks that are stored, and a column can be left out of
   ])
   expect(seriesLook({ display: { excludeFromTotal: true } }, 'bar')).toMatchObject({ leftOutOfTotal: true })
   expect(seriesLook({}, 'bar')).not.toHaveProperty('leftOutOfTotal')
+  expect(seriesLook({ formatting: { style: 'percent' } }, 'bar')).toMatchObject({ leftOutOfTotal: true })
+})
+
+test('without a choice, charts look as in PostHog', () => {
+  expect(withUsual({})).toMatchObject({ valueLabelBackground: true, showTotalRow: true, barGap: 0.2 })
+  expect(withUsual({ valueLabelBackground: false, showTotalRow: false, barGap: 0 })).toMatchObject({ valueLabelBackground: false, showTotalRow: false, barGap: 0 })
+  expect([isSmooth({}), isSmooth({ chartStyle: { curve: 'linear' } })]).toEqual([true, false])
+  expect(['ActionsPie', 'ActionsProportionBar', 'ActionsBar'].map(legendPlace)).toEqual(['right', 'bottom', 'top'])
+  expect(pieOf({})).toEqual({ sliceContent: 'values', valueDisplay: 'absolute', showTotal: true })
+  // The total belongs to the values, unless somebody says so.
+  expect(pieOf({ pie: { sliceContent: 'labels' } }).showTotal).toBe(false)
+  expect(pieOf({ pie: { sliceContent: 'labels' }, showPieTotal: true }).showTotal).toBe(true)
+  expect(pieOf({ pie: { sliceContent: 'none' } }, true).showTotal).toBe(true)
+})
+
+test('a pie that somebody chooses has names, and what is stored stays', () => {
+  expect(pickedLook({}, 'ActionsPie')).toEqual({ pie: { sliceContent: 'labels' } })
+  expect(pickedLook({}, 'ActionsDonut')).toEqual({ pie: { sliceContent: 'labels', showTotal: true } })
+  expect(pickedLook({ pie: { sliceContent: 'none', showTotal: false } }, 'ActionsDonut')).toEqual({ pie: { sliceContent: 'none', showTotal: false } })
+  expect(pickedLook({}, 'ActionsBar')).toEqual({})
 })
 
 test('rules compare as the type of the column says', () => {
