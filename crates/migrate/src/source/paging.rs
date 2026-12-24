@@ -226,6 +226,8 @@ pub struct EventPages {
     /// of a column: everything else in the query still means the column.
     pub columns: String,
     pub size: usize,
+    /// Names of events that are not read.
+    pub without: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -408,15 +410,23 @@ impl EventPages {
         rest: &str,
         key: &EventCursor,
     ) -> ChQuery<'a> {
+        let without = if self.without.is_empty() {
+            ""
+        } else {
+            "AND event NOT IN {without:Array(String)}"
+        };
         let sql = format!(
             "SELECT hex(event) AS __event, cityHash64(distinct_id) AS __h1, \
              cityHash64(uuid) AS __h2, toInt64(toUnixTimestamp(_timestamp)) AS __version, \
              {columns} FROM {} \
-             WHERE team_id = {{team:Int64}} AND toDate(timestamp) = {{day:Date}} {rest}",
+             WHERE team_id = {{team:Int64}} AND toDate(timestamp) = {{day:Date}} {without} {rest}",
             self.table
         );
-        day.source
-            .query(sql)
+        let mut query = day.source.query(sql);
+        if !self.without.is_empty() {
+            query = query.param_array("without", self.without.iter().cloned());
+        }
+        query
             .param("team", day.team)
             .param("day", day.day)
             .param("e", &key.event)

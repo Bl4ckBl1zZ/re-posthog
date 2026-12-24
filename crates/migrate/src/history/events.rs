@@ -21,7 +21,8 @@ use super::deletes::{Deletes, Facts};
 use super::{
     History, HistoryError, Notes, Result, Tally, ai, copied_table, from_micros, overrides,
 };
-use crate::progress::{Progress as _, Severity, Unit, UnitId};
+use crate::left_out;
+use crate::progress::{Finding, Fingerprint, Progress as _, Severity, Unit, UnitId};
 use crate::report::Section;
 use crate::schema::ChTable;
 use crate::source::SourceError;
@@ -71,6 +72,9 @@ pub struct Pass {
     pub watermark: String,
     /// The watermark of the pass before.
     since: Option<String>,
+    /// What the user did not want then.
+    #[serde(default)]
+    left_out: Vec<String>,
     /// Days where the last comparison has found something, as `<environment>/<day>`.
     #[serde(default)]
     again: BTreeSet<String>,
@@ -122,6 +126,9 @@ struct DayCursor {
     pass: u32,
     after: EventCursor,
     tally: Tally,
+    /// Events of the day that the user does not want, by name.
+    #[serde(default)]
+    left_out: BTreeMap<String, i64>,
 }
 
 /// A row as [`columns`] selects it.
@@ -385,12 +392,86 @@ async fn live(
     Ok(found)
 }
 
-pub fn pages(table: &ChTable, columns: String, size: usize) -> EventPages {
+pub fn pages(table: &ChTable, columns: String, size: usize, without: &[String]) -> EventPages {
     EventPages {
         table: table.path(),
         columns,
         size,
+        without: without.to_vec(),
     }
+}
+
+/// How many events of a day at the source have a name that the user does not want, by name.
+/// Without those that we have sent there: they are here.
+pub async fn left_out(
+    history: &History<'_>,
+    (team, here): (i64, TeamId),
+    day: &str,
+) -> Result<BTreeMap<String, i64>> {
+    #[derive(Deserialize)]
+    struct Ours {
+        count: u64,
+    }
+    #[derive(Deserialize)]
+    struct Row {
+        name: String,
+        count: i64,
+    }
+    let names = &history.config.left_out_events;
+    if names.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mirror = history.target.mirror.as_ref();
+    let mut marker = mirror.map_or("", |mirror| mirror.marker.as_str());
+    if !marker.is_empty() {
+        // The marker is in the properties, which are much to read for nothing.
+        let ours = history.clickhouse.statement(
+            "SELECT count() AS count FROM events WHERE team_id = {team:Int64} \
+             AND toDate(timestamp) = {day:Date} AND version > 0 AND event IN {names:Array(String)}",
+        );
+        let ours = ours.param("team", here).param("day", day);
+        let ours: Vec<Ours> = ours.param_array("names", names).rows().await?;
+        if ours.iter().all(|ours| ours.count == 0) {
+            marker = "";
+        }
+    }
+    let table = history.events()?;
+    let theirs = if marker.is_empty() {
+        ""
+    } else {
+        "AND JSONExtractString(properties, '$mirrored_by') != {marker:String}"
+    };
+    let sql = format!(
+        "SELECT event AS name, toInt64(uniqExact(cityHash64(distinct_id), cityHash64(uuid))) AS count \
+         FROM {} WHERE team_id = {{team:Int64}} AND toDate(timestamp) = {{day:Date}} \
+         AND event IN {{names:Array(String)}} {theirs} GROUP BY event",
+        table.path()
+    );
+    let query = history.source.clickhouse.query(sql);
+    let mut query = query.param("team", team).param("day", day);
+    query = query.param_array("names", names.iter().cloned());
+    if !marker.is_empty() {
+        query = query.param("marker", marker);
+    }
+    let rows: Vec<Row> = query.all().await?;
+    Ok(rows.into_iter().map(|row| (row.name, row.count)).collect())
+}
+
+/// One finding for each name. `days` names what they were counted in.
+pub fn left_out_findings(
+    team: i64,
+    left_out: &BTreeMap<String, i64>,
+    days: &str,
+) -> impl Iterator<Item = Finding> {
+    let names = left_out.iter().filter(|(_, count)| **count > 0);
+    names.map(move |(name, count)| Finding {
+        severity: Severity::Info,
+        entity: "events".into(),
+        item: format!("environment {team}, {name}"),
+        reason: left_out::REASON.into(),
+        count: *count,
+        ids: Some(Fingerprint::of([format!("{days} {name} {count}")])),
+    })
 }
 
 /// The server does not write merges into the events while a migration is open. But a job
@@ -418,14 +499,16 @@ async fn wait_for_jobs(history: &History<'_>) -> Result<()> {
 pub async fn direct(history: &History<'_>, since: DateTime<Utc>) -> Result<u64> {
     #[derive(Deserialize)]
     struct Row {
+        total: u64,
         count: u64,
     }
     let Some(mirror) = &history.target.mirror else {
         return Ok(0);
     };
     let table = history.events()?;
+    let names = &history.config.left_out_events;
     let sql = format!(
-        "SELECT count() AS count FROM {} \
+        "SELECT count() AS total, countIf(NOT has({{names:Array(String)}}, event)) AS count FROM {} \
          WHERE {} > fromUnixTimestamp64Micro({{since:Int64}}, 'UTC') \
          AND JSONExtractString(properties, '$mirrored_by') != {{marker:String}}",
         table.path(),
@@ -433,7 +516,16 @@ pub async fn direct(history: &History<'_>, since: DateTime<Utc>) -> Result<u64> 
     );
     let query = history.source.clickhouse.query(sql);
     let query = query.param("since", since.timestamp_micros());
+    let query = query.param_array("names", names.iter().cloned());
     let row: Row = query.param("marker", &mirror.marker).one().await?;
+    if row.total > row.count {
+        history.say(&format!(
+            "{} events that are left out on the user's order have come to the old instance \
+             directly since the end began: a client still sends there. Change its address, or \
+             its new events will not be here",
+            row.total - row.count
+        ));
+    }
     Ok(row.count)
 }
 
@@ -443,21 +535,41 @@ pub async fn copy(history: &History<'_>) -> Result<Section> {
         table,
         columns(table, history.target.mirror.is_some(), true),
         PAGE,
+        &history.config.left_out_events,
     );
     app_core::migration::open(&history.postgres).await?;
     // The server does this too, but looks only every five minutes: a short migration can be
     // over by then.
     app_persons::sessions::forget(&history.clickhouse).await?;
     wait_for_jobs(history).await?;
+    let names = &history.config.left_out_events;
     let (mut pass, is_new) = match Pass::read(history).await? {
+        // Some days may be copied without these events, and some with them.
+        Some((old, false)) if &old.left_out != names => {
+            history.say("other events are left out than before, so all days are copied again");
+            let next = Pass {
+                number: old.number + 1,
+                since: None,
+                watermark: String::new(),
+                again: again(history).await?,
+                left_out: names.clone(),
+            };
+            (next, true)
+        }
         Some((pass, false)) => {
             history.say("going on with the copy that was interrupted");
             (pass, false)
         }
         Some((old, true)) => {
+            // An event that is wanted now can be on any day.
+            let is_less = old.left_out.iter().any(|name| !names.contains(name));
+            if is_less {
+                history.say("fewer events are left out than before, so all days are copied again");
+            }
             let next = Pass {
                 number: old.number + 1,
-                since: Some(old.watermark),
+                left_out: names.clone(),
+                since: Some(old.watermark).filter(|_| !is_less),
                 watermark: String::new(),
                 again: again(history).await?,
             };
@@ -466,6 +578,7 @@ pub async fn copy(history: &History<'_>) -> Result<Section> {
         None => {
             let first = Pass {
                 number: 1,
+                left_out: names.clone(),
                 ..Pass::default()
             };
             (first, true)
@@ -603,8 +716,13 @@ async fn copy_day(
         }
         _ => {
             unit = Unit::default();
+            let left_out = left_out(history, (team, here), day).await?;
+            let count: i64 = left_out.values().sum();
+            unit.read += count;
+            unit.skipped += count;
             DayCursor {
                 pass: pass.number,
+                left_out,
                 ..DayCursor::default()
             }
         }
@@ -707,8 +825,8 @@ async fn store_page(
         let rest = split.split_off(filled.done);
         for uuid in &filled.aside {
             history.say(&format!(
-                "environment {team}, {day}: the AI event {uuid} is put aside, since it is larger \
-                 than MIGRATE_LARGEST_AI_EVENT_MB"
+                "environment {team}, {day}: the AI event {uuid} is put aside: larger than \
+                 MIGRATE_LARGEST_AI_EVENT_MB, or not given by the source within its limits"
             ));
             unit.written -= 1;
             unit.skipped += 1;
@@ -721,9 +839,10 @@ async fn store_page(
     cursor.after = page.next.unwrap_or_default();
     unit.cursor = Some(json!(cursor));
     unit.completed_at = is_last.then(Utc::now);
-    let findings = cursor
+    let mut findings = cursor
         .tally
         .findings("events", &format!("environment {team}"));
+    findings.extend(left_out_findings(team, &cursor.left_out, day));
     history.progress.save(&id, unit, STEP, &findings).await?;
     Ok(())
 }

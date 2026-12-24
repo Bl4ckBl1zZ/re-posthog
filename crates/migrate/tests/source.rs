@@ -175,6 +175,7 @@ async fn pages_of_any_size_hold_every_event_once() {
                       event, toString(toDate(timestamp)) AS day, distinct_id"
                 .into(),
             size,
+            without: Vec::new(),
         };
         let mut seen = Vec::new();
         for day in pages.days(&source.clickhouse, 1).await.unwrap() {

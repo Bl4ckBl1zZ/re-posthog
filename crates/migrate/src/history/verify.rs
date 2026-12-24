@@ -69,6 +69,9 @@ const OTHER_MERGE: (Severity, &str) = (
 const TWICE: &str = "events that are here twice, sent here directly and copied, since their name, \
                      distinct id or day differs";
 
+const BEFORE: &str = "were copied before MIGRATE_LEAVE_OUT_EVENTS had their name. They stay here, \
+                      and were not compared";
+
 /// By name of the event.
 type Sums = BTreeMap<String, Sum>;
 
@@ -135,12 +138,18 @@ impl Hashes {
 
 /// The same text for both sides, so that both mean the same. `newest` decides between
 /// versions of an event. AI events are apart, since the texts were added to them here.
-fn sums_of(table: &str, hashes: &Hashes, newest: &str, copied: &str) -> String {
+/// `without`: whether there are names in the parameter of this name, which are not read.
+fn sums_of(table: &str, hashes: &Hashes, newest: &str, copied: &str, without: bool) -> String {
+    let without = if without {
+        "AND event NOT IN {without:Array(String)}"
+    } else {
+        ""
+    };
     let part = |filter: &str, properties: &str| {
         format!(
             "SELECT event, cityHash64(cityHash64(distinct_id), cityHash64(uuid)) AS key, \
              argMax(({}, {}, {}, {copied}), {newest}) AS found FROM {table} \
-             WHERE team_id = {{team:Int64}} AND toDate(timestamp) = {{day:Date}} AND {filter} \
+             WHERE team_id = {{team:Int64}} AND toDate(timestamp) = {{day:Date}} AND {filter} {without} \
              GROUP BY event, key",
             format_args!(
                 "cityHash64({}, {properties}, {})",
@@ -178,6 +187,24 @@ async fn days_here(history: &History<'_>, team: TeamId) -> Result<Vec<String>> {
     Ok(rows.into_iter().map(|row| row.day).collect())
 }
 
+/// Copied events here with a name that the user does not want now.
+async fn copied_before(history: &History<'_>, team: TeamId, names: &[String]) -> Result<i64> {
+    #[derive(Deserialize)]
+    struct Row {
+        count: i64,
+    }
+    if names.is_empty() {
+        return Ok(0);
+    }
+    let rows = history.clickhouse.statement(
+        "SELECT toInt64(count()) AS count FROM events FINAL WHERE team_id = {team:Int64} \
+         AND version = 0 AND event IN {names:Array(String)}",
+    );
+    let rows = rows.param("team", team).param_array("names", names);
+    let rows: Vec<Row> = rows.timeout(TIMEOUT).rows().await?;
+    Ok(rows.iter().map(|row| row.count).sum())
+}
+
 /// What a closer look at a day has found, by name of the event.
 #[derive(Default, Clone, Copy)]
 struct Look {
@@ -198,19 +225,22 @@ pub async fn events(history: &History<'_>) -> Result<Section> {
         return Err(HistoryError::Other(text.into()));
     }
     let has_mirror = history.target.mirror.is_some();
-    let pages = pages(table, columns(table, has_mirror, false), PAGE);
+    let names = &history.config.left_out_events;
+    let is_less = !names.is_empty();
+    let pages = pages(table, columns(table, has_mirror, false), PAGE, names);
     let deletes = Deletes::load(history, pass.deletes_since()).await?;
     let filter = Filter {
         history,
         deletes: &deletes,
     };
     let there = Hashes::new(|column| table.has(column));
-    let sql = sums_of(&table.path(), &there, "_timestamp", "toUInt64(1)");
+    let sql = sums_of(&table.path(), &there, "_timestamp", "toUInt64(1)", is_less);
     let here_sql = sums_of(
         "events FINAL",
         &Hashes::new(|_| true),
         "version",
         "toUInt64(version = 0)",
+        is_less,
     );
     let mut again: BTreeSet<String> = BTreeSet::new();
     let mut section = Section::new("events", "Events");
@@ -221,7 +251,8 @@ pub async fn events(history: &History<'_>) -> Result<Section> {
     let mut compared = Vec::new();
     for (team, here) in &history.teams.copied {
         let mut tally = Tally::default();
-        let (mut there, mut look, mut names) = (0_u64, Look::default(), 0_usize);
+        let (mut there, mut look, mut parts) = (0_u64, Look::default(), 0_usize);
+        let mut left_out = BTreeMap::new();
         let days = pages.days(&history.source.clickhouse, *team).await?;
         let days: BTreeSet<String> = days
             .into_iter()
@@ -229,13 +260,21 @@ pub async fn events(history: &History<'_>) -> Result<Section> {
             .collect();
         for day in &days {
             let source = history.source.clickhouse.query(sql.clone());
-            let source = source.param("team", team).param("day", day);
+            let mut source = source.param("team", team).param("day", day);
+            if is_less {
+                source = source.param_array("without", names.iter().cloned());
+                let more = events::left_out(history, (*team, *here), day).await?;
+                crate::left_out::add(&mut left_out, &more);
+            }
             let source = to_sums(source.all().await?);
             let target = history.clickhouse.statement(here_sql.clone());
-            let target = target.param("team", here).param("day", day);
+            let mut target = target.param("team", here).param("day", day);
+            if is_less {
+                target = target.param_array("without", names);
+            }
             let target = target.setting("max_block_size", history.rows_at_once(*here, day).await?);
             let target = to_sums(target.timeout(TIMEOUT).rows().await?);
-            names += source.len();
+            parts += source.len();
             there += source.values().map(|sum| sum.keys).sum::<u64>();
             let differ = source
                 .iter()
@@ -278,10 +317,13 @@ pub async fn events(history: &History<'_>) -> Result<Section> {
                 }
             }
         }
+        let on_order: i64 = left_out.values().sum();
+        there += u64::try_from(on_order).unwrap_or_default();
+        look.left_out += on_order;
         totals.push(vec![
             json!(team),
             json!(days.len()),
-            json!(names),
+            json!(parts),
             json!(there),
             json!(look.left_out),
             json!(look.missing),
@@ -298,6 +340,18 @@ pub async fn events(history: &History<'_>) -> Result<Section> {
             ]);
         }
         let mut findings = tally.findings("events", &format!("environment {team}"));
+        findings.extend(events::left_out_findings(*team, &left_out, "all days"));
+        let before = copied_before(history, *here, names).await?;
+        if before > 0 {
+            findings.push(crate::progress::Finding {
+                severity: Severity::Warning,
+                entity: "events".into(),
+                item: format!("environment {team}"),
+                reason: BEFORE.into(),
+                count: before,
+                ids: None,
+            });
+        }
         let twice = twice(history, *here).await?;
         if twice > 0 {
             findings.push(crate::progress::Finding {

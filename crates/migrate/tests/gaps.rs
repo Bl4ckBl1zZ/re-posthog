@@ -300,6 +300,7 @@ async fn a_page_does_not_read_the_whole_day() {
                 table: "sharded_events".into(),
                 columns: columns.into(),
                 size: 1000,
+                without: Vec::new(),
             };
             let hex = event.bytes().map(|byte| format!("{byte:02X}"));
             let middle = EventCursor {
@@ -339,6 +340,7 @@ async fn a_page_with_a_value_that_is_not_text() {
         table: "sharded_events".into(),
         columns: "toString(uuid) AS id, distinct_id, JSONExtractInt(properties, 'a') AS a".into(),
         size: 100,
+        without: Vec::new(),
     };
     let page = pages
         .page::<Row>(&source.clickhouse, 1, "2026-04-03", &EventCursor::default())
@@ -378,6 +380,7 @@ async fn large_events_come_in_smaller_parts() {
         table: "sharded_events".into(),
         columns: "distinct_id, properties".into(),
         size: 20,
+        without: Vec::new(),
     };
     let (mut cursor, mut seen, mut most) = (EventCursor::default(), 0, 0);
     loop {

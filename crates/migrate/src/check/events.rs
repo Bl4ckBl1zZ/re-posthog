@@ -202,6 +202,7 @@ pub async fn events(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
     let deleted = sum(|m| m.deleted);
     section.skip("events", "marked as deleted at the source", deleted);
     strangers(ctx, section, &months).await?;
+    left_out(ctx, section, table).await?;
     places(ctx, section, table).await?;
     duplicates(ctx, section, table, sum(|m| m.rows)).await?;
     invalid_json(ctx, section, table, &months).await
@@ -209,6 +210,60 @@ pub async fn events(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
 
 fn month_name(month: u32) -> String {
     format!("{:04}-{:02}", month / 100, month % 100)
+}
+
+/// Events that the user does not want.
+async fn left_out(
+    ctx: &Ctx<'_>,
+    section: &mut Section,
+    events: &ChTable,
+) -> Result<(), CheckError> {
+    #[derive(Deserialize)]
+    struct Row {
+        team: i64,
+        name: String,
+        count: i64,
+    }
+    let names = &ctx.config.left_out_events;
+    if names.is_empty() {
+        return Ok(());
+    }
+    let mut found: BTreeMap<(String, i64), i64> = BTreeMap::new();
+    for batch in partitions(ctx, events).await? {
+        let sql = format!(
+            "SELECT team_id AS team, event AS name, toInt64(count()) AS count FROM {} \
+             WHERE _partition_id IN {{partitions:Array(String)}} \
+             AND event IN {{names:Array(String)}} GROUP BY team, name",
+            events.path()
+        );
+        let query = ctx.ch(sql).param_array("partitions", batch.partitions);
+        let query = query.param_array("names", names.iter().cloned());
+        let rows = answer(
+            section,
+            "events that are left out",
+            query.all::<Row>().await,
+        )?;
+        let Some(rows) = rows else { return Ok(()) };
+        for row in rows {
+            *found.entry((row.name, row.team)).or_default() += row.count;
+        }
+    }
+    for name in names {
+        if !found.keys().any(|(known, _)| known == name) {
+            let reason = "is a name in MIGRATE_LEAVE_OUT_EVENTS that no event has. Look at the \
+                          spelling: events with another name are copied";
+            section.warn("events", name, reason, 1);
+        }
+    }
+    let all: i64 = found.values().sum();
+    // Of repeated rows `copy` and `verify` count one.
+    section.fact("rows that are left out on the user's order", all);
+    section.skip("events", crate::left_out::REASON, all);
+    for ((name, team), count) in found {
+        let item = format!("environment {team}, {name}");
+        section.info("events", &item, crate::left_out::REASON, count);
+    }
+    Ok(())
 }
 
 /// Whether new events will know as much about their place as those of the source do.

@@ -13,6 +13,7 @@ use crate::convert::{
     CohortRow, FlagRow, OldForms, convert_action, convert_cohort, convert_dashboard_filters,
     convert_flag, convert_insight, convert_tile_overrides,
 };
+use crate::left_out;
 use crate::report::{Found, Section};
 use crate::source::SourceError;
 use crate::source::paging::Keyset;
@@ -150,6 +151,9 @@ pub async fn insights(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
     let tiles: Vec<(i64,)> = ctx.pg("posthog_dashboardtile", tiles).all().await?;
     let tiles: BTreeSet<i64> = tiles.into_iter().map(|row| row.0).collect();
     let warehouse = warehouse_tables(ctx, section).await?;
+    let names = &ctx.config.left_out_events;
+    let with_names = left_out::actions(ctx, names).await?;
+    let mut users = Vec::new();
 
     let columns = ["id", "name", "filters", "query", "saved", "deleted"];
     let has_derived = ctx.schema.has(TABLE, "derived_name");
@@ -207,17 +211,25 @@ pub async fn insights(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
             let result = convert_insight(query.as_ref(), old.as_ref());
             formats.add("insights", id, &result);
             let (query, old) = (query.unwrap_or_default(), old.unwrap_or_default());
-            let has_old = old.get("insight").is_some()
-                || old.get("events").is_some()
-                || old.get("actions").is_some();
-            let kind = unwrap(&query)["kind"].as_str();
-            if has_old || kind.is_some() {
+            let name = || {
                 let name = |column| {
                     let name = row.try_get::<Option<String>, _>(column).ok().flatten();
                     name.filter(|name| !name.trim().is_empty())
                 };
                 let name = name("name").or_else(|| name("derived_name"));
-                let name = name.unwrap_or_else(|| "(without a name)".into());
+                name.unwrap_or_else(|| "(without a name)".into())
+            };
+            let is_new = query["kind"].is_string();
+            let used = if is_new { &query } else { &old };
+            if let Some(how) = left_out::used_in(used, names, &with_names) {
+                users.push((id, name(), how));
+            }
+            let has_old = old.get("insight").is_some()
+                || old.get("events").is_some()
+                || old.get("actions").is_some();
+            let kind = unwrap(&query)["kind"].as_str();
+            if has_old || kind.is_some() {
+                let name = name();
                 for part in &result.lost {
                     let place = json!(part.path);
                     lost_parts.push(vec![json!(id), json!(name), place, json!(part.message)]);
@@ -267,6 +279,7 @@ pub async fn insights(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
         }
     }
     section.fact("insights", live);
+    users_of_left_out(section, "insights", users);
     if !lost_parts.is_empty() {
         let columns = ["insight", "name", "part", "why it is lost"];
         let title = "Insights that lose a part, so that their numbers can be wrong";
@@ -1001,8 +1014,66 @@ fn cycles(refers: &BTreeMap<i64, Vec<i64>>) -> Vec<i64> {
     refers.keys().copied().filter(|id| reaches(*id)).collect()
 }
 
+/// Says by name what counts without the events that the user does not want.
+fn users_of_left_out(
+    section: &mut Section,
+    entity: &str,
+    users: Vec<(i64, String, left_out::Use)>,
+) {
+    if users.is_empty() {
+        return;
+    }
+    let reason = "count events that are left out on the user's order (MIGRATE_LEAVE_OUT_EVENTS), so \
+                  they show less of the time before the move. A table in this part lists them by \
+                  name";
+    section.warn(
+        entity,
+        "",
+        reason,
+        Found::of(users.iter().map(|user| user.0)),
+    );
+    let rows = users
+        .into_iter()
+        .map(|(id, name, how)| vec![json!(id), json!(name), json!(how.text())]);
+    let title = format!("Events that are left out: {entity} that use them");
+    section.whole_table(&title, &["id", "name", "how"], rows.collect());
+}
+
+/// Cohorts by behaviour that ask for an event that the user does not want.
+async fn cohorts_of_left_out(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
+    let names = &ctx.config.left_out_events;
+    if names.is_empty() {
+        return Ok(());
+    }
+    let actions = left_out::actions(ctx, names).await?;
+    let groups = if ctx.schema.has("posthog_cohort", "groups") {
+        "groups::text"
+    } else {
+        "NULL::text"
+    };
+    let sql = format!(
+        "SELECT id::bigint, coalesce(name::text, ''), filters::text, {groups} FROM posthog_cohort \
+         WHERE NOT coalesce(deleted, false) AND NOT is_static ORDER BY id"
+    );
+    type Stored = (i64, String, Option<String>, Option<String>);
+    let stored: Vec<Stored> = ctx.pg("posthog_cohort", sql).all().await?;
+    let users = stored
+        .into_iter()
+        .filter_map(|(id, name, filters, groups)| {
+            let read = |text: Option<String>| -> Value {
+                text.and_then(|text| serde_json::from_str(&text).ok())
+                    .unwrap_or_default()
+            };
+            let used = left_out::used_in(&json!([read(filters), read(groups)]), names, &actions)?;
+            Some((id, name, used))
+        });
+    users_of_left_out(section, "cohorts", users.collect());
+    Ok(())
+}
+
 pub async fn cohorts(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
     const TABLE: &str = "posthog_cohort";
+    cohorts_of_left_out(ctx, section).await?;
     let has = |name: &str, instead: &str| {
         if ctx.schema.has(TABLE, name) {
             name.to_owned()

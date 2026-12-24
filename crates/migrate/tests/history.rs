@@ -1458,12 +1458,106 @@ async fn large_events_that_come_together_are_stored_in_several_inserts() {
     history.end().await;
 }
 
+/// Two kinds of events that the user does not want to have.
+#[tokio::test]
+async fn events_that_the_user_does_not_want_are_left_out_and_counted() {
+    let mut history = History::new("history_left_out").await;
+    let add = |name: &str, ids: &str, day: &str| {
+        let rows = ids.split(' ').map(|id| {
+            format!(
+                "('00000000-0000-7000-8000-000000000{id}', '{name}', '{{}}', '{day} 10:00:00', 1, \
+                 'alice', now(), '00000000-0000-4000-8000-000000000401', 'full', now(), now())"
+            )
+        });
+        format!(
+            "INSERT INTO sharded_events (uuid, event, properties, timestamp, team_id, distinct_id, \
+             created_at, person_id, person_mode, _timestamp, inserted_at) VALUES {};",
+            rows.collect::<Vec<_>>().join(", ")
+        )
+    };
+    let (log, bot) = ("app log", "bot gateway disconnected");
+    history.source(
+        &[
+            add(log, "f01 f02 f03", "2026-03-01"),
+            // The same event once more: one.
+            add(log, "f03", "2026-03-01"),
+            // A day with nothing else.
+            add(log, "f04 f05", "2024-05-05"),
+            add(bot, "f06 f07 f08", "2026-03-02"),
+            add("app log of another kind", "f09", "2026-03-02"),
+        ]
+        .concat(),
+    );
+    let named = |report: &Value, (logs, bots): (u32, u32)| {
+        for (name, count) in [(log, logs), (bot, bots)] {
+            let text = format!(
+                "info events [environment 1, {name}] left out on the user's order: \
+                 MIGRATE_LEAVE_OUT_EVENTS has their name ({count})"
+            );
+            assert!(has(report, &text), "{text}: {:#?}", findings(report));
+        }
+    };
+    let setting = "MIGRATE_LEAVE_OUT_EVENTS";
+    history
+        .fixture
+        .set(setting, "app log, bot gateway disconnected,app  log");
+    let (_, report) = history.report(&["check"]).await;
+    let text = "warning events [app  log] is a name in MIGRATE_LEAVE_OUT_EVENTS that no event has";
+    assert!(has(&report, text), "{:#?}", findings(&report));
+    // `check` counts rows.
+    let sum = |name: &str| {
+        let start = format!("info events [environment 1, {name}] left out on the user's order");
+        findings(&report).iter().any(|one| one.starts_with(&start))
+    };
+    assert!(sum(log) && sum(bot), "{:#?}", findings(&report));
+
+    history
+        .fixture
+        .set(setting, "app log,bot gateway disconnected");
+    history.report(&["check"]).await;
+    let (code, report) = history.report(&["copy", "--events"]).await;
+    assert_eq!(code, 3, "{:#?}", findings(&report));
+    named(&report, (5, 3));
+    let new = |all: BTreeSet<String>| -> Vec<String> {
+        all.into_iter().filter(|id| id.starts_with('f')).collect()
+    };
+    assert_eq!(new(history.copied(ONE).await), ["f09"]);
+    let (code, report) = history.report(&["verify", "--events"]).await;
+    assert_eq!(code, 0, "{:#?}", findings(&report));
+    named(&report, (5, 3));
+
+    // The user wants one of them after all: every day is copied again.
+    history.fixture.set(setting, "app log");
+    let run = history.fixture.run(&["copy", "--events"]).await;
+    assert!(
+        run.said.contains("all days are copied again"),
+        "{}",
+        run.said
+    );
+    let all = new(history.copied(ONE).await);
+    assert_eq!(all, ["f06", "f07", "f08", "f09"]);
+    let (code, report) = history.report(&["verify", "--events"]).await;
+    assert_eq!(code, 0, "{:#?}", findings(&report));
+
+    // And then not: what is here stays, and is named.
+    history
+        .fixture
+        .set(setting, "app log,bot gateway disconnected");
+    history.report(&["copy", "--events"]).await;
+    let (code, report) = history.report(&["verify", "--events"]).await;
+    assert_eq!(code, 3, "{:#?}", findings(&report));
+    named(&report, (5, 3));
+    let text = "were copied before MIGRATE_LEAVE_OUT_EVENTS had their name";
+    assert!(has(&report, text), "{:#?}", findings(&report));
+    history.end().await;
+}
+
 /// On a server with little memory a large one must not stop the copy at the same place again.
 #[tokio::test]
 async fn large_ai_events_are_put_aside_and_come_later() {
     let mut history = History::new("history_aside").await;
     // Many small objects: as a tree of values they would need more than a gigabyte.
-    let many = "'[' || repeat('{\"\":1},', 1500000) || '\"phaiblob://v1/sha256/' || \
+    let many = "'[' || repeat(repeat('{\"\":1},', 1500), 1000) || '\"phaiblob://v1/sha256/' || \
                 repeat('0', 64) || '?mime=image%2Fpng&size=3\"]'";
     for (id, input) in [("a01", "'\"small\"'"), ("a02", many), ("a03", "'\"last\"'")] {
         history.source(&format!(

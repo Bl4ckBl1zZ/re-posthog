@@ -80,9 +80,11 @@ const TOO_LONG: Reason = (
 /// The day is copied again by the next run.
 pub const ASIDE: Reason = (
     Severity::Blocker,
-    "AI events larger than MIGRATE_LARGEST_AI_EVENT_MB with their texts and files. They were put \
-     aside and are not here: the output of the command names each one. Set a higher value, or \
-     none, give the command enough memory, and run it again",
+    "AI events larger than MIGRATE_LARGEST_AI_EVENT_MB with their texts and files, or that the \
+     source could not give within its limits. They were put aside and are not here: the output of \
+     the command names each one. Set a higher value (up to 128) or none, give the command enough \
+     memory, and run it again before the source forgets their texts: it keeps them for 30 days \
+     unless set otherwise",
 );
 const DIFFER: Reason = (
     Severity::Blocker,
@@ -437,7 +439,10 @@ impl<'a> Source<'a> {
     ) -> Result<Filled> {
         let (count, mut found) = loop {
             let count = events.len().min((*size).max(1));
-            let limit = if count == 1 {
+            let limit = if count == 1 && self.puts_aside {
+                // JSON in JSON can be twice as long. What is longer is put aside unread.
+                (2 * self.longest as u64 + (1 << 20)).min(EVENT_BYTES)
+            } else if count == 1 {
                 EVENT_BYTES
             } else {
                 ANSWER_BYTES
@@ -479,15 +484,15 @@ impl<'a> Source<'a> {
                 continue;
             };
             let own = event.properties.len();
-            let mut reason = None;
+            let (mut reason, mut is_long) = (None, false);
             if own + length(texts) <= self.longest || !self.puts_aside {
                 if has_pointer(texts) {
-                    reason = self.put_files(team, texts).await?;
+                    (reason, is_long) = self.put_files(team, texts).await?;
                 }
             } else {
-                reason = Some(TOO_LONG);
+                is_long = true;
             }
-            if self.puts_aside && (reason == Some(TOO_LONG) || own + length(texts) > self.longest) {
+            if self.puts_aside && (is_long || own + length(texts) > self.longest) {
                 aside.push((at, event.uuid));
                 found.remove(&event.uuid);
                 continue;
@@ -648,8 +653,10 @@ impl<'a> Source<'a> {
         Ok(found)
     }
 
-    /// Puts the files back into the texts, as the event had them.
-    async fn put_files(&self, team: i64, texts: &mut Texts) -> Result<Option<Reason>> {
+    /// Puts the files back into the texts, as the event had them. Also says whether one was
+    /// left out for its length, whatever else is missing.
+    async fn put_files(&self, team: i64, texts: &mut Texts) -> Result<(Option<Reason>, bool)> {
+        let mut is_long = false;
         let mut problem = None;
         // The same file can stand in a text any number of times.
         let mut size = length(texts);
@@ -679,16 +686,17 @@ impl<'a> Source<'a> {
             for hash in &hashes {
                 files.entry(hash).or_insert(Err(TOO_LONG));
             }
-            let whole = with_files(
+            let (whole, is_cut) = with_files(
                 text,
                 &parts,
                 &files,
                 (&mut size, self.longest),
                 &mut problem,
             );
+            is_long |= is_cut;
             *text = whole;
         }
-        Ok(problem)
+        Ok((problem, is_long))
     }
 
     /// One file in base64.
@@ -745,14 +753,16 @@ impl<'a> Source<'a> {
     }
 }
 
-/// The text with its files, as long as the event does not get longer than `most`.
+/// The text with its files, as long as the event does not get longer than `most`, and whether
+/// a file was left out for that.
 fn with_files(
     text: &str,
     parts: &[Result<&str, (&str, Pointer)>],
     files: &HashMap<&str, Result<std::sync::Arc<str>, Reason>>,
     (size, most): (&mut usize, usize),
     problem: &mut Option<Reason>,
-) -> String {
+) -> (String, bool) {
+    let mut is_long = false;
     let bare_ones = bare(text);
     let mut whole = String::with_capacity(text.len());
     for part in parts {
@@ -761,6 +771,7 @@ fn with_files(
             Err((address, pointer)) => match files.get(pointer.hash.as_str()) {
                 Some(Ok(file)) if *size + file.len() > most => {
                     *problem = (*problem).max(Some(TOO_LONG));
+                    is_long = true;
                     whole.push_str(address);
                 }
                 Some(Ok(file)) => {
@@ -776,13 +787,14 @@ fn with_files(
                 other => {
                     if let Some(Err(reason)) = other {
                         *problem = (*problem).max(Some(*reason));
+                        is_long |= *reason == TOO_LONG;
                     }
                     whole.push_str(address);
                 }
             },
         }
     }
-    whole
+    (whole, is_long)
 }
 
 struct HexOf<'a>(&'a [u8]);
@@ -1193,15 +1205,26 @@ mod tests {
         let files = HashMap::from([(HASH, Ok(file))]);
         let (mut size, mut problem) = (raw.len(), None);
         let most = raw.len() + 55_000;
-        let whole = with_files(&raw, &parts, &files, (&mut size, most), &mut problem);
-        assert_eq!(problem, Some(TOO_LONG));
+        let room = (&mut size, most);
+        let (whole, is_long) = with_files(&raw, &parts, &files, room, &mut problem);
+        assert_eq!((problem, is_long), (Some(TOO_LONG), true));
         assert_eq!(whole.matches("base64,xxx").count(), 5);
         assert_eq!(whole.matches(&address).count(), 995);
         assert!(serde_json::from_str::<IgnoredAny>(&whole).is_ok());
         // With room for all of them nothing is left out.
         let (mut size, mut problem) = (raw.len(), None);
-        let whole = with_files(&raw, &parts, &files, (&mut size, usize::MAX), &mut problem);
-        assert_eq!((whole.matches("base64,xxx").count(), problem), (1000, None));
+        let room = (&mut size, usize::MAX);
+        let (whole, is_long) = with_files(&raw, &parts, &files, room, &mut problem);
+        assert_eq!(whole.matches("base64,xxx").count(), 1000);
+        assert_eq!((problem, is_long), (None, false));
+        // One that is in no store does not hide that another one is too long.
+        let lost = "0".repeat(64);
+        let raw = format!("[\"{address}\",\"{}\"]", address.replace(HASH, &lost));
+        let files = HashMap::from([(HASH, Err(TOO_LONG)), (&*lost, Err(NO_FILE))]);
+        let (mut size, mut problem) = (raw.len(), None);
+        let room = (&mut size, usize::MAX);
+        let (whole, is_long) = with_files(&raw, &split(&raw), &files, room, &mut problem);
+        assert_eq!((whole, is_long), (raw.clone(), true));
     }
 
     #[test]

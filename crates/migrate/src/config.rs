@@ -54,10 +54,17 @@ Settings, from the environment or a file given with --config (the environment wi
                                       server needs to store its own part, that part would be
                                       here twice
   MIGRATE_COPY_MB_PER_SECOND [15]     speed limit for reading
-  MIGRATE_LARGEST_AI_EVENT_MB [none]  for a server with little memory: AI events that are larger
-                                      with their texts and files are put aside. Each is named and
-                                      blocks the end, until a copy with a higher value, or
-                                      without one, brings them
+  MIGRATE_LARGEST_AI_EVENT_MB [none]  up to 128, for a server with little memory: AI events that
+                                      are larger with their texts and files are put aside, if the
+                                      source keeps the texts apart. Each is named and blocks the
+                                      end, until a copy with a higher value, or without one,
+                                      brings them. The source forgets the texts after 30 days
+  MIGRATE_LEAVE_OUT_EVENTS            names of events that are not copied, with commas between
+                                      them: app log,other name. Or a list in JSON. No quotes in
+                                      migrate.env. `check`, `copy` and `verify` count them, and
+                                      `check` lists the insights and cohorts that use them. What
+                                      the apps send to the new instance is kept as always.
+                                      Names of AI events ($ai_...) are not possible
 
 Logins that can read everything and write nothing:
   Postgres, in each database:
@@ -195,6 +202,8 @@ pub struct Config {
     pub source_api: Option<Api>,
     pub target_api: Option<Api>,
     pub limits: Limits,
+    /// Names of events that stay at the source.
+    pub left_out_events: Vec<String>,
     settings: Settings,
 }
 
@@ -473,6 +482,13 @@ impl Config {
                 .filter(|size| *size > 0)
                 .map(|size| size.saturating_mul(1 << 20)),
         };
+        let left_out_events = settings.get(left_out::SETTING).unwrap_or_default();
+        let left_out_events = left_out::names(left_out_events).ok_or_else(|| {
+            invalid(
+                left_out::SETTING,
+                "must be names with commas between them, or a list in JSON, without $ai_ events",
+            )
+        })?;
         let api = |prefix: &str, default: Option<String>| -> Result<Option<Api>, ConfigError> {
             let name = format!("{prefix}_URL");
             let Some(url) = settings.get(&name).map(str::to_owned).or(default) else {
@@ -514,6 +530,7 @@ impl Config {
             source_api,
             target_api,
             limits,
+            left_out_events,
             settings,
         })
     }
@@ -545,6 +562,7 @@ impl Config {
             "MIGRATE_WAIT_SECONDS",
             "MIGRATE_RECENT_MINUTES",
             "MIGRATE_COPY_",
+            "MIGRATE_LARGEST_",
             // Only for `verify`, which saves no answers.
             "MIGRATE_SOURCE_API_",
             "MIGRATE_TARGET_API_",
@@ -679,6 +697,25 @@ mod tests {
             .redactor()
             .clean("x hidden-pw y s@cret-ch old-secret-key");
         assert_eq!(clean, "x [secret] y [secret] [secret]");
+    }
+
+    #[test]
+    fn events_can_be_left_out_and_need_a_new_check() {
+        let read = |name: &str, value: &str| {
+            let mut settings = vars(&MINIMUM);
+            settings.extend(vars(&[(name, value)]));
+            Config::load(settings, None, None)
+        };
+        let none = Config::load(vars(&MINIMUM), None, None).unwrap();
+        assert!(none.left_out_events.is_empty());
+        let some = read("MIGRATE_LEAVE_OUT_EVENTS", "app log,other one").unwrap();
+        assert_eq!(some.left_out_events, ["app log", "other one"]);
+        assert_ne!(some.fingerprint(), none.fingerprint());
+        read("MIGRATE_LEAVE_OUT_EVENTS", "$ai_span").unwrap_err();
+        // How large an event may be changes no answer of `check`.
+        let small = read("MIGRATE_LARGEST_AI_EVENT_MB", "25").unwrap();
+        assert_eq!(small.limits.largest_ai_event, Some(25 << 20));
+        assert_eq!(small.fingerprint(), none.fingerprint());
     }
 
     #[test]

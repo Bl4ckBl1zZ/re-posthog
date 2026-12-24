@@ -20,6 +20,7 @@ pub mod crypto;
 pub mod cutover;
 pub mod hashes;
 pub mod history;
+pub mod left_out;
 pub mod progress;
 pub mod report;
 pub mod rollback;
