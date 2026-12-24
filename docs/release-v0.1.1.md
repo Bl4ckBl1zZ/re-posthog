@@ -152,6 +152,9 @@ say `f542c19f` when asked for their commit.
       A backup and a restore passed there, and a test event had a public address and a country
 - **Restore took hours with thousands of parts,** since ClickHouse looks for each file from the start of the tar: stopped after 33 minutes, with
   4 GB. Unpacked first, all of it takes under two minutes. Fixed in `deploy/restore.sh`, on the branch and on `master`. No image had to change
+- [x] The mirror was switched off at 11:32 UTC on 2026-12-24, and PostHog was stopped at 11:42 UTC on the word of the owner. Its containers and volumes
+      are kept as the way back; `migrate close` has not run
+- **Flows that work in another way than in PostHog:** 560 found by reading, 44 of them better here. [The list](ux/README.md)
 - **Not compared: the numbers of insights,** since there was no API key of the old PostHog
 - **`{filters(column AS timestamp)}` in SQL insights** gives an error. Written for v0.1.2 on the branch `filters-as`, not compiled or tested yet
 - **The MCP server of PostHog** does not work with this product: no OAuth, and no `mcp_tools/execute_sql`
