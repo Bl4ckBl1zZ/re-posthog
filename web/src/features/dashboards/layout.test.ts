@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 
-import { heightOf, inOrder, nudge, type Placed, placeTiles } from './layout'
+import { changedPlaces, closeGaps, compactionOf, heightOf, inOrder, nudge, type Placed, placeTiles, spacingOf } from './layout'
 
 const tile = (id: number, sm?: object, text: { body: string } | null = null) => ({ id, layouts: (sm ? { sm } : {}) as never, text })
 const overlaps = (all: Placed[]) =>
@@ -31,4 +31,20 @@ test('moves and sizes without dragging', () => {
 
 test('rows have gaps between them', () => {
   expect(heightOf(2)).toBe(176)
+})
+
+test('gaps close upwards, and only what moved is saved', () => {
+  const all = placeTiles([tile(1, { x: 0, y: 0, w: 6, h: 2 }), tile(2, { x: 0, y: 5, w: 6, h: 2 }), tile(3, { x: 6, y: 1, w: 6, h: 2 })])
+  const closed = closeGaps(all)
+  expect(closed.map(({ id, y }) => [id, y])).toEqual([[1, 0], [3, 0], [2, 2]])
+  expect(changedPlaces(all, closed).map(({ id }) => id)).toEqual([3, 2])
+  expect(changedPlaces(closed, closeGaps(closed))).toEqual([])
+})
+
+test('settings that nobody knows count as the usual ones', () => {
+  expect(spacingOf({ tile_spacing: 'constructor' })).toBe('standard')
+  expect(spacingOf({ tile_spacing: 'tight' })).toBe('tight')
+  expect(compactionOf(undefined)).toBe('vertical')
+  expect(compactionOf({ layout_compaction: 'stable' })).toBe('stable')
+  expect(heightOf(2, 8)).toBe(168)
 })

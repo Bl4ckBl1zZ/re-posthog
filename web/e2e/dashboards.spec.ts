@@ -13,45 +13,74 @@ test('a dashboard with its tiles', async ({ page, checkPage }) => {
   await page.getByRole('heading', { level: 2, name: 'Plans' }).scrollIntoViewIfNeeded()
   await expect(page.getByRole('table', { name: 'Plans' })).toBeVisible()
   await checkPage('dashboard')
+  await page.getByRole('button', { name: 'Open the panel with actions and details' }).click()
+  await expect(page.getByRole('button', { name: 'Delete dashboard' })).toBeVisible()
+  await checkPage('dashboard-panel')
   await page.getByRole('button', { name: 'Full screen' }).click()
-  await expect(page.getByRole('button', { name: 'Leave full screen' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Exit full screen' })).toBeVisible()
   await checkPage('dashboard-full')
 })
 
-test('drag and resize a tile', async ({ page, world, checkPage }) => {
+test('drag and resize a tile at any time, and take it back', async ({ page, world }) => {
   test.skip(isNarrow(page), 'Tiles stand below each other on phones.')
+  const place = () => dashboards(world).items[0]?.tiles.find(({ id }) => id === 104)?.layouts.sm
   await page.goto('/project/1/dashboard/1')
-  await page.getByRole('button', { name: 'Arrange' }).click()
-  await checkPage('dashboard-arrange')
   const tile = page.locator('.react-grid-item', { hasText: 'Plans' })
   await tile.scrollIntoViewIfNeeded()
   const from = (await tile.locator('.dashboard-tile-handle').boundingBox())!
-  await page.mouse.move(from.x + 60, from.y + 5)
+  await page.mouse.move(from.x + from.width / 2, from.y + 5)
   await page.mouse.down()
   await page.mouse.move(from.x + 400, from.y + 20, { steps: 8 })
   await page.mouse.move(from.x + 700, from.y + 20, { steps: 8 })
   await page.mouse.up()
+  // It saves itself.
+  await expect.poll(() => place()?.x).toBeGreaterThan(2)
+  const { x } = place()!
   // It glides to its place.
   await page.waitForTimeout(400)
-  await tile.locator('.react-resizable-handle').scrollIntoViewIfNeeded()
-  const corner = (await tile.locator('.react-resizable-handle').boundingBox())!
-  await page.mouse.move(corner.x + 10, corner.y + 10)
+  const corner = tile.locator('.react-resizable-handle-se')
+  await corner.scrollIntoViewIfNeeded()
+  const at = (await corner.boundingBox())!
+  await page.mouse.move(at.x + 10, at.y + 10)
   await page.mouse.down()
-  await page.mouse.move(corner.x + 10, corner.y - 86, { steps: 8 })
+  await page.mouse.move(at.x + 10, at.y - 86, { steps: 8 })
   await page.mouse.up()
-  await page.getByRole('button', { name: 'Save layout' }).click()
-  await expect(page.getByRole('button', { name: 'Arrange' })).toBeVisible()
-  const place = dashboards(world).items[0]?.tiles.find(({ id }) => id === 104)?.layouts.sm
-  expect(place?.x).toBeGreaterThan(2)
-  expect(place?.h).toBe(3)
+  await expect.poll(() => place()?.h).toBe(3)
+  await page.keyboard.press('Control+z')
+  await expect.poll(() => place()?.h).toBe(4)
+  expect(place()?.x).toBe(x)
+  await page.getByRole('button', { name: 'Undo' }).first().click()
+  await expect.poll(() => place()?.x).toBe(0)
+})
+
+test('a filter is a step in the history', async ({ page }) => {
+  await page.goto('/project/1/dashboard/1')
+  await page.getByRole('combobox', { name: 'Grouped by' }).click()
+  await page.getByRole('option', { name: 'week' }).click()
+  await expect(page.getByRole('button', { name: '1 unsaved filter' })).toBeVisible()
+  await page.goBack()
+  await expect(page.getByRole('button', { name: '1 unsaved filter' })).toBeHidden()
+  await expect(heading(page, 'Shop overview')).toBeVisible()
+})
+
+test('texts are written with a preview, and the list has its filters', async ({ page, checkPage }) => {
+  await page.goto('/project/1/dashboard/1?tile=new')
+  const dialog = page.getByRole('dialog', { name: 'Add text' })
+  await dialog.getByRole('textbox', { name: 'Text' }).fill('# Goals\n\n**Grow**')
+  await expect(dialog.getByRole('heading', { name: 'Goals' })).toBeVisible()
+  await checkPage('dashboard-text')
+  await dialog.getByRole('button', { name: 'Add text' }).click()
+  await expect(page.getByRole('heading', { level: 2, name: 'Goals' })).toBeInViewport()
+  await page.goto('/project/1/dashboard')
+  await expect(page.getByRole('link', { name: 'Marketing' })).toBeVisible()
+  await checkPage('dashboards')
 })
 
 test('home, sharing dialog and the shared page', async ({ page, world, checkPage }) => {
   await page.goto('/project/1/home')
   await expect(page.getByRole('heading', { level: 2, name: 'Shop overview' })).toBeVisible()
   await checkPage('home')
-  await page.goto('/project/1/dashboard/1')
-  await page.getByRole('button', { name: 'Share', exact: true }).click()
+  await page.goto('/project/1/dashboard/1/sharing')
   await page.getByRole('switch', { name: 'Share with a link' }).click()
   await expect(page.getByText(/\/shared\/token/).first()).toBeVisible()
   await checkPage('sharing')

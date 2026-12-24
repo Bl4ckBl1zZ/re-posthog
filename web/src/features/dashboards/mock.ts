@@ -7,6 +7,7 @@ import type { ColorTheme } from '@/features/insights/themes'
 import { replay } from '@/features/replay/mock'
 
 import type { Dashboard, DashboardChange, DashboardTemplate, Person, QueryVariable, Sharing, Tile, TileChange, TileInsight } from './api'
+import { placeTiles } from './layout'
 import type { QuickFilter } from './quick-filters'
 
 const robin: Person = { id: 1, uuid: '0195aaaa-0000-7000-8000-000000000001', first_name: 'Robin Example', email: 'robin@example.com' }
@@ -63,6 +64,7 @@ const dashboard = (id: number, name: string, more: Partial<Dashboard> = {}): Das
   created_at: '2026-11-02T10:00:00Z',
   created_by: robin,
   last_accessed_at: '2026-12-20T08:30:00Z',
+  last_viewed_at: null,
   filters: {},
   variables: {},
   tiles: [],
@@ -76,7 +78,9 @@ interface State {
   items: Dashboard[]
   templates: DashboardTemplate[]
   variables: QueryVariable[]
+  /** The homepage of the project, and that of the one who is signed in. `undefined`: no own choice. */
   home: number | null
+  ownHome: number | null | undefined
   themes: ColorTheme[]
   quickFilters: QuickFilter[]
   /** By kind and id, such as `dashboards/1`. */
@@ -119,6 +123,7 @@ export const dashboards = mockState((): State => {
       { id: 'v1', name: 'Country', code_name: 'country', type: 'List', default_value: 'DE', values: ['DE', 'FR'], is_multi: false, values_query: null },
     ],
     home: 1,
+    ownHome: undefined,
     themes: [],
     quickFilters: [],
     sharing: new Map(),
@@ -148,10 +153,38 @@ export const mock: MockFeature = (world) => {
     if (!found) throw fail(404, 'not_found', 'Not found.')
     return found
   }
+  /** With the insights as they are now. Those that were deleted are on no dashboard. */
+  const withInsights = (item: Dashboard): Dashboard => ({
+    ...item,
+    tiles: item.tiles.flatMap((tile) => {
+      const now = tile.insight && insights(world).items.find(({ id }) => id === tile.insight?.id)
+      if (!tile.insight) return tile
+      if (now === undefined) return tile
+      if ((now as { deleted?: boolean }).deleted) return []
+      const { name, description, query } = now
+      return { ...tile, insight: { ...tile.insight, name, description, query } }
+    }),
+  })
+  const homeOf = () => ({
+    primary_dashboard: state.ownHome === undefined ? state.home : state.ownHome,
+    own_dashboard: state.ownHome ?? null,
+    project_dashboard: state.home,
+    dashboards: state.items.map(summary),
+    recent_insights: INSIGHTS.slice(0, 2),
+    favorite_insights: INSIGHTS.slice(3),
+  })
+  const template = (id: string | undefined) => {
+    const found = state.templates.find((item) => item.id === id)
+    if (!found) throw fail(404, 'not_found', 'Not found.')
+    return found
+  }
   const summary = ({ tiles: _, filters: _f, variables: _v, ...rest }: Dashboard) => rest
   const changeTile = (to: Dashboard, { deleted, insight: added, ...change }: TileChange) => {
     if (change.id === undefined) {
       const known = INSIGHTS.find(({ id }) => id === added) ?? null
+      // An insight stands on a dashboard once.
+      const there = known && to.tiles.find((tile) => tile.insight?.id === known.id)
+      if (there) return void Object.assign(there, change.layouts && { layouts: change.layouts })
       if (!known && !change.text && !change.button_tile && !change.widget) throw fail(400, 'invalid_input', 'The insight does not exist.', 'tiles')
       to.tiles.push({ id: state.nextId++, layouts: {}, color: null, text: null, ...change, insight: known })
     } else if (deleted) to.tiles = to.tiles.filter(({ id }) => id !== change.id)
@@ -173,7 +206,8 @@ export const mock: MockFeature = (world) => {
   const transfer = (from: Dashboard, to: Dashboard, id: unknown, keep: boolean) => {
     const tile = from.tiles.find((item) => item.id === id)
     if (!tile) throw fail(404, 'not_found', 'Not found.')
-    to.tiles.push({ ...tile, id: state.nextId++, layouts: {} })
+    // A tile that moves stays the same one.
+    to.tiles.push({ ...tile, id: keep ? state.nextId++ : tile.id, layouts: {} })
     if (!keep) from.tiles = from.tiles.filter((item) => item !== tile)
     return keep ? to : from
   }
@@ -190,7 +224,7 @@ export const mock: MockFeature = (world) => {
       state.items.push(made)
       return made
     },
-    'GET /api/projects/:team/dashboards/:id/': ({ params }) => find(params.id),
+    'GET /api/projects/:team/dashboards/:id/': ({ params }) => withInsights(find(params.id)),
     'PATCH /api/projects/:team/dashboards/:id/': ({ params, body }) => {
       const gone = state.deleted.find(({ id }) => String(id) === params.id)
       if (gone && body.deleted === false) {
@@ -198,16 +232,16 @@ export const mock: MockFeature = (world) => {
         state.items.push({ ...gone, deleted_at: null })
       }
       const item = find(params.id)
-      const { tiles = [], deleted, delete_insights: _, groups, group_display, ...rest } = body as DashboardChange
+      const { tiles = [], deleted, delete_insights: _, groups, group_display, grid_spacing, layout_compaction, ...rest } = body as DashboardChange
       if (deleted) {
         state.items = state.items.filter((other) => other !== item)
         state.deleted.unshift({ ...item, deleted_at: new Date().toISOString() })
         return { id: item.id, deleted: true }
       }
       Object.assign(item, rest)
-      item.customization = { ...item.customization, ...(groups && { groups }), ...(group_display && { group_display }) }
+      item.customization = { ...item.customization, ...(groups && { groups }), ...(group_display && { group_display }), ...(grid_spacing && { tile_spacing: grid_spacing }), ...(layout_compaction && { layout_compaction }) }
       tiles.forEach((tile) => changeTile(item, tile))
-      return item
+      return withInsights(item)
     },
     'POST /api/projects/:team/dashboards/bulk_delete/': ({ body }) => {
       const ids = body.ids as number[]
@@ -221,9 +255,41 @@ export const mock: MockFeature = (world) => {
       transfer(find(params.id), find(String(body.to_dashboard)), (body.tile as { id: number }).id, false),
     'POST /api/projects/:team/dashboards/:id/copy_tile/': ({ params, body }) =>
       transfer(find(String(body.from_dashboard_id)), find(params.id), body.tile_id, true),
+    'POST /api/projects/:team/dashboards/:id/duplicate_tile/': ({ params, body }) => {
+      const item = find(params.id)
+      const tile = item.tiles.find(({ id }) => id === body.tile_id)
+      const place = tile && placeTiles(item.tiles).find(({ id }) => id === tile.id)
+      if (!tile || !place) throw fail(404, 'not_found', 'Not found.')
+      const id = state.nextId++
+      const { x, y, w, h } = place
+      let copy = tile.insight
+      if (copy) {
+        copy = { ...copy, id: id + 10_000, short_id: `ins${id + 10_000}`, name: `${copy.name} (copy)` }
+        insights(world).items.push(makeInsight(copy.id, copy.name, copy.query, { short_id: copy.short_id, description: copy.description }))
+      }
+      item.tiles.push({ ...tile, id, insight: copy, layouts: { sm: { x, y: y + h, w, h } } })
+      return withInsights(item)
+    },
+    'POST /api/projects/:team/dashboards/:id/copy_to_project/': ({ params }) => {
+      const made = dashboard(state.nextId++, find(params.id).name, { tiles: [...find(params.id).tiles] })
+      state.items.push(made)
+      return made
+    },
+    'POST /api/projects/:team/uploaded_media/': ({ body }) => ({
+      id: '0195dddd-0000-7000-8000-000000000001',
+      name: body.name,
+      content_type: 'image/png',
+      image_location: '/uploaded_media/0195dddd-0000-7000-8000-000000000001',
+    }),
     'GET /api/projects/:team/dashboard_templates/': () => page(state.templates),
+    'PATCH /api/projects/:team/dashboard_templates/:id/': ({ params, body }) => Object.assign(template(params.id), body),
+    'DELETE /api/projects/:team/dashboard_templates/:id/': ({ params }) => {
+      state.templates = state.templates.filter((item) => item !== template(params.id))
+      return undefined
+    },
+    'POST /api/projects/:team/dashboard_templates/:id/copy/': ({ params }) => ({ ...template(params.id), id: `t${state.nextId++}` }),
     'POST /api/projects/:team/dashboard_templates/': ({ body }) => {
-      const made = { ...body, id: `t${state.nextId++}`, scope: 'team' } as DashboardTemplate
+      const made = { scope: 'team', ...body, id: `t${state.nextId++}`, is_own: true, created_by: robin, created_at: new Date().toISOString() } as DashboardTemplate
       state.templates.unshift(made)
       return made
     },
@@ -249,15 +315,12 @@ export const mock: MockFeature = (world) => {
       return undefined
     },
     'GET /api/projects/:team/insight_variables/': () => page(state.variables),
-    'GET /api/projects/:team/home/': () => ({
-      primary_dashboard: state.home,
-      dashboards: state.items.map(summary),
-      recent_insights: INSIGHTS.slice(0, 2),
-      favorite_insights: INSIGHTS.slice(3),
-    }),
+    'GET /api/projects/:team/home/': homeOf,
     'PATCH /api/projects/:team/home/': ({ body }) => {
-      state.home = body.primary_dashboard as number | null
-      return { primary_dashboard: state.home, dashboards: state.items.map(summary), recent_insights: [], favorite_insights: [] }
+      if ('primary_dashboard' in body) state.ownHome = body.primary_dashboard as number | null
+      if ('project_dashboard' in body) state.home = body.project_dashboard as number | null
+      if (body.use_project === true) state.ownHome = undefined
+      return homeOf()
     },
     'GET /api/projects/:team/search/': ({ query }) => {
       const text = (query.get('q') ?? '').toLowerCase()
@@ -305,8 +368,8 @@ export const mock: MockFeature = (world) => {
       const common = { password_required: false, settings, timezone: 'Europe/Berlin', week_starts_monday: true, themes: state.themes, default_data_theme: null }
       if (kind === 'recording') return { ...common, recording: true }
       if (kind === 'insights') return { ...common, insight: INSIGHTS.find((item) => item.short_id === id) }
-      const { name, description, tiles, breakdown_colors, data_color_theme_id } = find(id)
-      return { ...common, dashboard: { id: Number(id), name, description, tiles, breakdown_colors, data_color_theme_id } }
+      const { name, description, tiles, breakdown_colors, data_color_theme_id, customization } = find(id)
+      return { ...common, dashboard: { id: Number(id), name, description, tiles, breakdown_colors, data_color_theme_id, customization } }
     },
     'POST /api/shared/:token/unlock/': ({ params, body }) => {
       byToken(params.token)

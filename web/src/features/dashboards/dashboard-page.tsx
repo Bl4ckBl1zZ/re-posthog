@@ -289,12 +289,21 @@ export function DashboardView({ dashboard }: { dashboard: Dashboard }) {
   const send = useMutation({
     mutationFn: ({ tile, to, keep }: { tile: number; to: { id: number; name: string }; keep: boolean }) => (keep ? copyTile : moveTile)(teamId, dashboard.id, tile, to.id),
     onSuccess: async (_, { tile, to, keep }) => {
-      const moved = tileName(tiles.find(({ id }) => id === tile) ?? { text: null, insight: null })
+      const original = tiles.find(({ id }) => id === tile)
+      const moved = tileName(original ?? { text: null, insight: null })
       const all = () => client.invalidateQueries({ queryKey: dashboardsKey(teamId) })
       setOpen(null)
       setSent({ ...to, text: `${moved} was ${keep ? 'copied' : 'moved'} to` })
       await all()
-      if (!keep) toast.undo(`${moved} was moved`, () => moveTile(teamId, to.id, tile, dashboard.id).then(() => setSent(null)).then(all))
+      if (keep || !original) return
+      const { layouts, group_key = null } = original
+      toast.undo(`${moved} was moved`, async () => {
+        await moveTile(teamId, to.id, tile, dashboard.id)
+        // It comes back without a place.
+        await updateDashboard(teamId, dashboard.id, { tiles: [{ id: tile, layouts, group_key }] })
+        setSent(null)
+        await all()
+      })
     },
     onError: (error) => {
       if (open === null) toast.error('This could not be sent there', error.message)
