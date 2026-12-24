@@ -423,7 +423,11 @@ async fn access() {
         ("GET", api.path(&format!("{one}/dependent_flags")), false),
         ("GET", api.path(&format!("{one}/related_insights")), false),
         ("GET", api.path("/matching_ids"), false),
-        ("GET", api.path("/across_projects?keys=%5B%22a%22%5D"), false),
+        (
+            "GET",
+            api.path("/across_projects?keys=%5B%22a%22%5D"),
+            false,
+        ),
         ("POST", api.path("/bulk_update_tags"), true),
         ("POST", api.path("/bulk_archive"), true),
         ("POST", api.path("/bulk_delete"), true),
@@ -1711,7 +1715,12 @@ async fn early_access_features() {
     // It can come back, as long as its flag is there.
     let back = format!("{path}/restore/");
     let (status, _) = api
-        .send(Some(&api.auth()), "POST", &format!("{foreign}/restore/"), "")
+        .send(
+            Some(&api.auth()),
+            "POST",
+            &format!("{foreign}/restore/"),
+            "",
+        )
         .await;
     assert_eq!(status, 404);
     let (status, restored) = call("POST", &back, Value::Null).await;
@@ -1874,9 +1883,14 @@ async fn versions() {
     api.patch(id, json!({"name": "New", "filters": filters}))
         .await;
     let history = api.get(&format!("/{id}/activity")).await;
-    let changes = history["results"][0]["detail"]["changes"].as_array().unwrap();
+    let changes = history["results"][0]["detail"]["changes"]
+        .as_array()
+        .unwrap();
     let of = |field: &str| changes.iter().find(|one| one["field"] == field).unwrap();
-    assert_eq!((&of("name")["before"], &of("name")["after"]), (&json!("Old"), &json!("New")));
+    assert_eq!(
+        (&of("name")["before"], &of("name")["after"]),
+        (&json!("Old"), &json!("New"))
+    );
     let shares = ["before", "after"]
         .map(|when| of("filters")[when]["groups"][0]["rollout_percentage"].as_f64());
     assert_eq!(shares, [Some(10.0), Some(50.0)]);
@@ -1888,7 +1902,10 @@ async fn versions() {
     assert_eq!(status, 200, "{back}");
     assert_eq!(back["filters"]["groups"], flag["filters"]["groups"]);
     assert!(back["filters"]["multivariate"].is_null() && back["filters"]["payloads"].is_null());
-    assert_eq!((&back["name"], &back["version"]), (&json!("New"), &json!(3)));
+    assert_eq!(
+        (&back["name"], &back["version"]),
+        (&json!("New"), &json!(3))
+    );
     let detail = api.refused("POST", &restore, json!({"version": 99})).await;
     assert!(detail.contains("gone"), "{detail}");
 
@@ -1917,7 +1934,9 @@ async fn changes_of_many() {
     let second = api
         .create(json!({"key": "a2", "filters": everybody()}))
         .await;
-    let needing = api.create(json!({"key": "b", "filters": needs(&first)})).await;
+    let needing = api
+        .create(json!({"key": "b", "filters": needs(&first)}))
+        .await;
     let survey = api
         .create(json!({"key": "asked", "filters": everybody()}))
         .await;
@@ -1947,21 +1966,28 @@ async fn changes_of_many() {
     assert_eq!(shown["tags"], json!(["new", "old"]));
 
     // What needs a flag keeps it, and the others are changed.
-    let dependents = api
-        .get(&format!("/{}/dependent_flags", first["id"]))
-        .await;
+    let dependents = api.get(&format!("/{}/dependent_flags", first["id"])).await;
     assert_eq!(dependents[0]["id"], needing["id"]);
     let ids = json!({"ids": [first["id"], second["id"], survey["id"]]});
     let (_, result) = api.call("POST", "/bulk_delete", ids).await;
-    assert_eq!(result["changed"], json!([{"id": second["id"], "key": "a2"}]));
+    assert_eq!(
+        result["changed"],
+        json!([{"id": second["id"], "key": "a2"}])
+    );
     let reasons = result["failed"].to_string();
-    assert!(reasons.contains("depend on it") && reasons.contains("Why"), "{reasons}");
+    assert!(
+        reasons.contains("depend on it") && reasons.contains("Why"),
+        "{reasons}"
+    );
     let (_, result) = api
         .call("POST", "/bulk_archive", json!({"ids": [needing["id"]]}))
         .await;
     assert_eq!(result["failed"], json!([]));
     let shown = api.get(&format!("/{}", needing["id"])).await;
-    assert_eq!((&shown["archived"], &shown["active"]), (&json!(true), &json!(false)));
+    assert_eq!(
+        (&shown["archived"], &shown["active"]),
+        (&json!(true), &json!(false))
+    );
     for path in ["/bulk_delete", "/bulk_archive"] {
         api.refused("POST", path, json!({"ids": []})).await;
     }
@@ -2015,8 +2041,12 @@ async fn deleted_surveys_are_left_out() {
 #[tokio::test]
 async fn copies_take_what_they_need_along() {
     let api = Api::start().await;
-    let base = api.create(json!({"key": "base", "filters": everybody()})).await;
-    let flag = api.create(json!({"key": "top", "filters": needs(&base)})).await;
+    let base = api
+        .create(json!({"key": "base", "filters": everybody()}))
+        .await;
+    let flag = api
+        .create(json!({"key": "top", "filters": needs(&base)}))
+        .await;
     let copy = json!({"target_project_ids": [api.second.id], "copy_dependencies": true});
     let (_, result) = api
         .call("POST", &format!("/{}/copy", flag["id"]), copy)
@@ -2026,14 +2056,18 @@ async fn copies_take_what_they_need_along() {
     let there = format!("/api/projects/{}/feature_flags?key=base", api.second.id);
     let (_, found) = api.send(Some(&api.auth()), "GET", &there, "").await;
     assert_eq!(found["count"], 1);
-    api.refused("GET", "/across_projects?keys=x", Value::Null).await;
+    api.refused("GET", "/across_projects?keys=x", Value::Null)
+        .await;
 }
 
 #[tokio::test]
 async fn who_matches_a_condition() {
     let api = Api::start().await;
     let known = api
-        .person("ann", json!({"plan": "pro", "email": "ann@example.com", "secret": 1}))
+        .person(
+            "ann",
+            json!({"plan": "pro", "email": "ann@example.com", "secret": 1}),
+        )
         .await;
     api.person("bob", json!({"plan": "free"})).await;
     let pro = json!({"key": "plan", "type": "person", "value": ["pro"], "operator": "exact"});
@@ -2069,9 +2103,7 @@ async fn a_test_in_the_past() {
         .unwrap();
     api.patch(&flag["id"], json!({"filters": nobody})).await;
     let test = format!("/{}/test_evaluation", flag["id"]);
-    let at = |time: chrono::DateTime<chrono::Utc>| {
-        json!({"distinct_id": "somebody", "timestamp": time.to_rfc3339()})
-    };
+    let at = |time: chrono::DateTime<chrono::Utc>| json!({"distinct_id": "somebody", "timestamp": time.to_rfc3339()});
     let now = chrono::Utc::now();
     let day = chrono::TimeDelta::days(1);
     let (status, result) = api.call("POST", &test, at(now - day)).await;

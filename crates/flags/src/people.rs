@@ -275,24 +275,24 @@ async fn names(
     group_type: Option<i32>,
     found: &[String],
 ) -> Result<Vec<Matching>, ApiError> {
-    let rows: Vec<(String, Option<String>, Value)> = match group_type {
-        None => {
-            sqlx::query_as(
-                "SELECT p.uuid::text, (SELECT d.distinct_id FROM person_distinct_ids d \
+    let rows: Vec<(String, Option<String>, Value)> =
+        match group_type {
+            None => {
+                sqlx::query_as(
+                    "SELECT p.uuid::text, (SELECT d.distinct_id FROM person_distinct_ids d \
                    WHERE d.team_id = $1 AND d.person_id = p.id ORDER BY d.distinct_id LIMIT 1), \
                  coalesce((SELECT jsonb_object_agg(name, p.properties -> name) \
                    FROM unnest($3::text[]) AS name WHERE p.properties ? name), '{}') \
                  FROM persons p WHERE p.team_id = $1 AND p.uuid = ANY($2::text[]::uuid[]) \
                  ORDER BY p.created_at DESC, p.id DESC",
-            )
-            .bind(team.id)
-            .bind(found)
-            .bind(team.person_names())
-            .fetch_all(&context.postgres)
-            .await?
-        }
-        Some(index) => {
-            sqlx::query_as(
+                )
+                .bind(team.id)
+                .bind(found)
+                .bind(team.person_names())
+                .fetch_all(&context.postgres)
+                .await?
+            }
+            Some(index) => sqlx::query_as(
                 "SELECT group_key, NULL::text, jsonb_build_object('name', properties -> 'name') \
                  FROM groups WHERE team_id = $1 AND type_index = $3 AND group_key = ANY($2) \
                  ORDER BY group_key",
@@ -301,14 +301,15 @@ async fn names(
             .bind(found)
             .bind(index)
             .fetch_all(&context.postgres)
-            .await?
-        }
-    };
-    let named = rows.into_iter().map(|(id, distinct_id, properties)| Matching {
-        id,
-        distinct_id,
-        properties,
-    });
+            .await?,
+        };
+    let named = rows
+        .into_iter()
+        .map(|(id, distinct_id, properties)| Matching {
+            id,
+            distinct_id,
+            properties,
+        });
     Ok(named.collect())
 }
 
@@ -481,7 +482,9 @@ async fn properties_at(
             ApiError::Unavailable("The past of this person cannot be read now.".into())
         })?;
     let last = last.into_iter().next().map(|last| last.properties);
-    Ok(last.filter(|text| !text.is_empty()).unwrap_or_else(|| "{}".into()))
+    Ok(last
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| "{}".into()))
 }
 
 /// What one person gets from a flag, and why.

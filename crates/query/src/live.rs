@@ -130,34 +130,40 @@ async fn live_events(
     let events = context.live.subscribe(team);
     let end = Instant::now() + MAX_TIME;
     let state = (events, filter, wanted, place);
-    let events = stream::unfold(state, move |(mut events, filter, wanted, place)| async move {
-        loop {
-            let next = tokio::time::timeout_at(end, events.recv()).await;
-            let event = match next {
-                Ok(Ok(event)) => event,
-                Ok(Err(RecvError::Lagged(_))) => continue,
-                Ok(Err(RecvError::Closed)) | Err(_) => return None,
-            };
-            if !filter.matches(&event) || !has(&event.properties, &wanted) {
-                continue;
+    let events = stream::unfold(
+        state,
+        move |(mut events, filter, wanted, place)| async move {
+            loop {
+                let next = tokio::time::timeout_at(end, events.recv()).await;
+                let event = match next {
+                    Ok(Ok(event)) => event,
+                    Ok(Err(RecvError::Lagged(_))) => continue,
+                    Ok(Err(RecvError::Closed)) | Err(_) => return None,
+                };
+                if !filter.matches(&event) || !has(&event.properties, &wanted) {
+                    continue;
+                }
+                // As text, since a large event needs many times its size as values.
+                let Ok(properties) = serde_json::from_str(&event.properties) else {
+                    continue;
+                };
+                let body = LiveEventBody {
+                    uuid: event.uuid,
+                    event: event.event.to_string(),
+                    distinct_id: event.distinct_id.to_string(),
+                    timestamp: event.timestamp,
+                    properties,
+                };
+                let Ok(message) = Event::default().json_data(&body) else {
+                    continue;
+                };
+                return Some((
+                    Ok::<_, Infallible>(message),
+                    (events, filter, wanted, place),
+                ));
             }
-            // As text, since a large event needs many times its size as values.
-            let Ok(properties) = serde_json::from_str(&event.properties) else {
-                continue;
-            };
-            let body = LiveEventBody {
-                uuid: event.uuid,
-                event: event.event.to_string(),
-                distinct_id: event.distinct_id.to_string(),
-                timestamp: event.timestamp,
-                properties,
-            };
-            let Ok(message) = Event::default().json_data(&body) else {
-                continue;
-            };
-            return Some((Ok::<_, Infallible>(message), (events, filter, wanted, place)));
-        }
-    });
+        },
+    );
     let events = Sse::new(events.fuse()).keep_alive(KeepAlive::new().interval(COMMENT));
     // Nginx would keep the events back until it has enough of them.
     Ok(([("x-accel-buffering", "no")], events).into_response())

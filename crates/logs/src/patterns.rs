@@ -352,7 +352,11 @@ mod tests {
             .collect();
         assert_eq!(
             found,
-            [("gone", 0, Some(9)), ("both", 5, Some(2)), ("new", 3, Some(0))]
+            [
+                ("gone", 0, Some(9)),
+                ("both", 5, Some(2)),
+                ("new", 3, Some(0))
+            ]
         );
     }
 }

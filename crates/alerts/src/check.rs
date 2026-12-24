@@ -186,7 +186,10 @@ pub fn notice(
     };
     let url = link(context, team, &format!("insights/{}", insight.short_id));
     // Alerts on logs have a form of their own.
-    let is_on_logs = alert.config.as_ref().is_some_and(|config| config["logs"].is_object());
+    let is_on_logs = alert
+        .config
+        .as_ref()
+        .is_some_and(|config| config["logs"].is_object());
     let page = match is_on_logs {
         true => format!("logs/alerts/{}", alert.id),
         false => format!("alerts?alert={}", alert.id),

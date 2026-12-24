@@ -366,7 +366,12 @@ fn apply(
                 return Err(ApiError::invalid("kms_key_id", detail));
             }
         }
-        _ => return Err(ApiError::invalid("encryption", "Must be AES256 or aws:kms.")),
+        _ => {
+            return Err(ApiError::invalid(
+                "encryption",
+                "Must be AES256 or aws:kms.",
+            ));
+        }
     }
     if let Some(filters) = input.filters {
         let filters = Value::from(filters);
@@ -883,9 +888,8 @@ async fn runs(
     let input = query(page)?;
     let offset = input.offset.unwrap_or(0).max(0);
     let states = input.status.filter(|states| !states.is_empty());
-    let states = states.map(|states| -> Vec<String> {
-        states.split(',').map(str::to_owned).collect()
-    });
+    let states =
+        states.map(|states| -> Vec<String> { states.split(',').map(str::to_owned).collect() });
     let (from, to) = times(
         &access.team,
         input.date_from.as_deref(),

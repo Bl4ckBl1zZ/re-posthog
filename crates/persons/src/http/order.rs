@@ -17,9 +17,13 @@ fn is_name(text: &str) -> bool {
     let is_word = |text: &str| {
         let first = text.chars().next();
         first.is_some_and(|c| !c.is_ascii_digit())
-            && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$'))
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$'))
     };
-    let quoted = text.strip_prefix('`').and_then(|text| text.strip_suffix('`'));
+    let quoted = text
+        .strip_prefix('`')
+        .and_then(|text| text.strip_suffix('`'));
     match quoted {
         Some(name) => !name.is_empty() && !name.contains(['`', '\\']),
         None => is_word(text),
@@ -97,8 +101,16 @@ mod tests {
     #[test]
     fn orders() {
         for (text, expected, is_plain) in [
-            ("created_at desc", "(created_at) DESC NULLS LAST, id ASC", true),
-            ("properties.$os", "(properties.$os) ASC NULLS LAST, id ASC", true),
+            (
+                "created_at desc",
+                "(created_at) DESC NULLS LAST, id ASC",
+                true,
+            ),
+            (
+                "properties.$os",
+                "(properties.$os) ASC NULLS LAST, id ASC",
+                true,
+            ),
             (
                 "properties.`my name` DESC",
                 "(properties.`my name`) DESC NULLS LAST, id ASC",
@@ -110,7 +122,11 @@ mod tests {
                  nullIf(toString(properties.`a\\`b`), ''), NULL)) ASC NULLS LAST, id ASC",
                 true,
             ),
-            ("last_seen_at", "(last_seen_at) ASC NULLS LAST, id ASC", false),
+            (
+                "last_seen_at",
+                "(last_seen_at) ASC NULLS LAST, id ASC",
+                false,
+            ),
             (
                 "properties.a, (SELECT 1) ASC",
                 "(properties.a, (SELECT 1)) ASC NULLS LAST, id ASC",

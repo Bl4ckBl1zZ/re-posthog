@@ -82,9 +82,7 @@ impl SessionsQuery {
             let order = ordered(text)?;
             order_by.push((unplaced(order.expr)?, order.descending));
         }
-        let is_name = |expr: &Expr, name: &str| {
-            matches!(&expr.kind, ExprKind::Field(chain) if chain.len() == 1 && chain[0] == name)
-        };
+        let is_name = |expr: &Expr, name: &str| matches!(&expr.kind, ExprKind::Field(chain) if chain.len() == 1 && chain[0] == name);
         let mut select = vec![];
         for column in &self.select {
             let text = code(column);

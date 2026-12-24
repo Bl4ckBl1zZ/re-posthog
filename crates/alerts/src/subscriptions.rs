@@ -897,7 +897,10 @@ pub async fn deliveries(
     let pool = &context.postgres;
     find(pool, access.team.id, id).await?;
     let status = query.status.unwrap_or_default();
-    if !matches!(status.as_str(), "" | "starting" | "completed" | "failed" | "skipped") {
+    if !matches!(
+        status.as_str(),
+        "" | "starting" | "completed" | "failed" | "skipped"
+    ) {
         let detail = "Must be starting, completed, failed or skipped.";
         return Err(ApiError::invalid("status", detail));
     }

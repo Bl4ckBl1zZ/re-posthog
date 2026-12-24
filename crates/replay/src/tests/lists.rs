@@ -95,7 +95,10 @@ async fn filters() {
         ("match=any&click_count_min=2&url=checkout".into(), "cb"),
         ("match=all&click_count_min=2&url=checkout".into(), ""),
         (
-            format!("match=any&click_count_min=1&console_text={}", encode("ärger")),
+            format!(
+                "match=any&click_count_min=1&console_text={}",
+                encode("ärger")
+            ),
             "dba",
         ),
         (
@@ -308,8 +311,16 @@ async fn one_of_the_filters_is_enough() {
             .await
     };
     for (filters, more, expected) in [
-        (json!([filter("a", "exact"), filter("c", "exact")]), "", "ca"),
-        (json!([filter("a", "exact"), filter("a b", "is_not")]), "", "dca"),
+        (
+            json!([filter("a", "exact"), filter("c", "exact")]),
+            "",
+            "ca",
+        ),
+        (
+            json!([filter("a", "exact"), filter("a b", "is_not")]),
+            "",
+            "dca",
+        ),
         // Together with what ClickHouse answers by itself: `b` has two clicks.
         (json!([filter("d", "exact")]), "&click_count_min=2", "db"),
         (json!([filter("none", "exact")]), "&click_count_min=2", "b"),

@@ -96,7 +96,9 @@ fn bars(rows: &[Vec<String>]) -> Vec<Vec<Option<f64>>> {
         return vec![];
     }
     let bar = |(column, cell): (usize, &String)| {
-        number(cell).filter(|_| column > 0).map(|value| value / high)
+        number(cell)
+            .filter(|_| column > 0)
+            .map(|value| value / high)
     };
     let row = |row: &Vec<String>| row.iter().enumerate().map(bar).collect();
     rows.iter().map(row).collect()

@@ -124,11 +124,23 @@ async fn finds_each_word_of_a_name() {
     )
     .await;
     for (query, events, properties) in [
-        ("page%20view", &["$pageview", "viewed page"][..], &["$pageview_id", "viewed page"][..]),
-        ("VIEW%20%20page%20", &["$pageview", "viewed page"], &["$pageview_id", "viewed page"]),
+        (
+            "page%20view",
+            &["$pageview", "viewed page"][..],
+            &["$pageview_id", "viewed page"][..],
+        ),
+        (
+            "VIEW%20%20page%20",
+            &["$pageview", "viewed page"],
+            &["$pageview_id", "viewed page"],
+        ),
         // Exactly this name comes first.
         ("viewed%20page", &["viewed page"], &["viewed page"]),
-        ("page", &["page", "$pageview", "viewed page"], &["page", "$pageview_id", "viewed page"]),
+        (
+            "page",
+            &["page", "$pageview", "viewed page"],
+            &["page", "$pageview_id", "viewed page"],
+        ),
         ("%25_%20view", &["100%_view"], &[]),
         ("view%20nothing", &[], &[]),
     ] {
@@ -273,7 +285,11 @@ async fn counts_the_queries_of_an_event() {
     let good = sql("SELECT count() FROM events WHERE event IN ('buy', 'nothing')");
     assert!(!run(good.clone()).await.unwrap().is_cached);
     assert!(run(good).await.unwrap().is_cached);
-    assert!(run(sql("SELECT wrong FROM events WHERE event = 'other'")).await.is_err());
+    assert!(
+        run(sql("SELECT wrong FROM events WHERE event = 'other'"))
+            .await
+            .is_err()
+    );
     api.context.query.save_usage().await;
     assert_eq!(usage().await, [11, 0]);
     let again = sql("SELECT count(), 1 FROM events WHERE event = 'buy'");
@@ -326,7 +342,11 @@ async fn events_have_an_owner_and_a_primary_property() {
     let none = json!({"owner": null, "primary_property": ""});
     let (_, event) = api.call("PATCH", &path, none).await;
     assert_eq!(
-        (&event["owner"], &event["primary_property"], &event["verified"]),
+        (
+            &event["owner"],
+            &event["primary_property"],
+            &event["verified"]
+        ),
         (&Value::Null, &Value::Null, &json!(true))
     );
 }
@@ -471,7 +491,13 @@ async fn shows_what_uses_an_event() {
     );
     let found = api.get(&path).await;
     let mut found: Vec<String> = { found["results"].as_array().unwrap().iter() }
-        .map(|row| format!("{} {}", row["type"].as_str().unwrap(), row["name"].as_str().unwrap()))
+        .map(|row| {
+            format!(
+                "{} {}",
+                row["type"].as_str().unwrap(),
+                row["name"].as_str().unwrap()
+            )
+        })
         .collect();
     found.sort();
     let expected = [
@@ -721,30 +747,53 @@ async fn a_filter_is_tried_before_it_drops_events() {
     let insert = api.context.clickhouse.statement(insert);
     insert.insert(rows.join("\n").into(), None).await.unwrap();
 
-    let one = |field: &str, operator: &str, value: &str| {
-        json!({"type": "condition", "field": field, "operator": operator, "value": value})
-    };
+    let one = |field: &str, operator: &str, value: &str| json!({"type": "condition", "field": field, "operator": operator, "value": value});
     let path = "event_filter/try/";
     let noise = one("event_name", "exact", "noise");
     let robots = one("distinct_id", "contains", "robot-");
     for (filter, dropped, events) in [
         (noise.clone(), 2, json!([["noise", 2, 2]])),
         (robots.clone(), 2, json!([["noise", 2, 1], ["sale", 2, 1]])),
-        (json!({"type": "or", "children": [noise, robots]}), 3, json!([["noise", 2, 2], ["sale", 2, 1]])),
-        (json!({"type": "and", "children": [noise, robots]}), 1, json!([["noise", 2, 1]])),
-        (json!({"type": "not", "child": noise}), 2, json!([["sale", 2, 2]])),
-        (one("distinct_id", "exact", "it's a \\robot-8"), 1, json!([["sale", 2, 1]])),
+        (
+            json!({"type": "or", "children": [noise, robots]}),
+            3,
+            json!([["noise", 2, 2], ["sale", 2, 1]]),
+        ),
+        (
+            json!({"type": "and", "children": [noise, robots]}),
+            1,
+            json!([["noise", 2, 1]]),
+        ),
+        (
+            json!({"type": "not", "child": noise}),
+            2,
+            json!([["sale", 2, 2]]),
+        ),
+        (
+            one("distinct_id", "exact", "it's a \\robot-8"),
+            1,
+            json!([["sale", 2, 1]]),
+        ),
         (one("event_name", "exact", "nothing"), 0, json!([])),
     ] {
         let (status, body) = api.call("POST", path, json!({"filter": filter})).await;
         assert_eq!(status, 200, "{filter}: {body}");
-        assert_eq!((&body["total"], &body["dropped"]), (&json!(4), &json!(dropped)), "{filter}");
-        let found: Vec<_> = body["events"].as_array().unwrap().iter()
+        assert_eq!(
+            (&body["total"], &body["dropped"]),
+            (&json!(4), &json!(dropped)),
+            "{filter}"
+        );
+        let found: Vec<_> = body["events"]
+            .as_array()
+            .unwrap()
+            .iter()
             .map(|one| json!([one["event"], one["total"], one["dropped"]]))
             .collect();
         assert_eq!(json!(found), events, "{filter}");
     }
-    let many: Vec<_> = (0..101).map(|n| one("event_name", "exact", &n.to_string())).collect();
+    let many: Vec<_> = (0..101)
+        .map(|n| one("event_name", "exact", &n.to_string()))
+        .collect();
     for wrong in [
         Value::Null,
         json!({"type": "or", "children": []}),

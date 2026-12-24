@@ -77,7 +77,10 @@ pub async fn tell(
     if !readers.is_empty() {
         let letter = Letter {
             to: readers.into_iter().map(|(_, address)| address).collect(),
-            subject: format!("Experiment \"{}\" has a significant result", experiment.name),
+            subject: format!(
+                "Experiment \"{}\" has a significant result",
+                experiment.name
+            ),
             text: format!(
                 "The experiment \"{}\" has a significant difference to its baseline:\n\n{}\n\n\
                  See the results: {}/project/{}/experiments/{}\n",

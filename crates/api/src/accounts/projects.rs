@@ -1170,9 +1170,9 @@ fn check_known(settings: &Map<String, Value>) -> Result<(), ApiError> {
             let level: Option<f64> = value.as_f64().or(text);
             level.is_some_and(|level| (0.5..1.0).contains(&level))
         }
-        "feature_flag_confirmation_message" => {
-            value.as_str().is_some_and(|text| text.chars().count() <= 1000)
-        }
+        "feature_flag_confirmation_message" => value
+            .as_str()
+            .is_some_and(|text| text.chars().count() <= 1000),
         "survey_config" => value.is_object(),
         "modifiers" => {
             let rules = &value["customChannelTypeRules"];
@@ -1305,7 +1305,9 @@ fn changes_of(before: &Value, after: &Value, fields: &[&str]) -> Vec<Value> {
             continue;
         }
         let is_known = KNOWN_SETTINGS.contains(&name.as_str());
-        let change = is_known.then(|| activity::change(name, &old, &new)).flatten();
+        let change = is_known
+            .then(|| activity::change(name, &old, &new))
+            .flatten();
         changes.push(change.unwrap_or_else(|| activity::only_name(name)));
     }
     changes

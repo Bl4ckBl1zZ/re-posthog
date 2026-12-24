@@ -419,7 +419,11 @@ pub async fn preview(
     let condition = target.action("events", &steps).map_err(wrong)?;
     let time = || field(["events", "timestamp"]);
     let now = || call("now", []);
-    let start = arithmetic(ArithmeticOp::Sub, now(), interval(hours, IntervalUnit::Hour));
+    let start = arithmetic(
+        ArithmeticOp::Sub,
+        now(),
+        interval(hours, IntervalUnit::Hour),
+    );
     let condition = build::and([
         compare(CompareOp::Gt, time(), start),
         compare(CompareOp::LtEq, time(), now()),

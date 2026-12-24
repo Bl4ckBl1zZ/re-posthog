@@ -60,7 +60,10 @@ fn every_look_of_the_list_is_found() {
 
 #[test]
 fn a_lost_look_has_words_and_stays_in_the_query() {
-    let result = convert_insight(Some(&trends(json!({"metricLineIncreaseColor": "red"}))), None);
+    let result = convert_insight(
+        Some(&trends(json!({"metricLineIncreaseColor": "red"}))),
+        None,
+    );
     assert_eq!(
         result.value["source"]["trendsFilter"]["metricLineIncreaseColor"],
         "red"

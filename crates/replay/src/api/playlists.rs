@@ -302,7 +302,9 @@ pub async fn update(
     let fields: Vec<_> = fields.map(|(name, _)| *name).collect();
     if fields.is_empty() {
         // Only brought back, or nothing.
-        return Ok(Json(find(&context, (team, access.user_id), &short_id).await?));
+        return Ok(Json(
+            find(&context, (team, access.user_id), &short_id).await?,
+        ));
     }
     let mut transaction = context.postgres.begin().await?;
     let updated = sqlx::query(
@@ -335,7 +337,9 @@ pub async fn update(
     )
     .await?;
     transaction.commit().await?;
-    Ok(Json(find(&context, (team, access.user_id), &short_id).await?))
+    Ok(Json(
+        find(&context, (team, access.user_id), &short_id).await?,
+    ))
 }
 
 /// Brings a deleted playlist back. Its recordings may have expired since.
@@ -371,7 +375,14 @@ async fn restore(context: &Context, access: &TeamAccess, short_id: &str) -> Resu
     .execute(&mut *transaction)
     .await?;
     let detail = json!({"fields": ["deleted"]});
-    record(&mut transaction, access, (SCOPE, short_id), "updated", detail).await?;
+    record(
+        &mut transaction,
+        access,
+        (SCOPE, short_id),
+        "updated",
+        detail,
+    )
+    .await?;
     transaction.commit().await?;
     Ok(())
 }
@@ -503,12 +514,11 @@ pub async fn add_many(
     .bind(ids)
     .fetch_all(&mut *transaction)
     .await?;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM recording_playlist_items WHERE playlist_id = $1",
-    )
-    .bind(playlist)
-    .fetch_one(&mut *transaction)
-    .await?;
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM recording_playlist_items WHERE playlist_id = $1")
+            .bind(playlist)
+            .fetch_one(&mut *transaction)
+            .await?;
     if count > MAX_ITEMS {
         let detail = format!("A playlist holds at most {MAX_ITEMS} recordings.");
         return Err(ApiError::Conflict(detail));

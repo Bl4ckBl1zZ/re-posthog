@@ -556,7 +556,9 @@ async fn filtered(
     };
     let properties = serde_json::from_str(properties)
         .map_err(|error| ApiError::invalid("properties", error.to_string()))?;
-    window.with_properties(context, team, survey.id, properties).await
+    window
+        .with_properties(context, team, survey.id, properties)
+        .await
 }
 
 async fn archived(
@@ -934,14 +936,13 @@ async fn question_labels(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let team = access(&context, &headers, team, false).await?.team.id;
-    let surveys: Vec<(Uuid, String, Option<Value>)> =
-        sqlx::query_as(
-            "SELECT id, name, questions FROM surveys \
+    let surveys: Vec<(Uuid, String, Option<Value>)> = sqlx::query_as(
+        "SELECT id, name, questions FROM surveys \
              WHERE team_id = $1 AND deleted_at IS NULL ORDER BY id",
-        )
-        .bind(team)
-        .fetch_all(&context.postgres)
-        .await?;
+    )
+    .bind(team)
+    .fetch_all(&context.postgres)
+    .await?;
     let mut labels = Vec::new();
     for (survey, name, questions) in &surveys {
         let questions = questions.as_ref().and_then(Value::as_array);

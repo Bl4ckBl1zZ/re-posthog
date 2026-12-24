@@ -35,22 +35,40 @@ async fn an_invite_is_seen_and_accepted_in_the_app() {
     let mine = server.get(&guest.cookie, MINE).await.expect(200);
     assert_eq!(mine.body, json!([]));
     let path = format!("{MINE}{id}/");
-    server.post(&guest.cookie, &path, Value::Null).await.expect(404);
+    server
+        .post(&guest.cookie, &path, Value::Null)
+        .await
+        .expect(404);
 
     confirm(&server, &guest).await;
     let mine = server.get(&guest.cookie, MINE).await.expect(200).body;
     assert_eq!((&mine[0]["id"], &mine[0]["level"]), (&json!(id), &json!(8)));
     assert_eq!(mine[0]["organization_id"], json!(organization));
     assert_eq!(server.get(&other.cookie, MINE).await.body, json!([]));
-    server.post(&other.cookie, &path, Value::Null).await.expect(404);
-    server.call(&other.cookie, "DELETE", &path, Value::Null).await.expect(404);
+    server
+        .post(&other.cookie, &path, Value::Null)
+        .await
+        .expect(404);
+    server
+        .call(&other.cookie, "DELETE", &path, Value::Null)
+        .await
+        .expect(404);
 
-    server.post(&guest.cookie, &path, Value::Null).await.expect(200);
-    let me = server.get(&guest.cookie, "/api/users/@me/").await.expect(200);
+    server
+        .post(&guest.cookie, &path, Value::Null)
+        .await
+        .expect(200);
+    let me = server
+        .get(&guest.cookie, "/api/users/@me/")
+        .await
+        .expect(200);
     assert_eq!(me.body["organization"]["id"], json!(organization));
     assert_eq!(me.body["organization"]["membership_level"], 8);
     // It works once.
-    server.post(&guest.cookie, &path, Value::Null).await.expect(404);
+    server
+        .post(&guest.cookie, &path, Value::Null)
+        .await
+        .expect(404);
     assert_eq!(server.get(&guest.cookie, MINE).await.body, json!([]));
 }
 
@@ -65,7 +83,10 @@ async fn an_invite_that_is_accepted_in_the_app_gives_its_projects() {
     confirm(&server, &guest).await;
     // Nobody gets these mails without a choice.
     let on = json!({ "settings": { "notifications": { "member_joined": [organization] } } });
-    server.call(&host.cookie, "PATCH", "/api/users/@me/", on).await.expect(200);
+    server
+        .call(&host.cookie, "PATCH", "/api/users/@me/", on)
+        .await
+        .expect(200);
     let (run, _) = server.project(organization, true, 1).await;
     let (read, _) = server.project(organization, true, 1).await;
     let (hidden, _) = server.project(organization, true, 1).await;
@@ -76,7 +97,10 @@ async fn an_invite_that_is_accepted_in_the_app_gives_its_projects() {
     let path = format!("/api/organizations/{organization}/invites/");
     let made = server.post(&host.cookie, &path, body).await.expect(201);
     let path = format!("{MINE}{}/", made.body["id"].as_str().unwrap());
-    server.post(&guest.cookie, &path, Value::Null).await.expect(200);
+    server
+        .post(&guest.cookie, &path, Value::Null)
+        .await
+        .expect(200);
 
     let theirs: Vec<(i64, bool)> = sqlx::query_as(
         "SELECT project_id, is_admin FROM project_members
@@ -101,7 +125,10 @@ async fn an_invite_that_is_accepted_in_the_app_gives_its_projects() {
     .unwrap();
     assert_eq!(detail, json!({ "name": "Somebody", "level": 1 }));
     let mail = server.mail_to(&host.email).await;
-    assert_eq!(mail.subject, format!("Somebody ({}) joined Acme", guest.email));
+    assert_eq!(
+        mail.subject,
+        format!("Somebody ({}) joined Acme", guest.email)
+    );
 }
 
 #[tokio::test]
@@ -113,8 +140,14 @@ async fn an_invite_can_be_declined_and_ends() {
     confirm(&server, &guest).await;
     let id = invite(&server, organization, &host, &guest.email).await;
     let path = format!("{MINE}{id}/");
-    server.call(&guest.cookie, "DELETE", &path, Value::Null).await.expect(204);
-    server.post(&guest.cookie, &path, Value::Null).await.expect(404);
+    server
+        .call(&guest.cookie, "DELETE", &path, Value::Null)
+        .await
+        .expect(204);
+    server
+        .post(&guest.cookie, &path, Value::Null)
+        .await
+        .expect(404);
 
     let id = invite(&server, organization, &host, &guest.email).await;
     sqlx::query("UPDATE organization_invites SET expires_at = now() WHERE id = $1::uuid")
@@ -124,5 +157,8 @@ async fn an_invite_can_be_declined_and_ends() {
         .unwrap();
     assert_eq!(server.get(&guest.cookie, MINE).await.body, json!([]));
     let path = format!("{MINE}{id}/");
-    server.post(&guest.cookie, &path, Value::Null).await.expect(404);
+    server
+        .post(&guest.cookie, &path, Value::Null)
+        .await
+        .expect(404);
 }

@@ -906,11 +906,15 @@ pub async fn login(
         let detail = "2FA is required.";
         let body = http::error(StatusCode::UNAUTHORIZED, "2fa_required", detail);
         let how = (address, "password");
-        return accounts.signed_in_response(&headers, &token, how, body).await;
+        return accounts
+            .signed_in_response(&headers, &token, how, body)
+            .await;
     }
     accounts.known.insert(place(&account, address), ()).await;
     let how = (address, "password");
-    accounts.signed_in_response(&headers, &token, how, SUCCESS).await
+    accounts
+        .signed_in_response(&headers, &token, how, SUCCESS)
+        .await
 }
 
 /// Waits first, so that all failed logins take the same time.

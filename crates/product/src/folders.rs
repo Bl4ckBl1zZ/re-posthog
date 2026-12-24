@@ -64,7 +64,10 @@ fn clean(attr: &str, path: &str) -> Result<String, ApiError> {
     }
     let path = parts.join("/");
     if path.len() > LONGEST {
-        return Err(ApiError::invalid(attr, "These names are too long together."));
+        return Err(ApiError::invalid(
+            attr,
+            "These names are too long together.",
+        ));
     }
     Ok(path)
 }
@@ -418,8 +421,10 @@ async fn entries(
             "created_by": by, "created_at": at})
     });
     let results: Vec<Value> = rows.collect();
-    Ok(Json(json!({"count": results.len(), "next": null, "previous": null,
-        "more": is_cut, "results": results})))
+    Ok(Json(
+        json!({"count": results.len(), "next": null, "previous": null,
+        "more": is_cut, "results": results}),
+    ))
 }
 
 /// Something with the id that rows of this module have, and its folder.
@@ -551,9 +556,7 @@ async fn move_things(
         .execute(&mut *db)
         .await?;
         let each = ids.into_iter().zip(from);
-        moved.extend(
-            each.map(|(id, from)| json!({"type": entity.name, "ref": id, "from": from})),
-        );
+        moved.extend(each.map(|(id, from)| json!({"type": entity.name, "ref": id, "from": from})));
     }
     // So that it stays when all of it is moved on.
     if !folder.is_empty() && !is_fixed(&folder) {
@@ -578,9 +581,8 @@ async fn add_shortcut(
     let kind = name.and_then(kind_of);
     let scope = kind.map_or(WRITE, |kind| Scope::write(kind.scope));
     let access = access(&context, &headers, team, scope).await?;
-    let kind = kind.ok_or_else(|| {
-        ApiError::invalid("type", "Things of this kind do not lie in folders.")
-    })?;
+    let kind = kind
+        .ok_or_else(|| ApiError::invalid("type", "Things of this kind do not lie in folders."))?;
     let id = body.text("ref", 1000)?.unwrap_or_default();
     let folder = clean("folder", &body.text("folder", 5000)?.unwrap_or_default())?;
     let mut db = context.postgres.begin().await?;

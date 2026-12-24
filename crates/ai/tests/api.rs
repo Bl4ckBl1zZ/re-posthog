@@ -549,7 +549,10 @@ async fn prompts() {
         "{archived}"
     );
     let restore = format!("{path}restore/");
-    assert_eq!(api.send(&reader, "POST", &restore, Value::Null).await.0, 403);
+    assert_eq!(
+        api.send(&reader, "POST", &restore, Value::Null).await.0,
+        403
+    );
     let (status, prompt) = api.call("POST", &restore, Value::Null).await;
     assert_eq!((status, &prompt["version"]), (200, &json!(3)), "{prompt}");
     assert_eq!(prompt["all_labels"], json!([]), "labels do not come back");
@@ -581,8 +584,16 @@ async fn a_prompt_comes_back_only_with_what_it_contains() {
     }
     let restore = "llm_prompts/name/mail/restore/";
     let (status, error) = api.call("POST", restore, Value::Null).await;
-    assert_eq!((status, &error["code"]), (400, &json!("reference_not_found")));
-    assert_eq!(api.call("GET", "llm_prompts/name/mail/", Value::Null).await.0, 404);
+    assert_eq!(
+        (status, &error["code"]),
+        (400, &json!("reference_not_found"))
+    );
+    assert_eq!(
+        api.call("GET", "llm_prompts/name/mail/", Value::Null)
+            .await
+            .0,
+        404
+    );
     let tone = "llm_prompts/name/tone/restore/";
     assert_eq!(api.call("POST", tone, Value::Null).await.0, 200);
     assert_eq!(api.call("POST", restore, Value::Null).await.0, 200);

@@ -224,8 +224,8 @@ pub async fn restore(
     .fetch_optional(&context.postgres)
     .await?;
     let state = state.filter(|state| state["filters"].is_object());
-    let state =
-        state.ok_or_else(|| ApiError::invalid("version", "The values of this version are gone."))?;
+    let state = state
+        .ok_or_else(|| ApiError::invalid("version", "The values of this version are gone."))?;
     let mut filters = filters_of(&state);
     if flag.has_encrypted_payloads {
         filters.remove("payloads");

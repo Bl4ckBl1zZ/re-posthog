@@ -616,8 +616,14 @@ fn changes(before: &Value, change: &Change, fields: &[&str]) -> Vec<Value> {
             after[name] = value;
         }
     };
-    set("name", change.name.as_deref().map(|name| name.trim().into()));
-    set("description", change.description.as_deref().map(Value::from));
+    set(
+        "name",
+        change.name.as_deref().map(|name| name.trim().into()),
+    );
+    set(
+        "description",
+        change.description.as_deref().map(Value::from),
+    );
     set("query", change.query.clone());
     set("favorited", change.favorited.map(Value::from));
     set("tags", change.tags.as_ref().map(|tags| json!(tags)));

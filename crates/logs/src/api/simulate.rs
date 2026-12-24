@@ -235,7 +235,10 @@ mod tests {
 
     fn firing(minutes: &[u64], trigger: Trigger) -> Vec<(u64, bool)> {
         let checks = checks(minutes, trigger);
-        checks.iter().map(|one| (one.count, one.is_firing)).collect()
+        checks
+            .iter()
+            .map(|one| (one.count, one.is_firing))
+            .collect()
     }
 
     #[test]

@@ -193,7 +193,10 @@ async fn another_address_is_given_up_before_its_link_is_opened() {
     asked.expect(200);
     let token = link_token(&server.mail_to(&email).await.text);
     let cancel = format!("{EMAIL}cancel/");
-    server.post(&person.cookie, &cancel, Value::Null).await.expect(200);
+    server
+        .post(&person.cookie, &cancel, Value::Null)
+        .await
+        .expect(200);
     let me = server.get(&person.cookie, ME).await.expect(200).body;
     assert_eq!(me["pending_email"], Value::Null);
     let verify = "/api/users/@me/verify_email/";

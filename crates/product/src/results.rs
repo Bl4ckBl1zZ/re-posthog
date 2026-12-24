@@ -282,7 +282,8 @@ mod tests {
         );
         assert_eq!(tile_filters(&json!({}), &json!({})), None);
         // The end of another range would make no sense.
-        let range = json!({"date_from": "2026-01-01", "date_to": "2026-02-01", "explicitDate": true});
+        let range =
+            json!({"date_from": "2026-01-01", "date_to": "2026-02-01", "explicitDate": true});
         assert_eq!(
             tile_filters(&range, &json!({"date_from": "-1d"})),
             Some(json!({"date_from": "-1d"}))
@@ -292,16 +293,27 @@ mod tests {
     #[test]
     fn conditions_of_a_tile_come_on_top() {
         let is = |key: &str, value: Value| json!({"key": key, "type": "event", "value": value});
-        let dashboard = json!({"properties": [is("country", json!("DE")), is("plan", json!(["pro", "team"]))]});
+        let dashboard =
+            json!({"properties": [is("country", json!("DE")), is("plan", json!(["pro", "team"]))]});
         let merged = |tile: Value| tile_filters(&dashboard, &tile).unwrap()["properties"].clone();
         assert_eq!(
             merged(json!({"properties": [is("browser", json!("Safari"))]})),
-            json!([is("country", json!("DE")), is("plan", json!(["pro", "team"])), is("browser", json!("Safari"))])
+            json!([
+                is("country", json!("DE")),
+                is("plan", json!(["pro", "team"])),
+                is("browser", json!("Safari"))
+            ])
         );
         // Both together would never fit, so that of the tile counts.
         assert_eq!(
-            merged(json!({"properties": {"type": "AND", "values": [is("country", json!("FR")), is("plan", json!("pro"))]}})),
-            json!([is("plan", json!(["pro", "team"])), is("country", json!("FR")), is("plan", json!("pro"))])
+            merged(
+                json!({"properties": {"type": "AND", "values": [is("country", json!("FR")), is("plan", json!("pro"))]}})
+            ),
+            json!([
+                is("plan", json!(["pro", "team"])),
+                is("country", json!("FR")),
+                is("plan", json!("pro"))
+            ])
         );
         assert_eq!(merged(json!({"properties": []})), dashboard["properties"]);
     }

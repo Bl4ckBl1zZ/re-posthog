@@ -120,7 +120,10 @@ async fn create_preset(
             .fetch_one(&mut *transaction)
             .await?;
     if count >= MAX_PRESETS {
-        return Err(ApiError::invalid("name", "Too many saved filters. Delete some first."));
+        return Err(ApiError::invalid(
+            "name",
+            "Too many saved filters. Delete some first.",
+        ));
     }
     let made: Value = sqlx::query_scalar(concat!(
         "WITH p AS (INSERT INTO web_analytics_presets
@@ -140,7 +143,15 @@ async fn create_preset(
     .fetch_one(&mut *transaction)
     .await?;
     let id = made["id"].as_i64().unwrap_or_default();
-    log(&mut transaction, &access, (SCOPE, id), "created", &name, &[]).await?;
+    log(
+        &mut transaction,
+        &access,
+        (SCOPE, id),
+        "created",
+        &name,
+        &[],
+    )
+    .await?;
     transaction.commit().await?;
     Ok((StatusCode::CREATED, Json(made)))
 }
@@ -205,7 +216,15 @@ async fn update_preset(
         .collect();
     let id = changed["id"].as_i64().unwrap_or_default();
     let name = changed["name"].as_str().unwrap_or_default();
-    log(&mut transaction, &access, (SCOPE, id), "updated", name, &fields).await?;
+    log(
+        &mut transaction,
+        &access,
+        (SCOPE, id),
+        "updated",
+        name,
+        &fields,
+    )
+    .await?;
     transaction.commit().await?;
     Ok(Json(changed))
 }
@@ -229,7 +248,15 @@ async fn delete_preset(
     .fetch_optional(&mut *transaction)
     .await?;
     let (id, name) = gone.ok_or(ApiError::NotFound)?;
-    log(&mut transaction, &access, (SCOPE, id), "deleted", &name, &[]).await?;
+    log(
+        &mut transaction,
+        &access,
+        (SCOPE, id),
+        "deleted",
+        &name,
+        &[],
+    )
+    .await?;
     transaction.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

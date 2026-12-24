@@ -101,7 +101,9 @@ async fn visible<'a>(
         let is_visible = match scope_of(kind) {
             None => true,
             Some(object) => {
-                let answer = context.auth.team(headers, access.team.id, Scope::read(object));
+                let answer = context
+                    .auth
+                    .team(headers, access.team.id, Scope::read(object));
                 match answer.await {
                     Ok(_) => true,
                     Err(ApiError::Forbidden) => false,

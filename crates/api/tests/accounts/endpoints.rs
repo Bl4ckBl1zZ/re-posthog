@@ -142,7 +142,13 @@ fn cases() -> Vec<Case> {
     let bad_name = || [json!({ "name": "" }), json!({ "name": "x".repeat(300) })];
     let empty = || Value::Null;
     let picture = || json!({ "data": "iVBORw0KGgo=" });
-    let no_picture = || [json!({}), json!({ "data": "§" }), json!({ "data": "PHN2Zz4=" })];
+    let no_picture = || {
+        [
+            json!({}),
+            json!({ "data": "§" }),
+            json!({ "data": "PHN2Zz4=" }),
+        ]
+    };
     vec![
         case("GET", "/api/users/{user}/picture/", empty(), 200),
         case("PUT", "/api/users/{user}/picture/", picture(), 200).bad(no_picture()),
@@ -276,7 +282,12 @@ fn cases() -> Vec<Case> {
             json!({ "email": "x", "current_password": PASSWORD }),
             json!({ "email": "x@example.com", "current_password": "wrong" }),
         ]),
-        case("POST", "/api/users/{user}/change_email/cancel/", empty(), 200),
+        case(
+            "POST",
+            "/api/users/{user}/change_email/cancel/",
+            empty(),
+            200,
+        ),
         case("GET", "/api/users/{user}/login_sessions/", empty(), 200),
         case(
             "DELETE",
@@ -610,7 +621,11 @@ async fn every_endpoint() {
         let good = call(&world.owner.cookie, short, &good).await;
         assert_eq!(good.status, case.status, "{name}: {}", good.body);
         let keeps = case.method == "GET" && case.path.ends_with("/picture/");
-        let control = if keeps { "private, max-age=86400" } else { "no-store" };
+        let control = if keeps {
+            "private, max-age=86400"
+        } else {
+            "no-store"
+        };
         assert_eq!(good.headers["cache-control"], control);
         if case.method == "DELETE" {
             let again = call(&world.owner.cookie, &path, &Value::Null).await;
@@ -818,7 +833,9 @@ async fn keys_at_every_endpoint() {
             assert_eq!(reply.await.status, 403, "{name} with a key that reads");
         }
         let all = server.personal_key(owner, &["*"], None, None).await;
-        let reply = server.call(&all, case.method, &path, world.body(&case)).await;
+        let reply = server
+            .call(&all, case.method, &path, world.body(&case))
+            .await;
         let expected = if needs_session { 403 } else { case.status };
         assert_eq!(
             reply.status, expected,

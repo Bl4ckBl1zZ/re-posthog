@@ -408,7 +408,9 @@ fn changes_of(old: &PersonalKey, new: &PersonalKey) -> Vec<Value> {
     let (before, after) = (json!(old), json!(new));
     let mut all = changes(&before, &after, &["label", "scopes", "expires_at"]);
     let others = ["description", "scoped_teams", "scoped_organizations"];
-    let others = others.iter().filter(|field| before[**field] != after[**field]);
+    let others = others
+        .iter()
+        .filter(|field| before[**field] != after[**field]);
     all.extend(others.map(|field| only_name(field)));
     all
 }

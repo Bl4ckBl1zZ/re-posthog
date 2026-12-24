@@ -535,7 +535,11 @@ async fn what_was_deleted_is_gone_after_30_days() {
     let server = Server::new(false).await;
     let organization = server.organization().await;
     let (_, teams) = server.project(organization, false, 1).await;
-    for (age, name) in [(Some("31 days"), "old"), (Some("29 days"), "new"), (None, "here")] {
+    for (age, name) in [
+        (Some("31 days"), "old"),
+        (Some("29 days"), "new"),
+        (None, "here"),
+    ] {
         for insert in [
             "INSERT INTO comments (team_id, scope, item_id, content, deleted_at)
              SELECT id, 'Insight', '1', $2, now() - $3::text::interval FROM teams WHERE id = $1",
@@ -569,7 +573,10 @@ async fn what_was_deleted_is_gone_after_30_days() {
             "SELECT content FROM comments WHERE team_id = $1 ORDER BY content",
             vec!["answer to here", "answer to new", "here", "new"],
         ),
-        ("SELECT name FROM surveys WHERE team_id = $1 ORDER BY name", vec!["here", "new"]),
+        (
+            "SELECT name FROM surveys WHERE team_id = $1 ORDER BY name",
+            vec!["here", "new"],
+        ),
         (
             "SELECT content FROM annotations a JOIN teams t ON t.project_id = a.project_id
              WHERE t.id = $1 ORDER BY content",

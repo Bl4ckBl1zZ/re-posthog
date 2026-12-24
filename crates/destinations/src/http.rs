@@ -1417,11 +1417,7 @@ impl MetricQuery {
         let from = self.date_from.as_deref().unwrap_or("-7d");
         let (from, to) = times(team, Some(from), self.date_to.as_deref())?;
         let first = DateTime::from_timestamp(0, 0).unwrap_or_default();
-        Ok((
-            from.unwrap_or(first),
-            to.unwrap_or_else(Utc::now),
-            interval,
-        ))
+        Ok((from.unwrap_or(first), to.unwrap_or_else(Utc::now), interval))
     }
 }
 

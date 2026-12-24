@@ -621,7 +621,10 @@ async fn remove(context: &Context, export: &Export, names: &[String]) {
         return;
     };
     for path in names.iter().filter_map(|name| Path::parse(name).ok()) {
-        if !matches!(tokio::time::timeout(ABORT, store.delete(&path)).await, Ok(Ok(()))) {
+        if !matches!(
+            tokio::time::timeout(ABORT, store.delete(&path)).await,
+            Ok(Ok(()))
+        ) {
             tracing::warn!(export = %export.id, "a file of an export that was stopped stays");
             return;
         }
@@ -725,7 +728,10 @@ async fn parts(
         events: u64,
     }
     let columns = "toUnixTimestamp(toStartOfMinute(created_at)) AS minute, count() AS events";
-    let sql = format!("{} GROUP BY minute ORDER BY minute", select(columns, chosen));
+    let sql = format!(
+        "{} GROUP BY minute ORDER BY minute",
+        select(columns, chosen)
+    );
     let statement = ask(context, export, chosen, (from, to), sql);
     let statement = statement.setting("output_format_json_quote_64bit_integers", 0);
     let mut parts = vec![];

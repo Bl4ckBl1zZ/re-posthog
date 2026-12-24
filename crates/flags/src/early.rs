@@ -454,7 +454,10 @@ pub async fn update(
     let mut transaction = context.postgres.begin().await?;
     let db = &mut *transaction;
     let before = find(db, team.id, id).await?;
-    let leaves = input.stage.as_deref().is_some_and(|stage| stage != before.stage);
+    let leaves = input
+        .stage
+        .as_deref()
+        .is_some_and(|stage| stage != before.stage);
     if before.stage == "general-availability" && leaves {
         let detail = "A feature that is generally available stays so.";
         return Err(ApiError::invalid("stage", detail));

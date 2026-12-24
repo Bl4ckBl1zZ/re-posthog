@@ -240,14 +240,11 @@ pub async fn active(
             continue;
         };
         match filters::for_team(context, &team, &filters).await {
-            Ok(filter) => found
-                .entry(team.id)
-                .or_default()
-                .push(Active {
-                    id,
-                    filter,
-                    masking,
-                }),
+            Ok(filter) => found.entry(team.id).or_default().push(Active {
+                id,
+                filter,
+                masking,
+            }),
             Err(FilterError::Wrong(why)) => {
                 let why = format!("The filters do not work any more. {why}");
                 switch_off(&context.postgres, id, &why).await?;

@@ -315,7 +315,10 @@ async fn matching(
 ) -> Result<Option<(String, Params)>, ApiError> {
     let own = access.team.test_account_filters.as_array();
     let without_own = filters.filter_test_accounts && own.is_some_and(|all| !all.is_empty());
-    let properties = filters.properties.as_deref().filter(|text| !text.is_empty());
+    let properties = filters
+        .properties
+        .as_deref()
+        .filter(|text| !text.is_empty());
     let properties = properties.unwrap_or("[]");
     let properties: Value = serde_json::from_str(properties)
         .map_err(|_| ApiError::invalid("properties", "Must be JSON."))?;
@@ -1127,7 +1130,10 @@ async fn listed(
     columns: &[&str],
 ) -> Result<(Range, String, usize), ApiError> {
     let (limit, offset) = place(filters.limit, filters.offset)?;
-    let sort = filters.sort.as_deref().unwrap_or(columns.first().copied().unwrap_or("key"));
+    let sort = filters
+        .sort
+        .as_deref()
+        .unwrap_or(columns.first().copied().unwrap_or("key"));
     if !columns.contains(&sort) {
         let text = format!("Must be one of {}.", columns.join(", "));
         return Err(ApiError::invalid("sort", text));

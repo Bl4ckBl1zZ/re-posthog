@@ -796,7 +796,11 @@ async fn who_may_do_what() {
         ("DELETE", one.clone(), json!({})),
         ("GET", format!("{one_export}/metrics"), json!({})),
         ("GET", format!("{one_export}/backfills"), json!({})),
-        ("POST", format!("{one_export}/backfills/1/cancel"), json!({})),
+        (
+            "POST",
+            format!("{one_export}/backfills/1/cancel"),
+            json!({}),
+        ),
         ("POST", format!("{one_export}/runs/1/retry"), json!({})),
         ("POST", format!("{one_export}/runs/1/cancel"), json!({})),
         ("POST", format!("{one_export}/restore"), json!({})),
@@ -1106,7 +1110,10 @@ async fn days_and_weeks_follow_the_clock_of_a_zone() {
     // The 24th is a Thursday, and weeks begin on Mondays.
     let monday = time("2026-12-21T01:00:00Z");
     assert_eq!(export.floor(time("2026-12-24T12:00:00Z")), monday);
-    assert_eq!(export.floor(time("2026-12-21T00:59:59Z")), time("2026-12-14T01:00:00Z"));
+    assert_eq!(
+        export.floor(time("2026-12-21T00:59:59Z")),
+        time("2026-12-14T01:00:00Z")
+    );
     assert_eq!(export.next(monday), time("2026-12-28T01:00:00Z"));
 }
 
@@ -1125,7 +1132,9 @@ async fn an_export_ends_and_its_backfills_can_be_followed_and_stopped() {
     from.execute(&world.context.postgres).await.unwrap();
     export::schedule(&world.context, hour(14)).await.unwrap();
     let runs = async |query: &str| {
-        let page = world.ok("GET", &format!("{path}/runs?{query}"), Value::Null).await;
+        let page = world
+            .ok("GET", &format!("{path}/runs?{query}"), Value::Null)
+            .await;
         page["results"].as_array().unwrap().clone()
     };
     assert_eq!(runs("").await.len(), 1, "nothing after its end");
@@ -1133,7 +1142,11 @@ async fn an_export_ends_and_its_backfills_can_be_followed_and_stopped() {
     let past = json!({"from": hour(5), "to": hour(8)});
     let started = world.ok("POST", &format!("{path}/runs"), past).await;
     assert_eq!(started["runs"], 3);
-    let backfills = async || world.ok("GET", &format!("{path}/backfills"), Value::Null).await;
+    let backfills = async || {
+        world
+            .ok("GET", &format!("{path}/backfills"), Value::Null)
+            .await
+    };
     let one = backfills().await[0].clone();
     assert_eq!(
         (&one["status"], &one["runs"], &one["finished"]),
@@ -1166,7 +1179,10 @@ async fn an_export_ends_and_its_backfills_can_be_followed_and_stopped() {
         (json!({"start_hour": 24}), "start_hour"),
         (json!({"compression": "rar"}), "compression"),
         (json!({"encryption": "aws:kms"}), "kms_key_id"),
-        (json!({"filters": [{"type": "nonsense", "key": "a"}]}), "filters"),
+        (
+            json!({"filters": [{"type": "nonsense", "key": "a"}]}),
+            "filters",
+        ),
     ] {
         let (status, body) = world.call(&who, "PATCH", &path, change).await;
         assert_eq!(
@@ -1180,9 +1196,14 @@ async fn an_export_ends_and_its_backfills_can_be_followed_and_stopped() {
     let stop = CancellationToken::new();
     let job = export::Run.run(&world.context, json!({"run": own[0]["id"]}), stop);
     job.await.unwrap();
-    let back = world.ok("POST", &format!("{path}/restore"), json!({})).await;
+    let back = world
+        .ok("POST", &format!("{path}/restore"), json!({}))
+        .await;
     assert_eq!(runs("status=running").await.len(), 0);
-    assert_eq!((&back["enabled"], &back["needs_key"]), (&json!(true), &json!(false)));
+    assert_eq!(
+        (&back["enabled"], &back["needs_key"]),
+        (&json!(true), &json!(false))
+    );
     assert_eq!(back["ends_at"], json!(hour(11)));
 }
 
@@ -1205,7 +1226,10 @@ async fn filters_choose_what_is_in_a_file() {
     let written = export::write(&world.context, &export, span, 10, &stop, names).await;
     assert_eq!(written.unwrap().rows, 1);
     let requests = server.received_requests().await.unwrap();
-    let file = requests.iter().rfind(|it| it.method.as_str() == "PUT").unwrap();
+    let file = requests
+        .iter()
+        .rfind(|it| it.method.as_str() == "PUT")
+        .unwrap();
     let text = String::from_utf8(file.body.clone()).unwrap();
     assert!(text.contains("pro") && !text.contains("free"), "{text}");
 }
@@ -1231,7 +1255,10 @@ async fn once_for_each_person_in_an_hour() {
     assert_eq!(world.statuses(&all).await.len(), 3);
     // Its time is over.
     let over = "UPDATE destination_masks SET until = now() - interval '1 second'";
-    sqlx::query(over).execute(&world.context.postgres).await.unwrap();
+    sqlx::query(over)
+        .execute(&world.context.postgres)
+        .await
+        .unwrap();
     world.send(&["paid"], true).await;
     world.ingested().await;
     reader.step(false).await.unwrap();
@@ -1277,10 +1304,16 @@ async fn a_test_takes_the_event_that_is_given() {
     assert!(server.received_requests().await.unwrap().is_empty());
     test["pretend"] = false.into();
     let result = world.ok("POST", "destinations/test", test.clone()).await;
-    assert_eq!((&result["ok"], &result["status_code"]), (&json!(true), &json!(200)));
+    assert_eq!(
+        (&result["ok"], &result["status_code"]),
+        (&json!(true), &json!(200))
+    );
     test["event"]["event"] = "other".into();
     let result = world.ok("POST", "destinations/test", test).await;
-    assert_eq!((&result["ok"], &result["is_skipped"]), (&json!(false), &json!(true)));
+    assert_eq!(
+        (&result["ok"], &result["is_skipped"]),
+        (&json!(false), &json!(true))
+    );
 }
 
 #[tokio::test]
@@ -1299,15 +1332,23 @@ async fn deliveries_can_be_found_counted_and_sent_again() {
         let page = format!("{path}/deliveries?count=true&{query}");
         world.ok("GET", &page, Value::Null).await["count"].clone()
     };
-    assert_eq!(count("status=sent,failed&date_from=-1h&person=ann").await, 2);
+    assert_eq!(
+        count("status=sent,failed&date_from=-1h&person=ann").await,
+        2
+    );
     assert_eq!(count(&format!("search={}", uuids[0])).await, 1);
     assert_eq!(count("search=PAI").await, 2);
     assert_eq!(count("person=bob").await, 0);
     assert_eq!(count("date_to=2020-01-01").await, 0);
     let sum = async || {
-        let points = world.ok("GET", &format!("{path}/metrics"), Value::Null).await;
+        let points = world
+            .ok("GET", &format!("{path}/metrics"), Value::Null)
+            .await;
         let points = points.as_array().unwrap().clone();
-        points.iter().map(|point| point["sent"].as_i64().unwrap()).sum::<i64>()
+        points
+            .iter()
+            .map(|point| point["sent"].as_i64().unwrap())
+            .sum::<i64>()
     };
     assert_eq!(sum().await, 2);
     let list = world.ok("GET", "destinations", Value::Null).await;
@@ -1315,7 +1356,9 @@ async fn deliveries_can_be_found_counted_and_sent_again() {
     assert_eq!((week.len(), &week[6]["sent"]), (7, &json!(2)));
 
     let retry = json!({"filter": {"status": "sent", "date_from": "-1h"}});
-    let retried = world.ok("POST", &format!("{path}/deliveries/retry"), retry).await;
+    let retried = world
+        .ok("POST", &format!("{path}/deliveries/retry"), retry)
+        .await;
     assert_eq!(retried["count"], 2);
     world.deliver(&id).await;
     // Old ones go, and their numbers stay.
@@ -1343,8 +1386,13 @@ async fn a_deleted_one_can_come_back_for_an_hour() {
     let made = world.ok("POST", "destinations", webhook(&server)).await;
     let id: Uuid = made["id"].as_str().unwrap().parse().unwrap();
     let path = format!("destinations/{id}");
-    let copy = world.ok("POST", &format!("{path}/duplicate"), json!({})).await;
-    assert_eq!((&copy["name"], &copy["enabled"]), (&json!("Hook (copy)"), &json!(false)));
+    let copy = world
+        .ok("POST", &format!("{path}/duplicate"), json!({}))
+        .await;
+    assert_eq!(
+        (&copy["name"], &copy["enabled"]),
+        (&json!("Hook (copy)"), &json!(false))
+    );
     let copy: Uuid = copy["id"].as_str().unwrap().parse().unwrap();
     let secrets = async |id: Uuid| {
         let sql = format!(
@@ -1363,7 +1411,10 @@ async fn a_deleted_one_can_come_back_for_an_hour() {
     assert_eq!(early.0, StatusCode::NOT_FOUND, "it is there");
     world.call(&who, "DELETE", &path, json!({})).await;
     let back = world.ok("POST", &restore, json!({})).await;
-    assert_eq!((&back["enabled"], &back["name"]), (&json!(true), &json!("Hook")));
+    assert_eq!(
+        (&back["enabled"], &back["name"]),
+        (&json!(true), &json!("Hook"))
+    );
     assert_eq!(secrets(id).await["secret_headers"]["X-Key"], "s3cret");
     world.call(&who, "DELETE", &path, json!({})).await;
     let long = "UPDATE destinations SET deleted_at = now() - interval '2 hours' WHERE id = $1";

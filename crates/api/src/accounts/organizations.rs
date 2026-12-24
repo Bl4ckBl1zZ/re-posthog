@@ -1232,32 +1232,35 @@ impl Accounts {
         .await?;
         db.commit().await?;
 
-        let mails = made.iter().zip(&people).map(|((id, token), (invitee, email))| {
-            let link = format!("{}/signup/{token}", self.site);
-            let text = Invitation {
-                organization: &name,
-                from: &from,
-                name: invitee.name.trim(),
-                message,
-                link: &link,
-            };
-            let mail = Mail {
-                to: email.clone(),
-                subject: format!("Invitation to {name}"),
-                text: text.text(),
-                html: None,
-            };
-            async move {
-                let Some(mailer) = mailer else {
-                    return (*id, false);
+        let mails = made
+            .iter()
+            .zip(&people)
+            .map(|((id, token), (invitee, email))| {
+                let link = format!("{}/signup/{token}", self.site);
+                let text = Invitation {
+                    organization: &name,
+                    from: &from,
+                    name: invitee.name.trim(),
+                    message,
+                    link: &link,
                 };
-                let sent = mailer.send(mail).await;
-                if let Err(error) = &sent {
-                    tracing::error!(%error, "an invite was not sent");
+                let mail = Mail {
+                    to: email.clone(),
+                    subject: format!("Invitation to {name}"),
+                    text: text.text(),
+                    html: None,
+                };
+                async move {
+                    let Some(mailer) = mailer else {
+                        return (*id, false);
+                    };
+                    let sent = mailer.send(mail).await;
+                    if let Err(error) = &sent {
+                        tracing::error!(%error, "an invite was not sent");
+                    }
+                    (*id, sent.is_ok())
                 }
-                (*id, sent.is_ok())
-            }
-        });
+            });
         let sent = futures::future::join_all(mails).await;
         let ids: Vec<Uuid> = sent.iter().map(|(id, _)| *id).collect();
         let mut stored = self.invites(&access, Some(&ids), None, true).await?;

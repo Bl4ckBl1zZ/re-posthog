@@ -165,9 +165,7 @@ mod tests {
 
     #[test]
     fn values_never_reach_the_text() {
-        let one = |field: &str, operator: &str, value: &str| {
-            json!({"type": "condition", "field": field, "operator": operator, "value": value})
-        };
+        let one = |field: &str, operator: &str, value: &str| json!({"type": "condition", "field": field, "operator": operator, "value": value});
         let filter = json!({"type": "or", "children": [
             one("event_name", "exact", "it's"),
             {"type": "not", "child": {"type": "and", "children": [
