@@ -271,7 +271,7 @@ function Value({ name, value, onSet }: ValueProps) {
   }
   return (
     <span className="flex min-w-0 items-center gap-2">
-      <span className="min-w-28">{shown}</span>
+      <span className="sm:min-w-28">{shown}</span>
       <span className="shrink-0 rounded-sm bg-sunken px-1 font-mono text-[0.625rem] leading-4 text-muted uppercase">{type}</span>
     </span>
   )

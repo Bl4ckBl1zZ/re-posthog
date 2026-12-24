@@ -510,11 +510,11 @@ function TimelineView({ rows, selected, found, onPick }: PickProps) {
       <div aria-hidden className={cx(columns, 'pb-1 text-xs text-muted')}>
         <span className="pl-2">Step</span>
         <span className="relative h-4">
-          {ticks.map((tick) => {
+          {ticks.map((tick, index) => {
             const place = tick / length
             // The last one would stand out of the box.
             return (
-              <span key={tick} style={{ left: `${place * 100}%` }} className={cx('absolute tabular-nums', place > 0.92 ? '-translate-x-full' : place > 0 && '-translate-x-1/2')}>
+              <span key={tick} style={{ left: `${place * 100}%` }} className={cx('absolute whitespace-nowrap tabular-nums', index > 0 && index < ticks.length - 1 && 'max-sm:hidden', place > 0.92 ? '-translate-x-full' : place > 0 && '-translate-x-1/2')}>
                 {tick === 0 ? '0' : formatSeconds(tick / 1000)}
               </span>
             )
@@ -574,7 +574,7 @@ function TimelineStep({ row: { event, depth }, left, width, columns, isSelected,
             <span className={cx('absolute inset-y-0.5 min-w-0.5 rounded-sm bg-current opacity-45', colour)} style={{ left: `${left * 100}%`, width: `${width * 100}%` }} />
           )}
           {time && (
-            <span className="absolute inset-y-0 flex items-center px-1 text-xs tabular-nums" style={left > 0.6 ? { right: `${(1 - left) * 100}%` } : { left: `${left * 100}%` }}>
+            <span className="absolute inset-y-0 flex items-center px-1 text-xs whitespace-nowrap tabular-nums" style={left > 0.6 ? { right: `${(1 - left) * 100}%` } : { left: `${left * 100}%` }}>
               {time}
             </span>
           )}

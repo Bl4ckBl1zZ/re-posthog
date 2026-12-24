@@ -172,7 +172,7 @@ export function BreakdownTable({ breakdown, search, place, isFixed = false, isLa
                 return (
                   <span className="inline-flex items-baseline gap-1.5">
                     <Change now={now} before={before} moreIsBad={moreIsBad} />
-                    <span>{now === null ? '–' : show(now)}</span>
+                    <span className="whitespace-nowrap">{now === null ? '–' : show(now)}</span>
                   </span>
                 )
               },
