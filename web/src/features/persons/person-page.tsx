@@ -17,7 +17,7 @@ import { peopleKey, type Person, personQuery, setPersonProperty, unsetPersonProp
 import { EventList } from './event-list'
 import { DeletePerson, MergePerson } from './person-actions'
 import { PersonCohorts, PersonFlags, PersonGroups, PersonIds, PersonRecordings } from './person-tabs'
-import { PropertyList } from './property-list'
+import { PropertiesTable } from './properties-table'
 
 const route = getRouteApi('/signed-in/project/$teamId/persons/$personId')
 
@@ -94,7 +94,9 @@ function Loaded({ person }: { person: Person }) {
             value: 'properties',
             label: 'Properties',
             content: (
-              <PropertyList
+              <PropertiesTable
+                tools
+                kind="person"
                 label={`Properties of ${name}`}
                 properties={person.properties}
                 onSet={(key, value) => setPersonProperty(teamId, uuid, key, value).then(keep)}

@@ -17,7 +17,7 @@ import { TimeAgo } from '@/components/time'
 import { type Group, groupQuery, setGroupProperty, unsetGroupProperty } from './api'
 import { EventList } from './event-list'
 import { groupName, pluralOf, singularOf } from './group-names'
-import { PropertyList } from './property-list'
+import { PropertiesTable } from './properties-table'
 
 const route = getRouteApi('/signed-in/project/$teamId/groups/$index/$groupKey')
 
@@ -79,7 +79,9 @@ function Loaded({ group }: { group: Group }) {
             value: 'properties',
             label: 'Properties',
             content: (
-              <PropertyList
+              <PropertiesTable
+                tools
+                kind="group"
                 label={`Properties of ${name}`}
                 properties={group.group_properties}
                 onSet={(property, value) => setGroupProperty(teamId, index, key, property, value).then(keep)}
