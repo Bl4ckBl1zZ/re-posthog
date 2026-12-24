@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use crate::change::{self, SurveyChange, committed};
 use crate::record::{self, Survey, SurveyView, select};
-use crate::results::{self, Selection, Window};
+use crate::results::{self, AnswerFilter, Selection, Window};
 
 const TAG: &str = "surveys";
 /// As in PostHog.
@@ -511,6 +511,31 @@ struct StatsQuery {
     include_per_question_stats: Option<bool>,
     /// Also counts the events of each day.
     include_days: Option<bool>,
+    /// Only for one survey. Property filters as in insights, as JSON: a list or a group.
+    properties: Option<String>,
+    /// Only for one survey. Filters on answers, as a JSON list of
+    /// `{"question_id": "…", "operator": "exact", "value": ["…"]}`. What is no answer still
+    /// counts.
+    answers: Option<String>,
+}
+
+/// Adds the filters of a request to a window.
+async fn filtered(
+    context: &Context,
+    team: TeamId,
+    survey: &Survey,
+    mut window: Window,
+    (properties, answers): (Option<&str>, Option<&str>),
+) -> Result<Window, ApiError> {
+    if let Some(answers) = answers.filter(|answers| !answers.is_empty()) {
+        window.answers = AnswerFilter::read(survey, answers)?;
+    }
+    let Some(properties) = properties.filter(|properties| !properties.is_empty()) else {
+        return Ok(window);
+    };
+    let properties = serde_json::from_str(properties)
+        .map_err(|error| ApiError::invalid("properties", error.to_string()))?;
+    window.with_properties(context, team, survey.id, properties).await
 }
 
 async fn archived(
@@ -618,6 +643,8 @@ async fn stats(
     if query.exclude_archived == Some(true) {
         window.archived = archived(&context, team.id, Some(id)).await?;
     }
+    let filters = (query.properties.as_deref(), query.answers.as_deref());
+    let window = filtered(&context, team.id, &survey, window, filters).await?;
     let questions = async {
         match query.include_per_question_stats {
             Some(true) => results::questions(&context, team.id, &window, &survey)
@@ -662,6 +689,11 @@ struct ResponsesQuery {
     score_lte: Option<f64>,
     score_gte: Option<f64>,
     exclude_archived: Option<bool>,
+    /// Property filters as in insights, as JSON: a list or a group.
+    properties: Option<String>,
+    /// Filters on answers, as a JSON list of
+    /// `{"question_id": "…", "operator": "exact", "value": ["…"]}`.
+    answers: Option<String>,
     /// 1 to 500, or 100.
     limit: Option<usize>,
     offset: Option<usize>,
@@ -711,6 +743,8 @@ async fn wanted_responses(
     if query.exclude_archived == Some(true) {
         window.archived.clone_from(&archived);
     }
+    let filters = (query.properties.as_deref(), query.answers.as_deref());
+    let window = filtered(context, team.id, &survey, window, filters).await?;
     let selection = Selection {
         question: query.question_id,
         score_lte: query.score_lte,

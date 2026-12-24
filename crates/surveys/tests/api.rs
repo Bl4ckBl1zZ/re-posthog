@@ -1,9 +1,13 @@
 //! The management API, the results, and what SDKs get, against the lane's databases.
 #![allow(clippy::unwrap_used)]
 
+use std::sync::Arc;
+
 use app_core::context::Context;
 use app_core::teams::Team;
-use app_core::testing;
+use app_core::testing::{self, FakeTeams, MemoryPersons};
+use app_query::engine::Engine;
+use app_query::execute::Database;
 use axum::Router;
 use axum::body::Body;
 use axum::http::Request;
@@ -33,7 +37,17 @@ impl Api {
         };
         let second = testing::new_team(&context).await;
         let foreign = testing::new_team(&context).await;
-        let context = testing::context_with(vec![team.clone(), second.clone(), foreign.clone()]);
+        let teams = vec![team.clone(), second.clone(), foreign.clone()];
+        let mut context = testing::context_with(teams.clone());
+        // Property filters go through the real engine.
+        let database = Database {
+            read: context.clickhouse_read.clone(),
+            control: context.clickhouse.clone(),
+        };
+        let teams = Arc::new(FakeTeams(teams.into_iter().map(Arc::new).collect()));
+        let persons = Arc::new(MemoryPersons::default());
+        let postgres = context.postgres.clone();
+        context.query = Arc::new(Engine::new(postgres, database, teams, persons, 1 << 20));
         let router = app_surveys::routes().merge(app_flags::routes());
         Self {
             router: router.split_for_parts().0.with_state(context.clone()),
@@ -666,6 +680,8 @@ async fn results() {
         (&json!(1), &json!({}))
     );
 
+    filtered_results(&api, &path).await;
+
     let list = api
         .ok("GET", &format!("{path}/responses?limit=2"), json!(null))
         .await;
@@ -716,6 +732,80 @@ async fn results() {
         )
         .await;
     assert_eq!(left, json!([]));
+}
+
+/// For an address.
+fn encoded(value: &Value) -> String {
+    let bytes = value.to_string().into_bytes();
+    bytes.iter().map(|byte| format!("%{byte:02X}")).collect()
+}
+
+/// Of the events in `results`: 10 with colours and a text, 6 with a colour, 8, and an archived 0.
+async fn filtered_results(api: &Api, path: &str) {
+    let count = async |name: &str, filter: Value| {
+        let filter = format!("{name}={}&exclude_archived=true", encoded(&filter));
+        let list = format!("{path}/responses?{filter}");
+        let list = api.ok("GET", &list, json!(null)).await;
+        let stats = format!("{path}/stats?{filter}&include_per_question_stats=true");
+        let stats = api.ok("GET", &stats, json!(null)).await;
+        let sent = &stats["stats"]["survey sent"]["total_count"];
+        let found = list["results"].as_array().unwrap().len();
+        assert_eq!(sent, &json!(found), "{filter}");
+        (found, stats)
+    };
+    let answer = |question: &str, operator: &str, value: Value| {
+        json!([{"question_id": question, "operator": operator, "value": value}])
+    };
+    for (question, operator, value, expected) in [
+        ("q1", "exact", json!(["10"]), 1),
+        ("q1", "exact", json!(["10", "6"]), 2),
+        ("q1", "is_not", json!("10"), 2),
+        ("q1", "gt", json!(6), 2),
+        ("q1", "lte", json!("6"), 1),
+        ("q1", "is_set", json!(null), 3),
+        // The name of the choice stands for its translations.
+        ("q2", "exact", json!("Red"), 2),
+        ("q2", "exact", json!("Blue"), 1),
+        ("q2", "exact", json!("<other>"), 1),
+        ("q2", "is_not_set", json!(null), 1),
+        ("q3", "icontains", json!("NICE"), 1),
+        ("q3", "not_icontains", json!("nice"), 2),
+        ("q3", "regex", json!("^=1\\+1"), 1),
+        ("q3", "exact", json!("it's \\ not there"), 0),
+    ] {
+        let filter = answer(question, operator, value.clone());
+        let (found, stats) = count("answers", filter).await;
+        assert_eq!(found, expected, "{question} {operator} {value}");
+        // Who saw it stays the same.
+        assert_eq!(stats["stats"]["survey shown"]["total_count"], 5);
+    }
+    let mut both = answer("q1", "gt", json!(6));
+    let second = answer("q2", "exact", json!("Red"))[0].clone();
+    both.as_array_mut().unwrap().push(second);
+    assert_eq!(count("answers", both).await.0, 1);
+
+    let browser = |value: &str| json!({"type": "event", "key": "$browser", "value": [value], "operator": "exact"});
+    let (found, stats) = count("properties", json!([browser("Chrome")])).await;
+    assert_eq!(found, 1);
+    assert_eq!(stats["stats"]["survey shown"]["total_count"], 0);
+    let any = json!({"type": "OR", "values": [browser("Chrome"), browser("Safari")]});
+    assert_eq!(count("properties", any).await.0, 1);
+    assert_eq!(count("properties", json!([browser("Safari")])).await.0, 0);
+    assert_eq!(count("properties", json!([])).await.0, 3);
+
+    for wrong in [
+        json!("x"),
+        answer("unknown", "exact", json!("a")),
+        answer("q1", "gt", json!("a")),
+        answer("q1", "exact", json!(null)),
+        answer("q1", "between", json!("a")),
+        answer("q3", "regex", json!("(")),
+    ] {
+        let path = format!("{path}/responses?answers={}", encoded(&wrong));
+        api.refused("GET", &path, json!(null), "answers").await;
+    }
+    let path = format!("{path}/stats?properties=%7B");
+    api.refused("GET", &path, json!(null), "properties").await;
 }
 
 #[tokio::test]

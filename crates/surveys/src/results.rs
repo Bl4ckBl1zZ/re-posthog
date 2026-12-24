@@ -8,12 +8,14 @@ use app_core::context::Context;
 use app_core::csv::cell;
 use app_core::error::ApiError;
 use app_core::ids::TeamId;
+use app_core::patterns::Budget;
+use app_core::query::{Freshness, QueryRequest};
 use app_core::teams::Team;
 use app_query::dates::{Clock, Precision};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -34,6 +36,11 @@ const SHOWN: usize = 20_000;
 
 /// Responses that an export reads at once, if their texts are not long.
 const EXPORT_PAGE: usize = 5000;
+
+/// Events that property filters can leave over. As many as a query gives.
+const MAX_FILTERED: usize = 50_000;
+const MAX_ANSWER_FILTERS: usize = 100;
+const MAX_ANSWER_VALUES: usize = 100;
 
 /// The most that an export can have.
 const MAX_CSV: usize = 64 * 1024 * 1024;
@@ -73,6 +80,10 @@ pub struct Window {
     pub from: Option<DateTime<Utc>>,
     pub to: Option<DateTime<Utc>>,
     pub archived: Vec<Uuid>,
+    /// Only these events.
+    pub only: Option<Vec<Uuid>>,
+    /// Only responses that fit all of these. What is no answer always counts.
+    pub answers: Vec<AnswerFilter>,
 }
 
 impl Window {
@@ -101,7 +112,7 @@ impl Window {
         let window = Self {
             from: parse(from, "date_from", false)?,
             to: parse(to, "date_to", true)?,
-            archived: vec![],
+            ..Self::default()
         };
         match (window.from, window.to) {
             (Some(from), Some(to)) if from > to => {
@@ -119,6 +130,204 @@ impl Window {
         self.from = Some(self.from.map_or(start, |from| from.max(start)));
         self
     }
+
+    /// Keeps the events that fit property filters, as in insights: a list or a group.
+    pub async fn with_properties(
+        mut self,
+        context: &Context,
+        team: TeamId,
+        survey: Uuid,
+        filters: Value,
+    ) -> Result<Self, ApiError> {
+        let is_empty = match &filters {
+            Value::Array(all) => all.is_empty(),
+            Value::Object(group) => group["values"].as_array().is_none_or(Vec::is_empty),
+            Value::Null => true,
+            _ => return Err(ApiError::invalid("properties", "A list of filters is needed.")),
+        };
+        if is_empty {
+            return Ok(self);
+        }
+        let time = |time: DateTime<Utc>| time.to_rfc3339_opts(SecondsFormat::Micros, true);
+        let query = json!({
+            "kind": "HogQLQuery",
+            "query": format!(
+                "SELECT uuid FROM events WHERE event IN \
+                   ('survey shown', 'survey sent', 'survey dismissed', 'survey abandoned') \
+                   AND properties.$survey_id = {{survey}} AND {{filters}} LIMIT {MAX_FILTERED}"
+            ),
+            "values": {"survey": survey},
+            "filters": {
+                "dateRange": {
+                    "date_from": self.from.map(time),
+                    "date_to": time(self.to.unwrap_or_else(Utc::now)),
+                    "explicitDate": true,
+                },
+                "properties": filters,
+            },
+        });
+        let request = QueryRequest {
+            query,
+            filters_override: None,
+            variables_override: None,
+            freshness: Freshness::Recalculate,
+        };
+        let found = context.query.run(team, request).await?.results;
+        let found = found.as_array().map(Vec::as_slice).unwrap_or_default();
+        if found.len() >= MAX_FILTERED {
+            return Err(too_large(
+                "Too many events fit these filters. Choose a shorter time or more filters.",
+            ));
+        }
+        let ids = found.iter().filter_map(|row| row[0].as_str()?.parse().ok());
+        self.only = Some(ids.collect());
+        Ok(self)
+    }
+}
+
+/// A filter on the answer to a question, as in the results of a survey.
+#[derive(Debug, Deserialize)]
+struct AnswerInput {
+    question_id: String,
+    operator: String,
+    #[serde(default)]
+    value: Value,
+}
+
+#[derive(Debug, Clone)]
+pub struct AnswerFilter {
+    /// JSON of the answer, in the properties of an event.
+    raw: String,
+    /// `{last}` is the answer that counts, and `{values}` are the values.
+    condition: String,
+    values: Vec<String>,
+}
+
+impl AnswerFilter {
+    /// `text` is a JSON list of `{"question_id", "operator", "value"}`.
+    pub fn read(survey: &Survey, text: &str) -> Result<Vec<Self>, ApiError> {
+        let wrong = |detail: String| ApiError::invalid("answers", detail);
+        let all: Vec<AnswerInput> =
+            serde_json::from_str(text).map_err(|error| wrong(error.to_string()))?;
+        if all.len() > MAX_ANSWER_FILTERS {
+            return Err(wrong(format!("At most {MAX_ANSWER_FILTERS} filters.")));
+        }
+        let mut budget = Budget::default();
+        let one = |input| Self::one(survey, input, &mut budget).map_err(wrong);
+        all.into_iter().map(one).collect()
+    }
+
+    fn one(survey: &Survey, input: AnswerInput, budget: &mut Budget) -> Result<Self, String> {
+        let questions = survey.questions();
+        let place = questions
+            .iter()
+            .position(|question| question["id"] == *input.question_id);
+        let place = place.ok_or("The survey has no such question.")?;
+        let question = &questions[place];
+        let mut values: Vec<String> = match input.value {
+            Value::Null => vec![],
+            Value::Array(all) => all.into_iter().map(plain).collect(),
+            one => vec![plain(one)],
+        };
+        let operator = input.operator.as_str();
+        let needs_value = !["is_set", "is_not_set"].contains(&operator);
+        if needs_value && values.is_empty() {
+            return Err("A filter has no value.".to_owned());
+        }
+        if values.iter().any(|value| value.contains('\0')) || values.len() > MAX_ANSWER_VALUES {
+            return Err("The values of a filter are not valid.".to_owned());
+        }
+        // The texts of the answer: several for a multiple choice.
+        const ITEMS: &str = "if(startsWith(assumeNotNull({last}), '['), \
+            arrayMap(x -> if(startsWith(x, '\"'), JSONExtractString(x), x), \
+              JSONExtractArrayRaw(assumeNotNull({last}))), \
+            [if(startsWith(assumeNotNull({last}), '\"'), JSONExtractString(assumeNotNull({last})), \
+              assumeNotNull({last}))])";
+        let any = |test: &str| format!("arrayExists(x -> {test}, {ITEMS})");
+        let given = "{last} IS NOT NULL";
+        let condition = match operator {
+            "is_set" => given.to_owned(),
+            "is_not_set" => "{last} IS NULL".to_owned(),
+            "exact" | "is_not" => {
+                let names = choice_names(question);
+                let mut fits = String::from("has({values}, x)");
+                if values.iter().any(|value| value == OTHER) {
+                    // Typed next to the choices: none of their names. The names are values as
+                    // well, and stand after the mark.
+                    values.retain(|value| value != OTHER);
+                    let wanted = with_translations(&names, std::mem::take(&mut values));
+                    let count = wanted.len();
+                    values = wanted;
+                    values.extend(names.keys().map(|name| (*name).to_owned()));
+                    fits = format!(
+                        "(has(arraySlice({{values}}, 1, {count}), x) \
+                          OR NOT has(arraySlice({{values}}, {}), x))",
+                        count + 1
+                    );
+                } else {
+                    values = with_translations(&names, values);
+                }
+                format!("{given} AND {}", any(&fits))
+            }
+            "icontains" | "not_icontains" => {
+                let fits = "arrayExists(v -> positionCaseInsensitiveUTF8(x, v) > 0, {values})";
+                format!("{given} AND {}", any(fits))
+            }
+            "regex" | "not_regex" => {
+                for value in &values {
+                    budget.pattern(value, false)?;
+                }
+                let one = |place| format!("match(x, {{values}}[{place}])");
+                let fits: Vec<String> = (1..=values.len()).map(one).collect();
+                format!("{given} AND {}", any(&fits.join(" OR ")))
+            }
+            "gt" | "gte" | "lt" | "lte" => {
+                let number = values[0].trim().parse::<f64>();
+                let number = number.ok().filter(|number| number.is_finite());
+                let number = number.ok_or("This filter needs a number.")?;
+                values = vec![number.to_string()];
+                let sign = match operator {
+                    "gt" => ">",
+                    "gte" => ">=",
+                    "lt" => "<",
+                    _ => "<=",
+                };
+                let fits = format!("ifNull(toFloat64OrNull(x) {sign} toFloat64({{values}}[1]), 0)");
+                format!("{given} AND {}", any(&fits))
+            }
+            other => return Err(format!("Answers do not have the operator `{other}`.")),
+        };
+        // An answer that is missing is also not this one.
+        let is_negated = operator.starts_with("not_") || operator == "is_not";
+        Ok(Self {
+            raw: answer_sql(place, question),
+            condition: match is_negated {
+                true => format!("NOT ({condition})"),
+                false => condition,
+            },
+            values,
+        })
+    }
+}
+
+fn plain(value: Value) -> String {
+    match value {
+        Value::String(text) => text,
+        other => other.to_string(),
+    }
+}
+
+/// These choices, and what they are called in other languages.
+fn with_translations(names: &HashMap<&str, &str>, wanted: Vec<String>) -> Vec<String> {
+    let translated = names.iter().filter(|(_, choice)| {
+        let mut wanted = wanted.iter();
+        wanted.any(|value| value == **choice)
+    });
+    let mut all: Vec<String> = translated.map(|(name, _)| (*name).to_owned()).collect();
+    all.extend(wanted);
+    all.sort_unstable();
+    all.dedup();
+    all
 }
 
 /// `ids` are of the surveys to read. Ids are checked, so they can be in the SQL, where
@@ -131,6 +340,31 @@ fn list(ids: &[Uuid]) -> String {
 /// The events of surveys. `answer`: it has answers. An answer can come in several events
 /// with the same `submission`. `extra` are more columns.
 fn events(window: &Window, surveys: Option<&[Uuid]>, extra: &str) -> String {
+    let sql = plain_events(window, surveys, extra);
+    if window.answers.is_empty() {
+        return sql;
+    }
+    // By submission, since its answers can come in several events.
+    let (mut raw, mut last, mut conditions) = (String::new(), Vec::new(), Vec::new());
+    for (index, filter) in window.answers.iter().enumerate() {
+        let _ = write!(raw, ", {} AS wanted_{index}", filter.raw);
+        last.push(format!(
+            "argMaxIf(wanted_{index}, timestamp, wanted_{index} IS NOT NULL) AS last_{index}"
+        ));
+        let values = format!("{{answer_{index}:Array(String)}}");
+        let condition = filter.condition.replace("{values}", &values);
+        conditions.push(condition.replace("{last}", &format!("last_{index}")));
+    }
+    format!(
+        "SELECT * FROM ({sql}) WHERE NOT answer OR submission IN (SELECT submission FROM ( \
+           SELECT submission, {} FROM ({}) WHERE answer GROUP BY submission) WHERE ({}))",
+        last.join(", "),
+        plain_events(window, surveys, &raw),
+        conditions.join(") AND (")
+    )
+}
+
+fn plain_events(window: &Window, surveys: Option<&[Uuid]>, extra: &str) -> String {
     let mut sql = format!(
         "SELECT uuid, event, timestamp, person_id, \
            JSONExtractString(properties, '$survey_id') AS survey, \
@@ -147,6 +381,12 @@ fn events(window: &Window, surveys: Option<&[Uuid]>, extra: &str) -> String {
     }
     if window.to.is_some() {
         sql.push_str(" AND timestamp <= parseDateTime64BestEffort({to:String}, 6, 'UTC')");
+    }
+    if let Some(only) = &window.only {
+        let _ = match &only[..] {
+            [] => write!(sql, " AND false"),
+            only => write!(sql, " AND uuid IN ({})", list(only)),
+        };
     }
     let _ = match surveys {
         // Other texts are not ids, and can be long.
@@ -185,6 +425,9 @@ fn statement<'a>(
         if let Some(time) = time {
             statement = statement.param(name, time.format("%Y-%m-%d %H:%M:%S%.6f"));
         }
+    }
+    for (index, filter) in window.answers.iter().enumerate() {
+        statement = statement.param_array(&format!("answer_{index}"), &filter.values);
     }
     statement
 }
