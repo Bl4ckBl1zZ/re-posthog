@@ -18,7 +18,7 @@ And the pause of 1.3 s in the [crash test](#what-failed) must be explained. That
 ## In short
 
 - In the tests that stopped programs, cut the power, filled disks or sent too much, no accepted event was lost or stored twice.
-- **Four suites did not pass:** the crash run and the changes of persons were too slow at some moments, one request was lost behind Traefik when the app was away for 4 seconds, and 2 of
+- **Four suites did not pass:** the crash run and the changes of persons were too slow at some moments, up to 34 of 5,000 requests were lost behind Traefik when the app was away for 4 seconds, and 2 of
   1,841 server tests failed. A check of code style is red too. [Details](#what-failed).
 - A stranger can no longer hold up the events of others for minutes with many long properties. The price is that [some events of very large persons](#the-price) show less of the person.
 - The move was followed from the first command to the last, also with little memory, but **only with about 50 made-up events beside a stand-in for PostHog**. A move of real size was not tried.
@@ -48,12 +48,12 @@ let an event through that it should stop.** The persons themselves are complete,
 |---|---|
 | Kills, power cuts, full and dying disks, databases away: 30 disturbances | **Failed on time.** While ClickHouse was away, 15 requests with events or recordings took over 1 s, the longest 1.3 s. The disk of the test machine was busy; the cause is not proven. The data was complete: 498,300 of 498,300 events, none doubled, no differences, and the 250 recordings that were played were whole. All was visible after 74 s. In v0.1.0 it was 21 s; why is not known |
 | Changes of persons under load, with 1 million persons and 1 million events | **Failed on time**, see [Limits](#known-limits). No event was refused. Of 81,900 accepted events 59 are not there. By their ids all belong to persons that were deleted after these events were sent, so none counts as lost |
-| Requests that Traefik holds while the app is away | **Failed: a real loss.** One address sent 500 requests a second while the app was away for 4 s. After 4 tries each, 1 of 5,000 was lost. With 1 s away none was. The cause is the limit of 500 for one address in the settings for Traefik. It is not new, and a change is planned for v0.1.2 |
-| Server tests | **1,841 ran, 1,839 passed.** `random::queries`: an empty filter in a saved insight was moved without a note. Reported as harmless, since our queries skip it. `a_day_later_nothing_is_left_of_a_project_and_all_of_the_one_beside_it`: very likely a fault of the test, by reading. A changed form of it passed. The 132 tests of `ingest` ran with a corrected test file (`79f3936d`), since the one of this commit did not compile |
+| Requests that Traefik holds while the app is away | **Failed twice: a real loss.** One address sent 500 requests a second while the app was away for 4 s. After 4 tries each, **1 of 5,000 was lost in one run and 34 in another**, all refused with 503. With 1 s away none was, in both runs. Most likely the cause is the limit of 500 for one address in the settings for Traefik. It is not new, and a change is planned for v0.1.2. The second run also showed that nothing is sent to the app twice, and that Traefik goes on with 9 addresses that hold 600 slow connections each: requests of others then took up to 4.6 s. A run between the two stopped early, since Traefik had another certificate after a restart. That was very likely a fault of the test, which is not proven; it did not come again |
+| Server tests | **1,841 ran, 1,839 passed.** `random::queries`: an empty filter in a saved insight was moved without a note. Reported as harmless, since our queries skip it. `a_day_later_nothing_is_left_of_a_project_and_all_of_the_one_beside_it`: very likely a fault of the test, by reading. A changed form of it passed. With the fixes both pass, on a later commit. The 132 tests of `ingest` ran with a corrected test file (`79f3936d`), since the one of this commit did not compile |
 | Check of code style (clippy) | **Red**, for one line in the program for the move. It says nothing about how it works |
-| The check of the scripts for install | Could not run, a tool was missing on the machine. **OPEN:** the repeat |
+| The check of the scripts for install | Could not run at first, since a tool was missing on the machine. Passed when repeated |
 
-The fixes for the empty filter, the style and the test of the deleted project are written and not in v0.1.1.
+The fixes for the empty filter, the style and the test of the deleted project are on `master` (`379336d8`) and passed there. **They are not in v0.1.1.**
 
 ## What passed
 
@@ -111,7 +111,7 @@ Those of [v0.1.0](release-v0.1.0.md#known-limits) stay, apart from the delay by 
 tried, one call of eight each: setting a property and splitting. The others took 7 to 40 ms. Deleting 1,000 at once took 2.8 and 4.0 s. Most likely they wait for a batch of
 events that reads its persons from the disk; the logs fit this, but do not prove it. Projects whose persons fit into the memory of Postgres should not see it, which was not measured.
 
-**A sender with very many requests can lose some during a long restart.** See [What failed](#what-failed): 500 requests a second from one address, and an app that is away for 4 s. An ordinary restart takes about
+**A sender with very many requests can lose some during a long restart.** See [What failed](#what-failed): 500 requests a second from one address, and an app that is away for 4 s, lost up to 0.7 % of them. An ordinary restart takes about
 a second, and lost nothing in the same test.
 
 **A session can miss events after a hard kill of ClickHouse,** as in [v0.1.0](release-v0.1.0.md#known-limits).
@@ -125,11 +125,11 @@ a second, and lost nothing in the same test.
 | `analytics-amd64.tar.gz` | 109,847,833 bytes | `9997de9da7fe9e05f2105df7038af6334c74d9e82c1106185dac647f35707144` |
 | `analytics-arm64.tar.gz` | 107,637,150 bytes | `411771e6c0672f807f6d336fcc11bb1df3d8a325839820ca8b590e3af3603d49` |
 
-The source is the branch `release-v0.1.1`. There is no tag. Install as in [install.md](install.md), with these files and this branch in the place of those of v0.1.0.
+The source is the branch `release-v0.1.1`. There is no tag. Install as in [install.md](install.md).
 
 ## Still open
 
 - [ ] **OPEN** The four points of [Is it ready for a move?](#is-it-ready-for-a-move). [This page](first-look.md) tries a backup and a restore, and
       [operations.md](operations.md#behind-a-cloudflare-tunnel) says how to look at the address behind a tunnel
-- [ ] **OPEN** The repeats: requests that Traefik holds, the check of the scripts, and one part of the server tests with the fixes
+- [ ] **OPEN** The second crash run, for the pause of 1.3 s
 - [ ] **OPEN** The final number of hours of rented test machines
