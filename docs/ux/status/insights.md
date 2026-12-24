@@ -124,6 +124,8 @@ No migration. Number 0057 stays free.
 ## Likely to break in the round
 
 **Compiler**
+- **`crates/product` needs `ux/settings`:** `activity::changes` and `activity::only_name` in `crates/core/src/activity.rs` are written there. Alone, this branch
+  does not compile, neither the server nor the web app
 - Imports of parts that exist only on other branches: `scene`, `tag-editor`, `bulk-bar`, `filter-bar`, `taxonomic-picker`, `lib/labels`, `lib/list-memory`,
   `lib/shortcuts` (`parts`); `star`, `folders` (`shell`); `discussion` (`settings`); `alert-button`, `subscription-button`, `subscription-actions`, `destination-cell`,
   `alert-form`, `status` (`web`); `chart-notes`, `note-dialog` (`dashboards`); `person-card` (`people`); `recording-dialog` (`replay`)
