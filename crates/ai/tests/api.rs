@@ -279,6 +279,10 @@ async fn traces() {
         )
     };
     assert_eq!(ids(&has("$ai_tools_called", "SEARCH")).await, ["t1"]);
+    // The newest events have enough for the first page, but not for the second one.
+    let long = format!("{}&date_from=-30d&limit=1", has("$ai_trace_id", "T"));
+    assert_eq!(ids(&long).await, ["t2"]);
+    assert_eq!(ids(&format!("{long}&offset=1")).await, ["t1"]);
     // The word is in the event, but in another property.
     assert_eq!(ids(&has("$ai_span_id", "SEARCH")).await, [""; 0]);
     let page = api.get(&format!("ai/traces/?properties={named}")).await;
