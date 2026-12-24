@@ -26,4 +26,4 @@ An assistant that knows only the address `/mcp` lets its user sign in here and c
   places with each request. Never `*`, never more than the person has, and it can make no keys and connect no apps.
   An organisation that allows its members no personal API keys keeps out their apps too.
 - A tool that needs more answers 403 with the scopes to ask for, and the client can ask the person again.
-- A new password by a link disconnects all apps.
+- A new password disconnects all apps, whether it was set by a link or in the settings.

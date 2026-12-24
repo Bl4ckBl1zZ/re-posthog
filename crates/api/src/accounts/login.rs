@@ -1181,7 +1181,6 @@ pub async fn complete_reset(
     // Whoever had the session may have made them, to come back later.
     for query in [
         "DELETE FROM organization_invites WHERE created_by = $1",
-        "DELETE FROM oauth_grants WHERE user_id = $1",
         "DELETE FROM one_time_tokens
          WHERE purpose = 'password_reset' AND (data->>'by')::bigint = $1",
     ] {
@@ -1273,7 +1272,8 @@ pub fn invalid_link() -> ApiError {
     }
 }
 
-/// Ends every session but `keep`, and every link for a new password or address.
+/// Ends every session but `keep`, every link for a new password or address, and every connected
+/// app: whoever had a session could connect one without the password.
 pub async fn set_password(
     own: &mut Own,
     hash: &str,
@@ -1288,6 +1288,10 @@ pub async fn set_password(
         .execute(&mut *own.db)
         .await?;
     end_sessions(&mut own.db, user_id, keep).await?;
+    sqlx::query("DELETE FROM oauth_grants WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *own.db)
+        .await?;
     sqlx::query("DELETE FROM one_time_tokens WHERE user_id = $1 AND purpose = ANY($2)")
         .bind(user_id)
         .bind([PASSWORD_RESET.name, CHANGE_EMAIL.name])

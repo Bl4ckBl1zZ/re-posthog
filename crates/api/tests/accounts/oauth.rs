@@ -564,6 +564,18 @@ async fn revoking_and_a_new_password_end_it() {
     assert_eq!(app.status(&access).await, 401);
 }
 
+/// Whoever had a session could connect an app, which must not outlast it.
+#[tokio::test]
+async fn a_password_changed_in_the_settings_ends_it() {
+    let app = connected(json!({})).await;
+    let server = &app.server;
+    let body = json!({"password": format!("{PASSWORD} new"), "current_password": PASSWORD});
+    let done = server.call(&app.person.cookie, "PATCH", "/api/users/@me/", body);
+    done.await.expect(200);
+    assert_eq!(app.status(&app.access).await, 401);
+    refresh(server, &app.client, &app.refresh).await.expect(400);
+}
+
 /// What an app may change is checked again when it does, like that of a key.
 #[tokio::test]
 async fn a_change_waits_for_what_disconnects_the_app() {

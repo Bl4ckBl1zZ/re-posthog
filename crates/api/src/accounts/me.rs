@@ -193,7 +193,8 @@ pub async fn get_me(
 #[derive(Deserialize, ToSchema)]
 pub struct UpdateUser {
     name: Option<String>,
-    /// The new password. Needs `current_password`, and ends all other sessions.
+    /// The new password. Needs `current_password`, ends all other sessions, and disconnects all
+    /// apps.
     password: Option<String>,
     current_password: Option<String>,
     set_current_organization: Option<Uuid>,
