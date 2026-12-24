@@ -157,6 +157,13 @@ async fn access() {
     let person = format!("persons/{}", api.uuid("p"));
     let property = json!({"key": "a", "value": 2});
     let rename = json!([{"group_type_index": 0, "name_singular": "Company"}]);
+    sqlx::query(
+        "INSERT INTO group_types (project_id, type_index, group_type) VALUES ($1, 0, 'company')",
+    )
+    .bind(setup.teams[0].project_id)
+    .execute(&setup.context.postgres)
+    .await
+    .unwrap();
     // The last one deletes the person.
     let calls = [
         (false, get("persons"), 200),
@@ -202,6 +209,11 @@ async fn access() {
                 json!({"key": "a", "value": 1}),
             ),
             200,
+        ),
+        (
+            true,
+            post("groups", json!({"group_type_index": 0, "group_key": "new"})),
+            201,
         ),
         (
             true,
@@ -865,6 +877,30 @@ async fn group_properties_by_hand() {
         (set(which, json!({"key": "", "value": 1})), 400),
         (set(which, large), 400),
         (unset(json!({})), 400),
+    ] {
+        assert_eq!(api.call(call).await.0, status);
+    }
+    sqlx::query(
+        "INSERT INTO group_types (project_id, type_index, group_type) VALUES ($1, 1, 'company')",
+    )
+    .bind(setup.teams[0].project_id)
+    .execute(&setup.context.postgres)
+    .await
+    .unwrap();
+    let new = |index: i64, key: &str, properties: Value| {
+        let group = json!({"group_type_index": index, "group_key": key,
+            "group_properties": properties});
+        post("groups", group)
+    };
+    let (status, group) = api.call(new(1, "new", json!({"name": "New"}))).await;
+    assert_eq!((status, &group["group_key"]), (201, &json!("new")));
+    assert_eq!(group["group_properties"], json!({"name": "New"}));
+    for (call, status) in [
+        (new(1, "acme", json!({})), 409),
+        (new(3, "acme", json!({})), 400),
+        (new(-1, "acme", json!({})), 400),
+        (new(1, " ", json!({})), 400),
+        (new(1, "large", json!({"a": "x".repeat(700_000)})), 400),
     ] {
         assert_eq!(api.call(call).await.0, status);
     }

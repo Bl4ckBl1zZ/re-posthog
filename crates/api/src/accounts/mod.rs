@@ -318,7 +318,7 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(comments::list, comments::create),
         routes!(comments::count),
         routes!(comments::items),
-        routes!(comments::update),
+        routes!(comments::read, comments::update),
         routes!(comments::complete),
         routes!(comments::reopen),
         routes!(comments::react),
