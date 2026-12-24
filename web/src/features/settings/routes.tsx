@@ -88,6 +88,12 @@ const apiKeys = createRoute({
   component: lazyRouteComponent(() => import('./keys-pages'), 'ApiKeysPage'),
 })
 
+const connectedApps = createRoute({
+  getParentRoute: () => layout,
+  path: 'connected-apps',
+  component: lazyRouteComponent(() => import('@/features/oauth/apps-page'), 'ConnectedAppsPage'),
+})
+
 export const routes = [
   layout.addChildren([
     index,
@@ -105,6 +111,7 @@ export const routes = [
     account,
     security,
     apiKeys,
+    connectedApps,
   ]),
 ] as const
 

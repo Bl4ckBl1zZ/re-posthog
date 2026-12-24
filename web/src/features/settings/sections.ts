@@ -88,4 +88,10 @@ export const SECTIONS: Section[] = [
     to: '/project/$teamId/settings/api-keys',
     keywords: 'token rest scopes',
   },
+  {
+    group: 'You',
+    label: 'Connected apps',
+    to: '/project/$teamId/settings/connected-apps',
+    keywords: 'oauth mcp assistant claude cursor codex chatgpt revoke',
+  },
 ]
