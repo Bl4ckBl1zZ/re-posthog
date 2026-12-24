@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 
 use crate::dates::Clock;
 use crate::filters::{Rules, Scope, properties, unplaced};
-use crate::hogql::ast::{Call, Column, CompareOp, Expr, ExprKind, Query};
+use crate::hogql::ast::{Call, Column, CompareOp, Expr, ExprKind, OrderBy, Query};
 use crate::hogql::build::*;
 use crate::hogql::error::{Error, Result, Span};
 use crate::hogql::{is_aggregate, parse_expr, parse_order_by};
@@ -65,7 +65,7 @@ pub(crate) struct Plan {
     shapes: Vec<Shape>,
 }
 
-fn wrong(field: &str, text: &str, error: &Error) -> Error {
+pub(crate) fn wrong(field: &str, text: &str, error: &Error) -> Error {
     Error {
         message: format!("In `{field}`, `{text}`: {}", error.message),
         span: Span::default(),
@@ -74,7 +74,7 @@ fn wrong(field: &str, text: &str, error: &Error) -> Error {
 }
 
 /// `count() -- Total` has a title after the dashes.
-fn code(column: &str) -> &str {
+pub(crate) fn code(column: &str) -> &str {
     column.split("--").next().unwrap_or_default().trim()
 }
 
@@ -92,8 +92,21 @@ pub(crate) fn has_aggregate(expr: &Expr) -> bool {
     found
 }
 
+/// One of `orderBy`: an expression, perhaps with a title, and a direction.
+pub(crate) fn ordered(text: &str) -> Result<OrderBy> {
+    parse_order_by(&match text.split_once("--") {
+        // The direction comes after the title.
+        Some((code, title)) => {
+            let descending = title.trim_end().to_ascii_uppercase().ends_with(" DESC");
+            format!("{code} {}", if descending { "DESC" } else { "" })
+        }
+        None => text.to_owned(),
+    })
+    .map_err(|error| wrong("orderBy", text, &error))
+}
+
 /// The time in a [`boundary`].
-fn time_of(text: &str, clock: &Clock) -> Result<DateTime<Utc>> {
+pub(crate) fn time_of(text: &str, clock: &Clock) -> Result<DateTime<Utc>> {
     let time = text.split_once('|').map_or(text, |(time, _)| time);
     let bad = || Error::new(format!("`{text}` is not a date."), Span::default());
     let (parsed, _) = clock.parse(time).ok_or_else(bad)?;
@@ -230,15 +243,7 @@ impl EventsQuery {
         let mut order_by = Vec::new();
         if let Some(texts) = &self.order_by {
             for text in texts {
-                let mut order = parse_order_by(&match text.split_once("--") {
-                    // The direction comes after the title.
-                    Some((code, title)) => {
-                        let descending = title.trim_end().to_ascii_uppercase().ends_with(" DESC");
-                        format!("{code} {}", if descending { "DESC" } else { "" })
-                    }
-                    None => text.clone(),
-                })
-                .map_err(|error| wrong("orderBy", text, &error))?;
+                let mut order = ordered(text)?;
                 if matches!(&order.expr.kind, ExprKind::Field(chain) if chain == &["person_display_name"])
                 {
                     order.expr = person_name();

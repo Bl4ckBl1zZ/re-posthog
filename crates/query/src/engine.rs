@@ -40,6 +40,7 @@ use crate::hogql::{
 use crate::insights::{CompareInput, Insight, laid_over};
 use crate::newest::{Found, Newest};
 use crate::queue::{Need, Queue, Slot, Who};
+use crate::sessions_query::SessionsQuery;
 use crate::traces;
 use crate::web;
 use crate::work::aside;
@@ -1286,6 +1287,58 @@ impl Engine {
             more: Default::default(),
         })
     }
+
+    async fn sessions(&self, target: &Target, node: &Value) -> Result<QueryResponse, ApiError> {
+        let node: SessionsQuery = read("query", node)?;
+        let own = target.clone();
+        let made = aside(move || {
+            let plan = node.plan(&own.team.test_account_filters, &own.rules())?;
+            let options = Options {
+                // The plan has its own, with one row more.
+                max_limit: u64::from(plan.limit) + 1,
+                ..Options::default()
+            };
+            let compiled = compile(&plan.query, &own.environment, &options)?;
+            Ok::<_, QueryError>((plan, compiled))
+        });
+        let author = |error: QueryError| error.for_author("");
+        let (plan, compiled) = made.await.map_err(author)?;
+        let answer = self.answer(target, compiled, Limits::default(), Duration::ZERO);
+        let answer = answer.await.map_err(author)?;
+        let (mut rows, mut types) = (answer.rows.rows, answer.rows.types);
+        let has_more = rows.len() > plan.limit as usize;
+        rows.truncate(plan.limit as usize);
+        let later = plan
+            .from_events(&rows)
+            .map_err(|error| author(error.into()))?;
+        let (mut found, mut found_types) = (vec![], vec![]);
+        if let Some(query) = later {
+            let own = target.clone();
+            let options = Options {
+                max_limit: u64::from(plan.limit),
+                ..Options::default()
+            };
+            let compiled = aside(move || {
+                let compiled = compile(&query, &own.environment, &options)?;
+                Ok::<_, QueryError>(compiled)
+            });
+            let compiled = compiled.await.map_err(author)?;
+            let later = self.answer(target, compiled, Limits::default(), Duration::ZERO);
+            let later = later.await.map_err(author)?;
+            (found, found_types) = (later.rows.rows, later.rows.types);
+        }
+        plan.fill(&mut rows, found);
+        plan.fill_types(&mut types, &found_types);
+        Ok(QueryResponse {
+            results: rows.into_iter().map(Value::Array).collect(),
+            columns: Some(plan.columns),
+            types: Some(types),
+            has_more,
+            is_cached: false,
+            calculated_at: answer.calculated_at,
+            more: Default::default(),
+        })
+    }
 }
 
 #[async_trait]
@@ -1331,6 +1384,7 @@ impl QueryEngine for Engine {
             "FunnelCorrelationQuery" => insight.correlation(&laid_under(node, &request)?).await,
             "HogQLQuery" => self.hogql(&target, node, &request).await,
             "EventsQuery" => self.events(&target, node).await,
+            "SessionsQuery" => self.sessions(&target, node).await,
             kind if traces::KINDS.contains(&kind) => {
                 traces::run(self, &target, &laid_over(node, &request)?, &request).await
             }
