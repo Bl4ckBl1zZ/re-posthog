@@ -8030,7 +8030,7 @@ export interface components {
             name?: string | null;
             /**
              * @description A `HogQLQuery` with a column `person_id` or `distinct_id`, or an `ActorsQuery`. Its
-             *     persons are added to the new static cohort.
+             *     persons are added to the new static cohort, or to the static cohort that is changed.
              */
             query?: Record<string, never> | null;
         };

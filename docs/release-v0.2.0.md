@@ -1,6 +1,6 @@
 # Report on v0.2.0
 
-**The images of v0.2.0 are not built yet.** The server was compiled and [tested](#tests-of-the-server). What is still missing is marked as **OPEN** on this page.
+**The image for ARM64 is built, that for x86-64 is not.** See [the files](#the-files). The server was compiled and [tested](#tests-of-the-server). What is still missing is marked as **OPEN** on this page.
 
 This page says what is new since [v0.1.1](release-v0.1.1.md), what changes for programs that use the API, and what is not known. What still works in another way than in PostHog is in
 [differences.md](differences.md).
@@ -156,13 +156,26 @@ These have not run on v0.2.0:
 | Suite | Last result |
 |---|---|
 | Compiling, types and style of the web app | See the [status of the web app](ux/status/integration.md) |
-| Release images, and everything on ARM | Never |
+| The image for x86-64, and anything on a real ARM server | Never. The image for ARM64 passed its tests under emulation |
 | Long runs: a month of load, the budget of memory and CPU with 15 million events, `soak`, a million persons | On v0.1.1 or before, see [there](release-v0.1.1.md) |
 | Moving a whole project from PostHog | On v0.1.1 |
 | Tests of the web app and of its pages in a browser | On v0.1.1. About half of the tests of the web app are new or were rewritten |
 | Tests in a browser on a real server | On v0.1.1: 106 of 106. Many were rewritten for the new pages, only by reading |
 | An assistant that signs in to `/mcp` | Never |
 | All pictures of the pages | Must be taken again |
+
+## The files
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `analytics-arm64.tar.gz` | 111,934,070 bytes | `f82b32ad1fd5027d0d7a9d01f14cfe9519120ec9c9143e548a291ee3f9d4b948` |
+| `analytics-amd64.tar.gz` | **OPEN** | Not built |
+
+It was built from `384f107f4b1271a59acb44c8a552510d349ab0c1`, and says so when asked for its commit. As in v0.1.1, the version it reports is still `0.1.0`, so look at the commit.
+
+**`deploy/compose.yml` is the same as in the branch `release-v0.1.1`**, and no setting is new. An installation from there changes only two things: the branch or commit
+that it gets its files from, and `ANALYTICS_IMAGE`. If it still has the file of `f542c19f`, the labels for Traefik change too: 1,500 waiting requests of one address and not 500, 29 tries and not 40,
+no `retry.timeout`, and `noop@internal` for refusals.
 
 ## Known limits
 
@@ -183,4 +196,4 @@ Those of [v0.1.1](release-v0.1.1.md#known-limits) stay. In addition:
 ## Still open
 
 - **OPEN:** the results of the web app, and new pictures
-- **OPEN:** the images, their sizes and SHA-256, and the commit
+- **OPEN:** the image for x86-64, and a tag. The file for ARM64 is in a draft of a release on GitHub, which only members of the repository see
