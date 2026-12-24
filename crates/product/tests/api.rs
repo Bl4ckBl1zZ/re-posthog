@@ -221,6 +221,21 @@ async fn insights_are_saved_found_and_changed() {
 }
 
 #[tokio::test]
+async fn insights_of_alerts_on_logs_can_be_left_out() {
+    let api = Api::start().await;
+    api.insight("Mine").await;
+    let body = json!({"name": "Errors", "description": "Made for an alert on logs.", "query": trends()});
+    api.ok("POST", "insights/", body).await;
+    let all = api.ok("GET", "insights/", Value::Null).await;
+    assert_eq!(all["count"], 2);
+    let own = api
+        .ok("GET", "insights/?hide_log_alerts=true", Value::Null)
+        .await;
+    assert_eq!(own["count"], 1);
+    assert_eq!(own["results"][0]["name"], "Mine");
+}
+
+#[tokio::test]
 async fn bad_input_and_strangers() {
     let api = Api::start().await;
     let insight = api.insight("Mine").await;

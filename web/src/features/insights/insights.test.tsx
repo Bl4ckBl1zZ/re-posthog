@@ -61,6 +61,16 @@ test('finds, filters and stars insights', async () => {
   expect(await screen.findByText('No insight fits')).toBeTruthy()
 })
 
+test('insights that belong to an alert on logs are not in the list', async () => {
+  const { world } = renderApp('/project/1/insights', (start) => {
+    insights(start).items[2]!.description = 'Made for an alert on logs.'
+  })
+  expect(await screen.findByText('Visits per day')).toBeTruthy()
+  expect(screen.queryByText('Who comes back')).toBeNull()
+  const asked = world.requests.find(({ path }) => path === '/api/projects/1/insights/')
+  expect(new URLSearchParams(asked?.query).get('hide_log_alerts')).toBe('true')
+})
+
 test('the list has tabs, filters and an order in its address', async () => {
   const { world, user, router } = renderApp('/project/1/insights', (start) => {
     insights(start).items[3]!.created_by = { id: 9, first_name: 'Kim Sample', email: 'kim@example.com' }

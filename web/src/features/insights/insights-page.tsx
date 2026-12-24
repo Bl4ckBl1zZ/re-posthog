@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { ChartLine, ChevronLeft, ChevronRight, Copy, Eye, Heart, Pencil, TextCursorInput, Trash2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { useCurrentProject, useTeamId } from '@/app/session'
@@ -21,7 +21,7 @@ import { History } from '@/features/discussion'
 import { membersQuery } from '@/features/settings/api'
 import { formatNumber, plural } from '@/lib/format'
 import { useListMemory } from '@/lib/list-memory'
-import { useSettled } from '@/lib/use-settled'
+import { useSearchText } from '@/lib/search-text'
 
 import { AlertsTab } from './alerts-tab'
 import { createInsight, type Insight, type InsightChanges, insightsQuery, PAGE_SIZE, updateInsight } from './api'
@@ -85,19 +85,7 @@ function List({ isMine }: { isMine: boolean }) {
     navigate: (next) => void navigate({ to: '.', search: next, replace: true }),
     keep: ['search', 'type', 'favorited', 'tags', 'created_by', 'order'],
   })
-  const [text, setText] = useState(search.search ?? '')
-  // From the memory of the list, or Back.
-  const [from, setFrom] = useState(search.search)
-  if (search.search !== from) {
-    setFrom(search.search)
-    if ((search.search ?? '') !== text.trim()) setText(search.search ?? '')
-  }
-  const settled = useSettled(text.trim())
-  useEffect(() => {
-    // Only what somebody typed changes the address, not what came from it.
-    if (settled !== (from ?? '').trim()) void navigate({ to: '.', search: (before) => ({ ...before, search: settled || undefined, page: undefined }), replace: true })
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- see above
-  }, [settled])
+  const [text, setText] = useSearchText(search.search, (next) => set({ search: next }))
 
   const page = Math.max(1, Math.floor(search.page ?? 1))
   const list = useQuery(insightsQuery(teamId, { ...search, mine: isMine }, page))

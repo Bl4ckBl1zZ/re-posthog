@@ -31,7 +31,7 @@ compiler and of the tests is that of the round.
 | 29, action from an event | done | "Save as action" and "Split events" below the series |
 | 30, test users | done | Remembered during the visit, a gear, locked without rules |
 | 31, chips | done | `FilterBar` of `parts`, also in retention |
-| 32, "Refresh values" | **not** | The list of values is `components/property-filter/value-editor.tsx`, which belongs to `parts`. See below |
+| 32, "Refresh values" | done | By `parts`, in the list of values |
 | 33, more breakdowns | done | Session, SQL, elements, flags |
 | 34, settings of a breakdown | done | Bins, normalised and cleaned paths, "Other" |
 | 35, more values | done | A line below the chart that raises the limit |
@@ -81,7 +81,7 @@ compiler and of the tests is that of the round.
 | 91, edit an SQL insight | done | Leads to the full editor |
 | 95, looks of SQL charts | partly | The charts can draw them: borders of the axes, forms of dates, total row, total of a pie. The SQL page uses them only after [the patch](insights-sql-chart.patch) |
 
-Of entries 1 to 79, 10 belong to `parts`. Of the other 69, 68 are done and 1 is not (32). 91 is done, 95 is partly done.
+Of entries 1 to 79, 10 belong to `parts`. Of the other 69, all are done, 32 by `parts`. 91 is done, 95 is partly done.
 
 ## Compared with PostHog's layout
 
@@ -100,7 +100,8 @@ Actions for notebooks, endpoints, metrics and Terraform are not offered: these p
 ## Wanted from others
 
 - **sql, after merging:** `git apply docs/ux/status/insights-sql-chart.patch`. It changes `features/sql/looks.ts` and `sql-chart.tsx`.
-- **parts:** "Refresh values" in the list of values (32). `BreakdownType` without `element`.
+- **logs:** keep the description "Made for an alert on logs." of such insights as it is, since the server finds them by it (`FOR_LOG_ALERT` in
+  `crates/product/src/insights.rs`). Somebody who changes the description brings the insight back into the list.
 - **shell:** `s q l` for SQL, if it should be exactly as in PostHog. This lane adds no key of its own for it.
 - **settings:** the fake server always has empty `test_account_filters`; a second environment with rules would make tests shorter.
 - **dashboards:** nothing. `noteSlot`, `onZoom`, `ChartExportsSlot` and `links` of `InsightResult` exist as they are used in `insight-tile.tsx`.
@@ -109,6 +110,7 @@ Actions for notebooks, endpoints, metrics and Terraform are not offered: these p
 ## Changes of the API
 
 - `POST query/`: kind `InsightSqlQuery` gives an insight as SQL
+- `GET insights/?hide_log_alerts=true`: without insights made only for an alert on logs. The list of the app asks for it; without it nothing changes
 - `activity_log/` of insights: the values before and after a change, and not only the names of fields
 
 No migration. Number 0057 stays free.
@@ -126,7 +128,7 @@ No migration. Number 0057 stays free.
 **Compiler**
 - **`crates/product` needs `ux/settings`:** `activity::changes` and `activity::only_name` in `crates/core/src/activity.rs` are written there. Alone, this branch
   does not compile, neither the server nor the web app
-- Imports of parts that exist only on other branches: `scene`, `tag-editor`, `bulk-bar`, `filter-bar`, `taxonomic-picker`, `lib/labels`, `lib/list-memory`,
+- Imports of parts that exist only on other branches: `scene`, `tag-editor`, `bulk-bar`, `filter-bar`, `taxonomic-picker`, `lib/labels`, `lib/list-memory`, `lib/search-text`,
   `lib/shortcuts` (`parts`); `star`, `folders` (`shell`); `discussion` (`settings`); `alert-button`, `subscription-button`, `subscription-actions`, `destination-cell`,
   `alert-form`, `status` (`web`); `chart-notes`, `note-dialog` (`dashboards`); `person-card` (`people`); `recording-dialog` (`replay`)
 - Optional props under `exactOptionalPropertyTypes`, and `navigate` with a computed address

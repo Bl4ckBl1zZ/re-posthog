@@ -112,9 +112,14 @@ struct ListQuery {
     /// Changed after this date.
     date_from: Option<String>,
     date_to: Option<String>,
+    /// Without insights that were made only for an alert on logs.
+    hide_log_alerts: Option<String>,
     /// A column, with `-` for the reverse order.
     order: Option<String>,
 }
+
+/// What the page of logs writes as the description of an insight that belongs to an alert there.
+const FOR_LOG_ALERT: &str = "Made for an alert on logs.";
 
 /// For parameters that are on by being there.
 fn is_on(value: Option<&String>) -> bool {
@@ -221,6 +226,7 @@ async fn list(
             AND ($11::bigint[] IS NULL OR NOT EXISTS (SELECT FROM unnest($11) wanted
                 WHERE NOT EXISTS (SELECT FROM dashboard_tiles t
                     WHERE t.dashboard_id = wanted AND t.insight_id = i.id)))
+            AND (NOT $14 OR i.description IS DISTINCT FROM $15)
          ORDER BY {order}, i.id DESC LIMIT $12 OFFSET $13",
         insight_json!()
     );
@@ -243,6 +249,8 @@ async fn list(
         .bind(dashboards)
         .bind(window.limit)
         .bind(window.offset)
+        .bind(is_on(query.hide_log_alerts.as_ref()))
+        .bind(FOR_LOG_ALERT)
         .fetch_all(&context.postgres)
         .await?;
     let count = rows.first().map_or(window.offset, |(_, count)| *count);

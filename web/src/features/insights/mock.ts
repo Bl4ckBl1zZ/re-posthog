@@ -178,6 +178,7 @@ export const mock: MockFeature = (world) => {
       const textOf = (item: Insight) => (key === 'created_by' ? (item.created_by?.first_name ?? '') : (item[key] ?? ''))
       const found = state.items
         .filter((item) => !item.deleted)
+        .filter(({ description }) => !query.get('hide_log_alerts') || description !== 'Made for an alert on logs.')
         .filter(({ name, description }) => `${name} ${description}`.toLowerCase().includes(search))
         .filter((item) => !query.get('insight') || typeOf(item.query) === query.get('insight'))
         .filter(({ favorited }) => !query.get('favorited') || favorited)

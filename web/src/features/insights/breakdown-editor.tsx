@@ -14,10 +14,13 @@ import { type InsightQuery, isInsightQuery, without } from './query'
 
 const GROUPS: TaxonomicGroup[] = ['event_properties', 'person_properties', 'group_properties', 'session_properties', 'feature_flags', 'event_metadata', 'elements', 'sql']
 
-/** What a picked entry is as a breakdown. The server also knows elements, which our type of a breakdown leaves out. */
+/** The server splits by the text, address and tag of an element, but not by its selector. */
+export const canBreakDown = ({ group, value }: TaxonomicItem) => group !== 'elements' || value !== 'selector'
+
+/** What a picked entry is as a breakdown. */
 export function toBreakdown({ group, value, groupTypeIndex }: TaxonomicItem): Breakdown | null {
   const property = String(value)
-  const of = (type: string): Breakdown => ({ property, type: type as BreakdownType })
+  const of = (type: BreakdownType): Breakdown => ({ property, type })
   switch (group) {
     case 'event_properties':
       return of('event')
@@ -123,6 +126,7 @@ export function BreakdownEditor({ teamId, query, onChange, eventNames }: Breakdo
         <TaxonomicPicker
           groups={groups}
           eventNames={eventNames}
+          accept={canBreakDown}
           placeholder={cohorts.length > 0 ? 'Find a cohort' : 'Find a property'}
           onPick={add}
           trigger={
@@ -206,6 +210,7 @@ function BreakdownMenu({ teamId, item, groups, eventNames, canCleanPaths, filter
         <TaxonomicPicker
           groups={groups}
           eventNames={eventNames}
+          accept={canBreakDown}
           value={{ group: GROUP_OF[type] ?? 'event_properties', name, value: property, ...(group !== undefined && { groupTypeIndex: group }) }}
           onPick={(picked) => {
             const next = toBreakdown(picked)

@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 
 import type { PathsLink } from '@/charts'
 
-import { toBreakdown } from './breakdown-editor'
+import { canBreakDown, toBreakdown } from './breakdown-editor'
 import { withTags } from './bulk'
 import { pointsAtOwnThings } from './copy-to-project'
 import { type DetailColumn, detailsData, sortDetails } from './details-table'
@@ -167,6 +167,10 @@ test('what is picked becomes a breakdown', () => {
   expect(toBreakdown({ ...item, group: 'group_properties', groupTypeIndex: 2 })).toEqual({ property: 'plan', type: 'group', group_type_index: 2 })
   expect(toBreakdown({ ...item, group: 'feature_flags' })).toEqual({ property: '$feature/plan', type: 'event' })
   expect(toBreakdown({ ...item, group: 'actions' })).toBeNull()
+  expect(toBreakdown({ ...item, value: 'text', group: 'elements' })).toEqual({ property: 'text', type: 'element' })
+  // The server cannot split by it.
+  expect(canBreakDown({ ...item, value: 'selector', group: 'elements' })).toBe(false)
+  expect(canBreakDown({ ...item, value: 'selector', group: 'event_properties' })).toBe(true)
 })
 
 test('tags are added to those that are there', () => {

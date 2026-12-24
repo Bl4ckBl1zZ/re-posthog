@@ -66,6 +66,8 @@ export const PAGE_SIZE = 30
 export const insightsQuery = (teamId: number, { search, type, favorited, mine, tags, created_by, order }: InsightFilter, page: number) => {
   const query = {
     saved: true,
+    // They are on the page of logs, and go with their alert.
+    hide_log_alerts: true,
     limit: PAGE_SIZE,
     offset: page > 1 ? (page - 1) * PAGE_SIZE : undefined,
     order: order ?? '-last_modified_at',
