@@ -6,7 +6,7 @@ of memory for the build, and `qemu` in `binfmt_misc` to start the image of the o
 
     tools/release                      # builds and tests analytics:amd64 and analytics:arm64
     tools/release arm64                # only one
-    tools/release --push ghcr.io/bl4ckbl1zz/re-posthog:v0.1.1
+    tools/release --push ghcr.io/bl4ckbl1zz/re-posthog:v0.2.0
 
 On the machine for development, in a slot:
 
