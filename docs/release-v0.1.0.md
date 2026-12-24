@@ -422,6 +422,11 @@ disk of the test machine is likely, but not proven.
 settings of the [install page](install.md#2-reverse-proxy) they lost none, with others up to 50 events in a test. An event that a browser sends in the moment its page is closed
 is sent only once, and can be lost if the app is killed just then. [Numbers](operations.md#events-during-an-update-or-a-restart).
 
+**A session can miss events after a hard kill of ClickHouse.** If ClickHouse is killed in the very moment in which it stores a batch, a session can miss events of
+that batch, although the events themselves are there. A daily check repairs this for events of the last three days. For events with an older date the session stays wrong until all sessions are made
+again with `docker compose exec app /analytics sessions rebuild`, or until a migration ends. v0.1.1 will have the same limit. Planned for later: the daily check goes by the time at which an
+event was stored, and so covers these too.
+
 **An event stored twice, once.** In a flood in an earlier version, an event that was sent again across midnight UTC was stored
 on both days. The cause is not confirmed.
 
