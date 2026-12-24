@@ -14,6 +14,7 @@ import { formatNumber } from '@/lib/format'
 
 import { toSearch } from './actions'
 import { type Operation, operationsQuery, type TracesFilter } from './api'
+import { CompareFlames } from './compare-flames'
 import { Segmented } from './controls'
 import { formatNanos } from './format'
 
@@ -173,6 +174,7 @@ export function OperationsCompare({ filter, baseline }: { filter: TracesFilter; 
   const now = useQuery(operationsQuery(teamId, filter))
   const before = useQuery(operationsQuery(teamId, { ...filter, dateRange: baseline }))
   const [shown, setShown] = useState<Verdict | 'all'>('all')
+  const [opened, setOpened] = useState<{ service: string; name: string } | null>(null)
   const [sort, setSort] = useState<Sort | undefined>({ column: 'change', descending: true })
   const error = now.error ?? before.error
   const all = now.data && before.data && compareOperations(now.data.results, before.data.results)
@@ -262,12 +264,14 @@ export function OperationsCompare({ filter, baseline }: { filter: TracesFilter; 
           columns={columns}
           rows={sort?.column === 'change' ? sorted : sortBy(rows, columns, sort)}
           rowKey={({ key }) => key}
+          onRowClick={(row) => setOpened({ service: of(row).service_name, name: of(row).name })}
           sort={sort}
           onSortChange={setSort}
           height="100%"
           empty={<EmptyState title="No operations found">None changed like this between the two times.</EmptyState>}
         />
       </div>
+      {opened && <CompareFlames operation={opened} filter={filter} baseline={baseline} onClose={() => setOpened(null)} />}
     </div>
   )
 }
