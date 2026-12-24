@@ -82,11 +82,14 @@ async function samples(): Promise<Record<string, unknown>> {
   const questions = [{ type: "open", question: "What is missing?" }];
   const survey = await api("POST", `${at}/surveys`, { name, type: "popover", questions });
   const metric = { kind: "ExperimentMetric", uuid: "00000000-0000-4000-8000-0000000000aa", metric_type: "mean", source: { kind: "EventsNode", event: "mcp_test" } };
-  const experiment = await api("POST", `${at}/experiments/`, { name, feature_flag_key: `${name}-experiment`, metrics: [metric] });
-  const playlist = await api("POST", `${at}/session_recordings/playlists/`, { name, filters: {} });
-  const template = await api("POST", `${at}/dashboard_templates/`, { template_name: name, dashboard_description: "x", tiles: [], variables: [], tags: [] });
+  // Without one of these, only its own tools have nothing to show.
+  const attempt = (path: string, body: Json) =>
+    api("POST", `${at}/${path}`, body).catch((error: Error): Json => (console.log(`no sample: ${error.message}`), {}));
+  const experiment = await attempt("experiments/", { allow_unknown_events: true, name, feature_flag_key: `${name}-experiment`, metrics: [metric] });
+  const playlist = await attempt("session_recordings/playlists/", { name, filters: {} });
+  const template = await attempt("dashboard_templates/", { template_name: name, dashboard_description: "x", tiles: [], variables: [], tags: [] });
   // A trend with enough values for a detector.
-  const daily = await api("POST", `${at}/insights/`, { name: `${name}-daily`, query: { ...query, source: { ...query.source, interval: "day", dateRange: { date_from: "-60d" } } } });
+  const daily = await attempt("insights/", { name: `${name}-daily`, query: { ...query, source: { ...query.source, interval: "day", dateRange: { date_from: "-60d" } } } });
   // The event can take a moment.
   let person: Json | undefined;
   for (let tries = 0; !person && tries < 60; tries += 1) {
