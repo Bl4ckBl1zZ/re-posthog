@@ -573,7 +573,7 @@ pub async fn copy(history: &History<'_>) -> Result<Section> {
             let next = Pass {
                 number: old.number + 1,
                 left_out: names.clone(),
-                since: Some(old.watermark).filter(|_| !is_less),
+                since: (!is_less).then_some(old.watermark),
                 watermark: String::new(),
                 again: again(history).await?,
             };
