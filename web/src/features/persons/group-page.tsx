@@ -158,7 +158,8 @@ function Loaded({ group }: { group: Group }) {
                 onChange={(next) => void navigate({ search: (before) => ({ ...before, ...next }) })}
                 scope={{ fixedProperties: [own] }}
                 scopeSql={[`$group_${index} = ${quote(key)}`]}
-                replay={{ properties: [own] }}
+                // As in the tab of the recordings.
+                replay={{ properties: [{ type: 'event_metadata', key: `$group_${index}`, operator: 'exact', value: [key] }] }}
               />
             ),
           },

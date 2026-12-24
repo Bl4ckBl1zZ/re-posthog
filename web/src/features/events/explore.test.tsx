@@ -77,6 +77,12 @@ test('writes the query as SQL, or says that it cannot', () => {
   expect(toSql(filters, ['event', 'properties.$lib'])).toBe(
     ['SELECT', '  event,', '  properties.$lib AS Library', 'FROM events', "WHERE timestamp >= now() - INTERVAL 7 DAY", "  AND event = 'it\\'s'", "  AND toString(properties.plan) IN ('pro')", 'ORDER BY timestamp DESC', 'LIMIT 100'].join('\n'),
   )
+  const plain = { ...filters, event: null, properties: [] }
+  expect(toSql(plain, ['event', 'count()'])).toBe("SELECT\n  event,\n  count() AS Count\nFROM events\nWHERE timestamp >= now() - INTERVAL 7 DAY\nGROUP BY event\nLIMIT 100")
+  expect(toSql({ ...plain, sort: 'count()' }, ['event', 'count()'])).toContain('GROUP BY event\nORDER BY count() DESC')
+  // Only `EventsQuery` knows this name.
+  expect(toSql(plain, DEFAULT_COLUMNS)).toContain('coalesce(person.properties.email, person.properties.name, distinct_id) AS Person')
+  expect(toSql(plain, DEFAULT_COLUMNS)).not.toContain('person_display_name')
   expect(toSql({ ...filters, withoutTests: true }, ['event'])).toBeNull()
   expect(toSql({ ...filters, properties: [{ type: 'cohort', key: 'id', operator: 'in', value: 5 }] }, ['event'])).toBeNull()
 })

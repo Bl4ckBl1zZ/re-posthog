@@ -42,7 +42,7 @@ export function toStreamFilter(filters: readonly PropertyFilter[]): string {
   return values.length > 0 ? JSON.stringify(Object.fromEntries(values)) : ''
 }
 
-/** Someone is there if they sent something in the last five minutes, and a recording if it got something. */
+/** Someone is there if they sent something in the last five minutes. */
 function useOnline(teamId: number): number | undefined {
   return useQuery({
     queryKey: ['live-users', teamId],

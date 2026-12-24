@@ -57,7 +57,7 @@ of `data`, see below.
 | Live | No count of recordings that run now |
 | Persons | "Export all persons as CSV" is an entry of its own: files of the browser end at 10,000 rows, this one does not |
 | Person | "Merge" and the tabs "Related groups" and "Distinct IDs" as before. No feed, no notes |
-| Groups | The picker of filters also offers properties of other types of groups: `FilterBar` cannot leave some out |
+| Groups | The picker of columns offers only its own properties, but the one of filters also offers properties of other types of groups: `FilterBar` cannot leave some out |
 | Group | The overview has two fixed cards: there are no measures of usage to choose. Search in its properties is in the tab "Properties" |
 
 ## Wanted from others
@@ -90,7 +90,7 @@ of `data`, see below.
 
 ## Rows of `docs/differences.md`
 
-- Go, as far as they are there: no list of all sessions; recordings stay when a person is deleted; the list of persons cannot be sorted; no saved views.
+- None goes: no row says that something was missing on these pages. Line 103 (paths of funnels name no recording, "Open the person") can stay.
 - New: the history of a person or group names properties without values. "Last seen" and related groups look at 90 days. A saved view can only be changed by the one who made it.
   Persons and groups in an order other than the usual one are paged by counting, so one that comes in between can shift a page.
 

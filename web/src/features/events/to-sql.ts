@@ -2,7 +2,7 @@ import type { PropertyFilter } from '@/components/property-filter'
 import { quoteName } from '@/features/sql/node'
 import { DATE_UNITS, isAbsoluteDate, parseRolling } from '@/lib/date-range'
 
-import { codeOf, type EventFilters, titleOf } from './explore'
+import { codeOf, type EventFilters, isAggregate, titleOf } from './explore'
 
 const text = (value: unknown) => `'${String(value).replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`
 const several = (values: readonly unknown[]) => values.map(text).join(', ')
@@ -48,6 +48,9 @@ function conditionOf(filter: PropertyFilter): string | null {
   }
 }
 
+/** The tables have no column with the name of a person, only `EventsQuery` has. */
+const sqlOf = (code: string) => (code === 'person_display_name' ? 'coalesce(person.properties.email, person.properties.name, distinct_id)' : code)
+
 /** The same rows as SQL, to go on with in the editor. Null if a part of the query cannot be written so. */
 export function toSql(filters: EventFilters, columns: readonly string[], scope: readonly string[] = []): string | null {
   // Who is a test user is a setting of the project and not part of the query.
@@ -66,16 +69,21 @@ export function toSql(filters: EventFilters, columns: readonly string[], scope: 
     ...conditions,
   ]
   const select = columns.map((column) => {
-    const code = codeOf(column)
+    const code = sqlOf(codeOf(column))
     return /^[\w$]+$/.test(code) ? code : `${code} AS ${quoteName(titleOf(column))}`
   })
+  const isCounted = columns.some(isAggregate)
   const by = filters.sort === null ? 'timestamp' : codeOf(filters.sort)
+  // Groups of events have a time only if it is one of the columns.
+  const canSort = !isCounted || filters.sort !== null || columns.some((column) => codeOf(column) === 'timestamp')
+  const groups = isCounted ? columns.filter((column) => !isAggregate(column)).map((column) => sqlOf(codeOf(column))) : []
   return [
     'SELECT',
     select.map((column) => `  ${column}`).join(',\n'),
     'FROM events',
     ...(where.length > 0 ? [`WHERE ${where.join('\n  AND ')}`] : []),
-    `ORDER BY ${by} ${filters.ascending ? 'ASC' : 'DESC'}`,
+    ...(groups.length > 0 ? [`GROUP BY ${groups.join(', ')}`] : []),
+    ...(canSort ? [`ORDER BY ${sqlOf(by)} ${filters.ascending ? 'ASC' : 'DESC'}`] : []),
     'LIMIT 100',
   ].join('\n')
 }
