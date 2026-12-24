@@ -317,6 +317,50 @@ async fn entity(asked: &Asked, base: &str, query: &Value) -> Result<Entity, Box<
     }
 }
 
+/// A `RecordingsQuery`, which is the list of recordings here.
+pub(super) async fn recordings(asked: &Asked, team: &str) -> Answer {
+    let path = recordings_path(team, &asked.body["query"]);
+    let answer = asked.get(&path);
+    let answer = answer.await?;
+    Ok(json!({
+        "results": answer["results"],
+        "has_next": !answer["next"].is_null(),
+        "next_cursor": answer["next"],
+    }))
+}
+
+fn recordings_path(team: &str, query: &Value) -> String {
+    let mut path = format!("/api/projects/{team}/session_recordings?");
+    for (theirs, ours) in [
+        ("date_from", "date_from"),
+        ("date_to", "date_to"),
+        ("person_uuid", "person_id"),
+        ("order", "order"),
+        ("order_direction", "direction"),
+        ("after", "after"),
+        ("limit", "limit"),
+        ("filter_test_accounts", "filter_test_accounts"),
+        ("session_ids", "session_ids"),
+        ("properties", "properties"),
+    ] {
+        let value = match &query[theirs] {
+            Value::Null => continue,
+            Value::Array(list) if list.is_empty() => continue,
+            Value::String(text) if theirs == "order_direction" => text.to_lowercase(),
+            Value::String(text) => text.clone(),
+            // Ours has at most 100 on a page.
+            Value::Number(limit) if theirs == "limit" => limit
+                .as_i64()
+                .map_or(100, |limit| limit.clamp(1, 100))
+                .to_string(),
+            other => other.to_string(),
+        };
+        path.push_str(&format!("{ours}={}&", encoded(&value)));
+    }
+    path.truncate(path.len() - 1);
+    path
+}
+
 /// A dashboard with new results of its insights.
 async fn run_insights(asked: &Asked, team: &str, id: &str) -> Answer {
     let mut path = format!("/api/projects/{team}/dashboards/{id}/?refresh=blocking");
@@ -433,6 +477,21 @@ mod tests {
         assert!(text.ends_with("x…|null") && text.len() < 600, "{text}");
         assert!(table(&answer, false).len() > 600);
         assert!(table(&json!({"columns": ["a"], "results": []}), true).contains("no rows"));
+    }
+
+    #[test]
+    fn asks_for_recordings() {
+        let query = json!({"kind": "RecordingsQuery", "order_direction": "DESC", "limit": 500,
+            "session_ids": ["a"], "properties": [], "date_to": null, "person_uuid": "p"});
+        assert_eq!(
+            recordings_path("5", &query),
+            "/api/projects/5/session_recordings?person_id=p&direction=desc&limit=100\
+             &session_ids=%5B%22a%22%5D"
+        );
+        assert_eq!(
+            recordings_path("5", &json!({})),
+            "/api/projects/5/session_recordings"
+        );
     }
 
     #[test]

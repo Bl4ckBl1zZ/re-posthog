@@ -15,7 +15,7 @@ use axum::http::{HeaderMap, Uri};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgExecutor};
 use utoipa::ToSchema;
 use utoipa_axum::router::{OpenApiRouter, UtoipaMethodRouter};
 
@@ -208,7 +208,11 @@ impl Insight {
 }
 
 /// An insight that the environment shows: its own, or one of the project's main one.
-pub async fn insight(pool: &PgPool, team: &Team, id: i64) -> Result<Option<Insight>, ApiError> {
+pub async fn insight(
+    db: impl PgExecutor<'_>,
+    team: &Team,
+    id: i64,
+) -> Result<Option<Insight>, ApiError> {
     const FIND: &str = concat!(
         "SELECT ",
         insight_columns!(),
@@ -218,14 +222,14 @@ pub async fn insight(pool: &PgPool, team: &Team, id: i64) -> Result<Option<Insig
         .bind(id)
         .bind(team.id)
         .bind(team.project_id.0)
-        .fetch_optional(pool);
+        .fetch_optional(db);
     Ok(found.await?)
 }
 
 /// Those of the given users who may see the project, with their addresses. The rules are
 /// those for signing in: a private project, and what the organisation asks of its members.
 pub async fn members(
-    pool: &PgPool,
+    db: impl PgExecutor<'_>,
     team: TeamId,
     users: &[i64],
 ) -> Result<Vec<(i64, String)>, sqlx::Error> {
@@ -247,7 +251,7 @@ pub async fn members(
     )
     .bind(team)
     .bind(users)
-    .fetch_all(pool)
+    .fetch_all(db)
     .await
 }
 

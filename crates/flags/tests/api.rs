@@ -1960,8 +1960,9 @@ async fn changes_of_many() {
     let tags = json!({"ids": ids, "action": "add", "tags": [" New "]});
     let (status, result) = api.call("POST", "/bulk_update_tags", tags).await;
     assert_eq!(status, 200, "{result}");
-    assert_eq!(result["changed"].as_array().unwrap().len(), 2);
-    assert_eq!(result["failed"][0]["id"], 0);
+    assert_eq!(result["updated"].as_array().unwrap().len(), 2);
+    assert_eq!(result["updated"][0]["tags"], json!(["new", "old"]));
+    assert_eq!(result["skipped"][0]["id"], 0);
     let shown = api.get(&format!("/{}", first["id"])).await;
     assert_eq!(shown["tags"], json!(["new", "old"]));
 
@@ -1971,10 +1972,10 @@ async fn changes_of_many() {
     let ids = json!({"ids": [first["id"], second["id"], survey["id"]]});
     let (_, result) = api.call("POST", "/bulk_delete", ids).await;
     assert_eq!(
-        result["changed"],
+        result["deleted"],
         json!([{"id": second["id"], "key": "a2"}])
     );
-    let reasons = result["failed"].to_string();
+    let reasons = result["errors"].to_string();
     assert!(
         reasons.contains("depend on it") && reasons.contains("Why"),
         "{reasons}"
@@ -2031,7 +2032,7 @@ async fn deleted_surveys_are_left_out() {
     // Nothing holds the flag any more. The survey keeps it, for when it comes back.
     let ids = json!({"ids": [flag["id"]]});
     let (_, result) = api.call("POST", "/bulk_delete", ids).await;
-    assert_eq!(result["failed"], json!([]));
+    assert_eq!(result["errors"], json!([]));
     set("UPDATE surveys SET deleted_at = NULL WHERE id = $1").await;
     assert!(page().await.unwrap().is_some_and(|page| !page.is_open));
     let back = api.patch(&flag["id"], json!({"deleted": false})).await;

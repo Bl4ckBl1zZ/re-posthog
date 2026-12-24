@@ -3,8 +3,8 @@
 //! see `crates/api/src/compat`, the arguments stand here.
 
 use super::tools::{
-    DATES, DELETE, Does, Fields, GET, LIMIT, OFFSET, PATCH, POST, PROPERTIES, SERIES, TEST, Tool,
-    open, query, tool,
+    DATES, DELETE, Does, Fields, GET, LIMIT, OFFSET, PATCH, POST, PROPERTIES, TEST, Tool, open,
+    query, tool,
 };
 
 const FLAG: Fields = &[("id*", "integer", "Id of the flag, not its key")];
@@ -813,11 +813,16 @@ pub(super) static MORE: &[Tool] = &[
     ),
     query(
         "query-web-vitals",
-        "WebVitalsQuery",
-        "Speed of pages as people felt it: LCP, INP, CLS and FCP over time.",
+        "WebVitalsPathBreakdownQuery",
+        "Speed of each page as people felt it, sorted into good, fair and poor.",
         &[
-            ("source", "object", "A TrendsQuery over $web_vitals"),
-            SERIES,
+            ("metric*", "string", "LCP, INP, CLS or FCP"),
+            ("percentile*", "string", "p75, p90 or p99. Usually p75"),
+            (
+                "thresholds*",
+                "array",
+                "Limits of good and poor. LCP [2500,4000], INP [200,500], CLS [0.1,0.25], FCP [1800,3000]",
+            ),
             DATES,
             ("properties*", "array", "Filters, or an empty list"),
             TEST,
@@ -2136,7 +2141,7 @@ pub(super) static MORE: &[Tool] = &[
         "error-tracking-issues-tag-definitions-retrieve",
         "error_tracking:read",
         GET,
-        "/api/projects/{project_id}/error_tracking/issues/tag_definitions/",
+        "/api/projects/{project_id}/error_tracking/tags",
         "The tags that issues have.",
         &[],
     ),

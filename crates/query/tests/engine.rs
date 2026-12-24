@@ -645,6 +645,31 @@ async fn sessions_query() {
             json!({"orderBy": ["$pageview_count -- Pageviews ASC"], "select": ["$pageview_count"]}),
             json!([[0], [2]]),
         ),
+        (
+            json!({"orderBy": ["$pageview_count DESC"], "limit": 1, "select": ["session_id", "$session_duration"]}),
+            json!([["s1", 180]]),
+        ),
+        (
+            json!({"orderBy": ["$pageview_count DESC"], "limit": 1, "offset": 1}),
+            json!([["s2"]]),
+        ),
+        (
+            json!({"orderBy": ["$screen_count DESC"], "properties": [of_event]}),
+            json!([["s1"]]),
+        ),
+        (
+            json!({"orderBy": ["distinct_id DESC"]}),
+            json!([["s2"], ["s1"]]),
+        ),
+        (json!({"where": ["$pageview_count > 1"]}), json!([["s1"]])),
+        (
+            json!({"where": ["$pageview_count = 0"], "orderBy": ["$num_uniq_urls ASC"]}),
+            json!([["s2"]]),
+        ),
+        (
+            json!({"properties": [{"type": "session", "key": "$pageview_count", "operator": "gt", "value": 1}], "select": ["count()"]}),
+            json!([[1]]),
+        ),
         (json!({"event": "$screen"}), json!([["s2"]])),
         (json!({"properties": [of_session]}), json!([["s1"]])),
         (json!({"properties": [of_event]}), json!([["s1"]])),
@@ -665,6 +690,8 @@ async fn sessions_query() {
         assert_eq!(answer.results, expected, "{more}");
     }
     assert!(run(json!({"limit": 1})).await.unwrap().has_more);
+    let first = json!({"limit": 1, "orderBy": ["$pageview_count DESC"]});
+    assert!(run(first).await.unwrap().has_more);
     for (more, expected) in [
         (json!({"select": []}), "`select` has no columns."),
         (json!({"actionId": "x"}), "`actionId` must be a number."),

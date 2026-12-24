@@ -12,6 +12,8 @@
 
 #[path = "routes/bad_input.rs"]
 mod bad_input;
+#[path = "routes/one_connection.rs"]
+mod one_connection;
 #[path = "accounts/support.rs"]
 #[allow(dead_code)]
 mod support;

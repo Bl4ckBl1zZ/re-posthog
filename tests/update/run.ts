@@ -74,12 +74,15 @@ try {
   events.push({ event: "$ai_generation", distinct_id: "person-2", timestamp: time(40), properties: { $ai_trace_id: "trace-1", $ai_model: "gpt-4o", $ai_provider: "openai", $ai_input_tokens: 100, $ai_output_tokens: 20 } } as never);
   await ask("POST", "/batch/", { api_key: team["token"], batch: events }, "");
   await ask("POST", "/batch/", { api_key: other["token"], batch: [{ event: "elsewhere", distinct_id: "x" }] }, "");
-  const count = async () => {
-    const query = { kind: "HogQLQuery", query: "SELECT count() FROM events" };
+  const count = async (what = "events") => {
+    const query = { kind: "HogQLQuery", query: `SELECT count() FROM ${what}` };
     const [, answer] = await ask("POST", `/api/environments/${team["id"]}/query/`, { query, refresh: "force_blocking" });
     return Number((answer as Json)["results"]?.[0]?.[0] ?? 0);
   };
   await until("all events are stored", 60, async () => (await count()) >= events.length);
+  // People arrive after their events. A cohort that is counted before counts too few, and is only
+  // counted again an hour later.
+  await until("all people are stored", 60, async () => (await count("persons WHERE properties.plan = 'pro'")) === 10);
 
   const trends = { kind: "InsightVizNode", source: { kind: "TrendsQuery", series: [{ kind: "EventsNode", event: "$pageview", math: "total" }], dateRange: { date_from: "-7d" } } };
   const dashboard = await make("dashboards/", { name: "Numbers", description: "Of us", tags: ["team"], pinned: true });
@@ -158,7 +161,7 @@ try {
   await until("the cohort is counted", 60, async () => {
     counted = (await ask("GET", `${at}/cohorts/${cohort["id"]}/`))[1];
     return (counted as Json)["count"] === 10;
-  }).catch(async (error: Error) => console.log(`note: the old version: ${error.message}: ${await whyNot(counted)}`));
+  }).catch(async (error: Error) => problem(`the old version: ${error.message}: ${await whyNot(counted)}`));
   const before = { sdk: await forSdk(), pages: await forPages() };
   for (const [path, answer] of Object.entries({ ...before.sdk, ...before.pages })) {
     const [status, body] = answer as [number, unknown];

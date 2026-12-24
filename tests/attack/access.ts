@@ -32,12 +32,14 @@ interface Kind {
 }
 
 /** All that a key for `insight:read` is for. */
-const INSIGHTS = /^GET \/api\/projects\/\{\w+\}\/insights\/(\{id\}\/)?(activity\/|my_last_viewed\/)?$/;
+const INSIGHTS = /^GET \/api\/projects\/\{\w+\}\/insights\/(\{id\}\/)?(activity\/|my_last_viewed\/|versions\/)?$/;
 const IN_PROJECT = /^\/api\/(projects|environments)\/\{/;
 const IN_ORGANIZATION = /^\/api\/organizations\/\{/;
 const OF_CALLER = /^\/api\/(users|personal_api_keys|projects|organizations|instance)\//;
-/** Leaves out the kinds that a key cannot read. */
-const SEARCH = /^GET \/api\/projects\/\{\w+\}\/search\/$/;
+/** Saved filters of web analytics, whose numbers are insights too. */
+const PRESETS = /^GET \/api\/projects\/\{\w+\}\/web_analytics_filter_presets\/$/;
+/** Leave out the kinds that a key cannot read. */
+const SEARCH = /^GET \/api\/projects\/\{\w+\}\/(search|folders\/entries)\/$/;
 /** Says 401 to every key but those that are made for it. */
 const OWN_KEYS = /\/remote_config$/;
 
@@ -131,10 +133,10 @@ export async function access(stack: Sql, client: Client, routes: Routes, world: 
   await tryAll("key for another project", elsewhere, inBoth, [403, 404]);
   await tryAll("key for another organisation", await addKey(userId, "'{*}'", "NULL", `'{${randomUUID()}}'`), inBoth, [403, 404]);
   const readsInsights = await addKey(userId, "'{insight:read}'");
-  await tryAll("key for insight:read", readsInsights, [...inBoth, ...ofCaller].filter((route) => !INSIGHTS.test(route.name) && !SEARCH.test(route.name)), [403]);
+  await tryAll("key for insight:read", readsInsights, [...inBoth, ...ofCaller].filter((route) => !INSIGHTS.test(route.name) && !PRESETS.test(route.name) && !SEARCH.test(route.name)), [403]);
   // Both are good for what they are for.
-  const reads = inBoth.filter((route) => INSIGHTS.test(route.name));
-  if (reads.length < 4) problems.push(`only ${reads.length} routes read insights: ${reads.map((route) => route.name).join(", ")}`);
+  const reads = inBoth.filter((route) => INSIGHTS.test(route.name) || PRESETS.test(route.name));
+  if (reads.length < 6) problems.push(`only ${reads.length} routes read insights: ${reads.map((route) => route.name).join(", ")}`);
   for (const route of reads) {
     const { status } = await ask(readsInsights, route);
     if (status !== 200) problems.push(`key for insight:read: ${route.name}: ${status} instead of 200`);
@@ -142,6 +144,9 @@ export async function access(stack: Sql, client: Client, routes: Routes, world: 
   const search = await send(readsInsights, "GET", `/api/projects/${team.id}/search/`);
   const kinds = search.status === 200 ? Object.keys(JSON.parse(search.text).counts).join() : search.status;
   if (kinds !== "insight") problems.push(`key for insight:read finds ${kinds} instead of only insights`);
+  const inFolders = await send(readsInsights, "GET", `/api/projects/${team.id}/folders/entries/`);
+  const entries: { type: string }[] = inFolders.status === 200 ? JSON.parse(inFolders.text).results : [];
+  if (!entries.length || entries.some(({ type }) => type !== "insight")) problems.push(`key for insight:read sees in folders: ${inFolders.status} ${inFolders.text.slice(0, 300)}`);
   const there = await send(elsewhere, "GET", `/api/projects/${otherId}/insights/`);
   if (there.status !== 200) problems.push(`key for another project: ${there.status} in its own project`);
 

@@ -16,7 +16,7 @@ use app_core::mail::Fate;
 use app_core::outgoing::{Letter, Message as Out, Request, sender};
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -250,7 +250,7 @@ pub async fn settle(pool: &PgPool, delivery: Uuid) -> Result<(), sqlx::Error> {
 }
 
 /// How many messages were asked for by hand in the last hour, over all of a project.
-pub async fn check_tests(pool: &PgPool, team: TeamId) -> Result<(), ApiError> {
+pub async fn check_tests(db: impl PgExecutor<'_>, team: TeamId) -> Result<(), ApiError> {
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM outgoing_messages m
          LEFT JOIN subscription_deliveries d ON d.id = m.delivery_id
@@ -259,7 +259,7 @@ pub async fn check_tests(pool: &PgPool, team: TeamId) -> Result<(), ApiError> {
                  OR d.trigger_type IN ('manual', 'subscription_update'))",
     )
     .bind(team)
-    .fetch_one(pool)
+    .fetch_one(db)
     .await?;
     if count >= 100 {
         return Err(ApiError::TooManyRequests);

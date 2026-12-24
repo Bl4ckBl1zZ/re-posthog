@@ -14,7 +14,7 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::routing::get;
-use chrono::Utc;
+use chrono::{NaiveDateTime, TimeDelta, Utc};
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -303,6 +303,35 @@ fn query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiError> {
     Ok(query.0)
 }
 
+/// What the JSON of an event must have somewhere if this filter lets it through. To look for a word
+/// in the text costs much less than to read a property out of it, which prompts make long. Only
+/// letters and digits, since JSON can write all others in another way.
+fn word_in_event(filter: &Value) -> Option<&str> {
+    let is_of_event = matches!(filter["type"].as_str(), None | Some("event"));
+    // Those are calculated, and the event does not have them.
+    let is_stored = !filter["key"].as_str()?.starts_with("$virt_");
+    let value = match &filter["value"] {
+        Value::Array(list) if list.len() == 1 => &list[0],
+        value => value,
+    };
+    let word = value.as_str()?;
+    let is_plain = word.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ');
+    let is_word = !word.is_empty() && is_plain;
+    let is_text = filter["operator"] == "icontains";
+    (is_of_event && is_stored && is_text && is_word).then_some(word)
+}
+
+/// Whether a filter looks into texts, which takes long when they are prompts.
+fn reads_texts(filters: &Filters) -> bool {
+    let text = filters.properties.as_deref().unwrap_or_default();
+    let list: Vec<Value> = serde_json::from_str(text).unwrap_or_default();
+    let is_text = |filter: &Value| {
+        let operator = filter["operator"].as_str().unwrap_or_default();
+        operator.ends_with("icontains") || operator.ends_with("regex")
+    };
+    list.iter().any(is_text)
+}
+
 /// The query that finds the AI events which the filter for test accounts and the filters of
 /// the page let through. They can ask for anything that insights can, such as persons and
 /// cohorts.
@@ -342,6 +371,9 @@ async fn matching(
     if !chosen.is_empty() {
         let condition = target.filter("events", Of::Event, &properties);
         conditions.push(format!("({})", condition.map_err(wrong)?));
+        for word in chosen.iter().filter_map(word_in_event) {
+            conditions.insert(0, format!("toString(properties) ILIKE '%{word}%'"));
+        }
     }
     let query = format!(
         "SELECT uuid FROM events WHERE startsWith(event, '$ai_') \
@@ -419,6 +451,25 @@ impl Range {
             tool: filters.tool.clone().unwrap_or_default(),
             model: filters.model.clone().unwrap_or_default(),
             user: filters.user.clone().unwrap_or_default(),
+        })
+    }
+
+    /// When the newest eighth of the time begins, as `started_at` of traces and as `from`.
+    fn newest(&self) -> Option<(String, String)> {
+        let time = |text: &str| {
+            let time = NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f");
+            time.ok().map(|time| time.and_utc())
+        };
+        let (from, to) = (time(&self.from)?, time(&self.to)?.min(Utc::now()));
+        let length = to - from;
+        let is_long = length > TimeDelta::days(2) && length < TimeDelta::days(400);
+        let since = to - length / 8;
+        let text = |format| since.format(format).to_string();
+        is_long.then(|| {
+            (
+                text("%Y-%m-%dT%H:%M:%S%.6fZ"),
+                text("%Y-%m-%d %H:%M:%S%.6f"),
+            )
         })
     }
 
@@ -699,27 +750,24 @@ async fn traces(
     if offset > 10_000 {
         return Err(ApiError::invalid("offset", "Must be at most 10000."));
     }
-    let range = Range::new(
-        &context,
-        &access,
-        &Filters {
-            date_from: filters.date_from,
-            date_to: filters.date_to,
-            model: filters.model,
-            user: filters.user,
-            filter_test_accounts: filters.filter_test_accounts,
-            errors: filters.errors,
-            properties: filters.properties,
-            error: filters.error,
-            tool: filters.tool,
-        },
-    )
-    .await?;
+    let of_events = Filters {
+        date_from: filters.date_from,
+        date_to: filters.date_to,
+        model: filters.model,
+        user: filters.user,
+        filter_test_accounts: filters.filter_test_accounts,
+        errors: filters.errors,
+        properties: filters.properties,
+        error: filters.error,
+        tool: filters.tool,
+    };
+    let mut range = Range::new(&context, &access, &of_events).await?;
     // Of the whole trace, also if only one of its events is what is looked for.
     let errors = if filters.errors { "AND errors > 0" } else { "" };
     let order = direction(filters.ascending);
-    let sql = format!(
-        "SELECT {columns} FROM (SELECT event, timestamp, p_ai_parent_id, ai_trace_id, ai_session_id, ai_model, ai_cost, \
+    let sql = |range: &Range| {
+        format!(
+            "SELECT {columns} FROM (SELECT event, timestamp, p_ai_parent_id, ai_trace_id, ai_session_id, ai_model, ai_cost, \
              ai_input_tokens, ai_output_tokens, ai_latency, ai_is_error, {NAME} AS called, {TOOLS} AS asked, distinct_id AS person \
              FROM events FINAL WHERE {within} AND ai_trace_id != '') \
          GROUP BY ai_trace_id \
@@ -730,15 +778,37 @@ async fn traces(
                  OR positionCaseInsensitiveUTF8(name, {{search:String}}) > 0 \
                  OR id = {{search:String}} OR session_id = {{search:String}}) \
          ORDER BY {sort} {order}, id LIMIT {more} OFFSET {offset}",
-        columns = trace_columns(),
-        within = range.within(),
-        more = limit + 1,
-    );
-    let statement = range.statement(&context, sql);
-    let statement = statement
-        .param("search", filters.search.unwrap_or_default().trim())
-        .param("session", filters.session.unwrap_or_default());
-    let mut results: Vec<Trace> = rows(statement).await?;
+            columns = trace_columns(),
+            within = range.within(),
+            more = limit + 1,
+        )
+    };
+    let search = filters.search.unwrap_or_default();
+    let session = filters.session.unwrap_or_default();
+    let ask = |range: &Range| {
+        let statement = range.statement(&context, sql(range));
+        let statement = statement.param("search", search.trim());
+        statement.param("session", &session)
+    };
+    let mut found = None;
+    let is_newest_first = matches!(filters.sort.as_deref(), None | Some("started"));
+    if is_newest_first && !filters.ascending && reads_texts(&of_events) {
+        // Most words that somebody looks for are in many prompts, so the newest events have enough
+        // of them. A trace that began since then has no event before, so none is missing.
+        if let Some((since, from)) = range.newest() {
+            let newest = matching(&context, &access, &from, &range.to, &of_events).await?;
+            let all = std::mem::replace(&mut range.matching, newest);
+            let results: Vec<Trace> = rows(ask(&range)).await?;
+            let is_since = |trace: &Trace| trace.started_at >= since;
+            let is_enough = results.len() > limit as usize && results.iter().all(is_since);
+            found = is_enough.then_some(results);
+            range.matching = all;
+        }
+    }
+    let mut results = match found {
+        Some(results) => results,
+        None => rows(ask(&range)).await?,
+    };
     let has_more = results.len() > limit as usize;
     results.truncate(limit as usize);
     Ok(Json(TracePage { results, has_more }))

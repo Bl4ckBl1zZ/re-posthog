@@ -426,14 +426,16 @@ async fn duplicate(
             Err(error) => return Err(error),
         }
     }
+    // The copy in the same project gets a copy of the flag.
+    let is_home = |target: &TeamAccess| target.team.id == source.team.id;
+    if survey.targeting_flag.is_some() && targets.iter().any(is_home) {
+        let scope = Scope::write("feature_flag");
+        context.auth.team(&headers, source.team.id, scope).await?;
+    }
     let mut transaction = context.postgres.begin().await?;
     let mut created_surveys = Vec::new();
     for target in &targets {
         let home = target.team.id == source.team.id;
-        if home && survey.targeting_flag.is_some() {
-            let scope = Scope::write("feature_flag");
-            context.auth.team(&headers, target.team.id, scope).await?;
-        }
         let name = free_name(&mut transaction, target.team.id, &survey.name).await?;
         let change = copy(&survey, name, home);
         let user = target.user_id;

@@ -122,6 +122,12 @@ impl Server {
         testing::seed(&base).await;
         let mut team = testing::new_team(&base).await;
         team.timezone = "Europe/Berlin".into();
+        sqlx::query("UPDATE teams SET timezone = $2 WHERE id = $1")
+            .bind(team.id)
+            .bind(&team.timezone)
+            .execute(&base.postgres)
+            .await
+            .unwrap();
         // Some tests change its rules.
         team.organization_id = testing::own_organization(&base, &team).await;
         sqlx::query(

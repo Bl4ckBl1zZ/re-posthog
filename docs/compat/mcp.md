@@ -3,19 +3,28 @@
 All 1405 tools of PostHog's own MCP server at commit `91bf421c3992`, against our API, and whether our own
 `/mcp` has a tool of the same name. How our server works is in [ai.md](../ai.md).
 
-**Nothing here was run yet.** The table comes from comparing each address in the source of the tools with
+The table comes from comparing each address in the source of the tools with
 the addresses in the source of our crates and with the translations in `crates/api/src/compat`.
 `tools/test/posthog-mcp.ts` calls the tools that only read, and its report counts more than this table.
 
 | State | Tools | |
 |---|---|---|
-| works | 232 | Every address that the tool asks is in our API. Not all fields were compared |
-| fixed | 103 | At least one address is translated to ours |
+| works | 231 | Every address that the tool asks is in our API. Not all fields were compared |
+| fixed | 104 | At least one address is translated to ours |
 | no product | 1035 | We do not have the product. The answer is 404 with the code `product_not_available` and its name |
-| not here | 35 | We have the product, or nearly, but not this part of it, and the table says why. The answer is a 404 |
+| not here | 35 | We have the product, or nearly, but not this part of it, and the table says why. The answer is the same as for a missing product |
 
 473 of the tools are behind a feature flag of PostHog's own, marked with \*. Their server does not show them without it.
 315 tools have the same name in our `/mcp`.
+
+`tools/test/posthog-mcp.ts` called every tool that only reads, on 24 December 2026, on made-up data. **None failed**:
+
+| | Tools | Called | Work | Nothing to show | No such product |
+|---|---|---|---|---|---|
+| PostHog's server on our API | 893 | 468 | 156 | 26 | 286 |
+| Our own `/mcp` | 182 | 181 | 154 | 27 | 0 |
+
+"Nothing to show" is a clear 404 for an id that the check made up. Those that write or delete were not called.
 
 ## access control
 
@@ -1223,7 +1232,7 @@ the addresses in the source of our crates and with the translations in `crates/a
 
 | Tool | State | In `/mcp` | Asks |
 |---|---|---|---|
-| `query-session-recordings-list` | works | yes | `POST …/query/` |
+| `query-session-recordings-list` | fixed | yes | `POST …/query/` |
 | `session-recording-bulk-delete` | works | yes | `POST …/session_recordings/bulk_delete/` |
 | `session-recording-console-logs-list` \* | fixed | yes | `GET …/session_recordings/{id}/console_logs/` |
 | `session-recording-delete` | works | yes | `DELETE …/session_recordings/{id}/` |

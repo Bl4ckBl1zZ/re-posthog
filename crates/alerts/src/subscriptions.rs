@@ -270,6 +270,7 @@ async fn lock(db: &mut PgConnection, team: TeamId, id: i64) -> Result<Record, Ap
 
 /// Lays the input over a subscription and checks the result.
 async fn apply(
+    db: &mut PgConnection,
     context: &Context,
     access: &TeamAccess,
     record: &mut Record,
@@ -383,7 +384,7 @@ async fn apply(
         && source.1 == record.dashboard_id
         && source.2 == record.dashboard_export_insights;
     if !is_same {
-        check_source(context, access, record).await?;
+        check_source(db, access, record).await?;
     }
     Ok(())
 }
@@ -436,14 +437,14 @@ fn target(
 }
 
 async fn check_source(
-    context: &Context,
+    db: &mut PgConnection,
     access: &TeamAccess,
     record: &Record,
 ) -> Result<(), ApiError> {
-    let (pool, team) = (&context.postgres, &access.team);
+    let team = &access.team;
     let dashboard = match (record.insight_id, record.dashboard_id) {
         (Some(insight), None) => {
-            let found = shared::insight(pool, team, insight).await?;
+            let found = shared::insight(db, team, insight).await?;
             found.ok_or(ApiError::invalid("insight", "This insight does not exist."))?;
             if !record.dashboard_export_insights.is_empty() {
                 let detail = "Only a dashboard has a choice of insights.";
@@ -464,7 +465,7 @@ async fn check_source(
     .bind(dashboard)
     .bind(team.id)
     .bind(team.project_id.0)
-    .fetch_one(pool)
+    .fetch_one(&mut *db)
     .await?;
     if !exists {
         let detail = "This dashboard does not exist.";
@@ -483,7 +484,7 @@ async fn check_source(
     )
     .bind(dashboard)
     .bind(&chosen)
-    .fetch_one(pool)
+    .fetch_one(db)
     .await?;
     if on_it != chosen.len() as i64 {
         return Err(ApiError::invalid(attr, "They must be on the dashboard."));
@@ -688,12 +689,12 @@ pub async fn create(
         deleted: false,
         moved_note: None,
     };
-    apply(&context, &access, &mut record, input).await?;
+    let mut db = context.postgres.begin().await?;
+    apply(&mut db, &context, &access, &mut record, input).await?;
     record.next_delivery_date = Some(next(&record, &access.team.timezone)?);
     if send_now {
-        messages::check_tests(&context.postgres, access.team.id).await?;
+        messages::check_tests(&mut *db, access.team.id).await?;
     }
-    let mut db = context.postgres.begin().await?;
     let count = "SELECT count(*) FROM subscriptions WHERE team_id = $1 AND NOT deleted";
     let count: i64 = sqlx::query_scalar(count)
         .bind(access.team.id)
@@ -774,7 +775,7 @@ pub async fn update(
     let mut record = lock(&mut db, access.team.id, id).await?;
     let before = record.clone();
     let send_now = input.send_test_now;
-    apply(&context, &access, &mut record, input).await?;
+    apply(&mut db, &context, &access, &mut record, input).await?;
     let is_on = record.enabled && !record.deleted;
     let was_on = before.enabled && !before.deleted;
     let schedule = |record: &Record| {
@@ -794,7 +795,7 @@ pub async fn update(
     store(&mut db, &record).await?;
     let is_other = !record.sends_like(&before) || (is_on && !was_on);
     if is_on && send_now.unwrap_or(is_other) {
-        messages::check_tests(&context.postgres, access.team.id).await?;
+        messages::check_tests(&mut *db, access.team.id).await?;
         deliver::start(&mut db, &context, &record, "subscription_update").await?;
     }
     let action = match record.deleted && !before.deleted {
@@ -839,7 +840,7 @@ pub async fn test_delivery(
     if is_running {
         return Err(ApiError::Conflict("Delivery already in progress".into()));
     }
-    messages::check_tests(&context.postgres, access.team.id).await?;
+    messages::check_tests(&mut *db, access.team.id).await?;
     deliver::start(&mut db, &context, &record, "manual").await?;
     db.commit().await?;
     Ok(StatusCode::ACCEPTED)

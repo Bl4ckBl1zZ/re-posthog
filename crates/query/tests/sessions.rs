@@ -36,6 +36,14 @@ impl Random {
 /// Events around the end of a month, many at the same time, and some sessions of days.
 fn events(context: &Environment, random: &mut Random) -> Vec<Value> {
     let mut all = vec![];
+    // Not by chance: of two events at the same microsecond the hash of the id says which is first,
+    // and one in 4,096 pairs has the same one. Then either can be the first of a session.
+    let mut ids = Random(random.0 ^ 0x5eed);
+    let mut id_of_event = || {
+        let parts = [(); 4].map(|()| u128::from(ids.below(1 << 31)));
+        let id = parts.iter().fold(0, |id, part| (id << 32) | part);
+        uuid::Uuid::from_u128(id).to_string()
+    };
     for session in 0..150 {
         let start = 24 * 60 + random.below(3 * 24 * 60);
         let person_id = person(3000 + u128::from(random.below(60)));
@@ -98,7 +106,7 @@ fn events(context: &Environment, random: &mut Random) -> Vec<Value> {
             };
             all.push(with(
                 event(context.team, name, &id, &time, properties),
-                json!({"session_id": session_id, "person_id": person_id}),
+                json!({"session_id": session_id, "person_id": person_id, "uuid": id_of_event()}),
             ));
         }
     }
@@ -142,7 +150,14 @@ async fn compare(context: &Context, env: &Environment, what: &str) {
     ] {
         let expected = rows(context, env, &hogql).await;
         assert!(expected.starts_with("[["), "{hogql}: {expected}");
-        assert_eq!(rows(context, &stored, &hogql).await, expected, "{what}: {hogql}");
+        let found = rows(context, &stored, &hogql).await;
+        // Only the rows that differ, since all of them are too many to read.
+        let other: Vec<_> = found
+            .split("],[")
+            .zip(expected.split("],["))
+            .filter(|(found, expected)| found != expected)
+            .collect();
+        assert!(found == expected, "{what}: {hogql}\nfound, expected: {other:#?}");
     }
 }
 

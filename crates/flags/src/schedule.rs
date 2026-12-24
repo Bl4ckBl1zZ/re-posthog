@@ -8,6 +8,7 @@ use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::{TeamId, UserId};
 use app_core::jobs::{JobError, JobHandler};
+use app_core::teams::Team;
 use async_trait::async_trait;
 use axum::Json;
 use axum::extract::{OriginalUri, State};
@@ -563,7 +564,7 @@ pub async fn update(
         None => None,
         Some(mut payload) => {
             let team = access.team.id;
-            let flag = Record::find(&context.postgres, team, row.try_get("flag_id")?).await?;
+            let flag = Record::find(&mut *transaction, team, row.try_get("flag_id")?).await?;
             check_variants(&payload, &flag)?;
             let (mut earlier, secret) = open(&context, row.try_get("change")?)?;
             let secret = secret || flag.has_encrypted_payloads;
@@ -665,10 +666,8 @@ impl JobHandler for ApplyScheduledChanges {
 /// the note that it is done are one transaction, so it is applied once. `failed` has the
 /// flags whose changes wait.
 async fn apply_next(context: &Context, failed: &mut Vec<i64>) -> Result<bool, ApiError> {
-    let mut transaction = context.postgres.begin().await?;
     // Those that are paused neither run nor hold up others.
-    let due = sqlx::query(
-        "SELECT s.id, s.flag_id, s.change, s.created_by, s.run_at, s.is_recurring, \
+    const DUE: &str = "SELECT s.id, s.flag_id, s.change, s.created_by, s.run_at, s.is_recurring, \
          s.recurrence_interval, s.cron_expression, s.timezone, s.end_date, f.team_id \
          FROM scheduled_flag_changes s JOIN feature_flags f ON f.id = s.flag_id \
          WHERE s.executed_at IS NULL AND s.run_at <= now() AND s.flag_id <> ALL($1) \
@@ -678,13 +677,23 @@ async fn apply_next(context: &Context, failed: &mut Vec<i64>) -> Result<bool, Ap
            WHERE earlier.flag_id = s.flag_id AND earlier.executed_at IS NULL AND (earlier.is_recurring \
              OR coalesce(earlier.recurrence_interval, earlier.cron_expression) IS NULL) \
            AND (earlier.run_at, earlier.id) < (s.run_at, s.id)) \
-         ORDER BY s.run_at, s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED",
-    );
-    let due = due.bind(&*failed);
-    let Some(row) = due.fetch_optional(&mut *transaction).await? else {
+         ORDER BY s.run_at, s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED";
+    // To find a team can need a connection, so it comes before the transaction.
+    let due = sqlx::query(DUE).bind(&*failed);
+    let Some(row) = due.fetch_optional(&context.postgres).await? else {
         return Ok(false);
     };
     let team = TeamId(row.try_get("team_id")?);
+    let found = context.teams.by_id(team).await;
+    let mut transaction = context.postgres.begin().await?;
+    let due = sqlx::query(DUE).bind(&*failed);
+    let Some(row) = due.fetch_optional(&mut *transaction).await? else {
+        return Ok(false);
+    };
+    if team != TeamId(row.try_get("team_id")?) {
+        // Another process was faster. The next one is looked for again.
+        return Ok(true);
+    }
     let id: i64 = row.try_get("id")?;
     let now = Utc::now();
     let end: Option<DateTime<Utc>> = row.try_get("end_date")?;
@@ -706,7 +715,10 @@ async fn apply_next(context: &Context, failed: &mut Vec<i64>) -> Result<bool, Ap
         transaction.commit().await?;
         return Ok(true);
     }
-    let result = apply(context, &mut transaction, team, &row).await;
+    let result = match found {
+        Ok(found) => apply(context, &mut transaction, found, &row).await,
+        Err(error) => Err(error),
+    };
     let failure = match &result {
         Ok(()) => None,
         Err(ApiError::NotFound) => Some("Feature flag not found.".to_owned()),
@@ -744,11 +756,10 @@ async fn apply_next(context: &Context, failed: &mut Vec<i64>) -> Result<bool, Ap
 async fn apply(
     context: &Context,
     connection: &mut PgConnection,
-    team: TeamId,
+    team: Option<Arc<Team>>,
     row: &sqlx::postgres::PgRow,
 ) -> Result<(), ApiError> {
     // The flag exists, so its team does too, and is found later.
-    let team = context.teams.by_id(team).await?;
     let team = team.ok_or_else(|| ApiError::Unavailable("The team is not known yet.".into()))?;
     let (payload, secret) = open(context, row.try_get("change")?)?;
     let user = row.try_get::<Option<i64>, _>("created_by")?.map(UserId);

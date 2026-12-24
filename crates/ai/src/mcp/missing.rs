@@ -310,6 +310,56 @@ pub fn path(part: &str) -> Option<&'static str> {
     found.map(|one| one.name)
 }
 
+/// The same for a whole address after its project or organisation, also where we have the
+/// product but not this part of it. `docs/compat/mcp.md` says why.
+pub fn address(parts: &[&str]) -> Option<&'static str> {
+    match parts {
+        ["projects", _, part, ..] if part.starts_with("access_control") => {
+            Some("rules of access for single objects")
+        }
+        ["events_retention_setting", ..] => {
+            Some("a time to keep events for a whole organization, only one for each project")
+        }
+        ["dashboards", "widget_catalog"] | ["dashboards", _, "run_widgets"] => {
+            Some("widgets on dashboards")
+        }
+        ["groups_types", _, "metrics", ..] => Some("customer analytics"),
+        ["heatmaps", ..] => Some("heatmaps"),
+        ["web_analytics_bot_rules", ..] => {
+            Some("rules of your own for bots, only a list for everybody")
+        }
+        ["web_analytics_path_cleaning_suggestions", ..]
+        | ["subscriptions", "summaries"]
+        | ["surveys", _, "summarize_responses"] => Some("texts that an AI of its own writes"),
+        ["error_tracking", "bypass_rules", ..] => {
+            Some("a rate limit for errors that a rule could pass by")
+        }
+        ["error_tracking", "recommendations", ..] => Some("advice on the setup of error tracking"),
+        ["error_tracking", "external_references", ..] => {
+            Some("connections to issue trackers, only links in issues")
+        }
+        ["experiments", _, "flag_cleanup_task"] => Some("tasks for coding agents"),
+        ["experiments", _, "migrate"] => Some("a way to turn old metrics into new ones"),
+        [
+            "hog_functions",
+            _,
+            "discard_draft" | "revisions" | "publish",
+            ..,
+        ]
+        | ["hog_functions", "rearrange"] => Some("versions, drafts and an order of destinations"),
+        ["insights", _, "explanations", ..] => Some("stored explanations of charts"),
+        [
+            "comments",
+            _,
+            "send_to_slack" | "link_slack_thread" | "unlink_slack_thread",
+        ]
+        | ["comments", "link_slack_thread"] => Some("an app for Slack, only incoming webhooks"),
+        ["mcp_tools", "docs_search"] => Some("a search in PostHog's documentation"),
+        [first, ..] => path(first),
+        [] => None,
+    }
+}
+
 /// The product that a search was about.
 pub(super) fn word(words: &str) -> Option<&'static str> {
     let words = words.to_lowercase();
@@ -337,6 +387,14 @@ mod tests {
         assert_eq!(tool("feature-request-list"), Some("customer analytics"));
         assert_eq!(path("hog_flows"), Some("workflows and e-mail campaigns"));
         assert_eq!(path("insights"), None);
+        assert_eq!(address(&["insights", "5"]), None);
+        assert_eq!(address(&["heatmaps", "events"]), Some("heatmaps"));
+        assert_eq!(
+            address(&["dashboards", "5", "run_widgets"]),
+            Some("widgets on dashboards")
+        );
+        assert_eq!(address(&["hog_functions", "5", "logs"]), None);
+        assert_eq!(address(&["billing", "usage"]), Some("billing"));
         assert_eq!(word("list Notebook"), Some("notebooks"));
         assert_eq!(word("survey"), None);
     }

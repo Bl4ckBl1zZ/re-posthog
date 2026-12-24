@@ -532,6 +532,7 @@ async fn what_posthogs_server_asks(ann: &Person, key: &str) {
         "hog_function_templates/",
         "session_recording_playlists/",
         "error_tracking/grouping_rules/",
+        "error_tracking/issues/tag_definitions/",
         "elements/stats/",
         "advanced_activity_logs/",
     ] {

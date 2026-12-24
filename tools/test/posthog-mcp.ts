@@ -8,6 +8,7 @@
 // some minutes. Without `--repo` only our own server is asked. The report goes to standard
 // output, and the exit code is 1 if a tool failed.
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
 
 const COMMIT = "91bf421c3992a75773e7b2a5194978f76b57fa22";
@@ -80,6 +81,16 @@ async function samples(): Promise<Record<string, unknown>> {
   const note = await api("POST", `${at}/annotations/`, { content: name, date_marker: new Date().toISOString() });
   const questions = [{ type: "open", question: "What is missing?" }];
   const survey = await api("POST", `${at}/surveys`, { name, type: "popover", questions });
+  const metric = { kind: "ExperimentMetric", uuid: "00000000-0000-4000-8000-0000000000aa", metric_type: "mean", source: { kind: "EventsNode", event: "mcp_test" } };
+  // Without one of these, only its own tools have nothing to show.
+  const attempt = (path: string, body: Json) =>
+    api("POST", `${at}/${path}`, body).catch((error: Error): Json => (console.log(`no sample: ${error.message}`), {}));
+  const experiment = await attempt("experiments/", { allow_unknown_events: true, name, feature_flag_key: `${name}-experiment`, metrics: [metric] });
+  if (experiment["id"]) await attempt(`experiments/${experiment["id"]}/launch/`, {});
+  const playlist = await attempt("session_recordings/playlists/", { name, filters: {} });
+  const template = await attempt("dashboard_templates/", { template_name: name, dashboard_description: "x", tiles: [], variables: [], tags: [] });
+  // A trend with enough values for a detector.
+  const daily = await attempt("insights/", { name: `${name}-daily`, query: { ...query, source: { ...query.source, interval: "day", dateRange: { date_from: "-60d" } } } });
   // The event can take a moment.
   let person: Json | undefined;
   for (let tries = 0; !person && tries < 60; tries += 1) {
@@ -88,20 +99,76 @@ async function samples(): Promise<Record<string, unknown>> {
   }
   const of = { flag, insight, dashboard, cohort, action, note, survey, person };
   const ids = Object.entries(of).map(([kind, one]) => [kind, one?.["id"]]);
-  return { ...Object.fromEntries(ids), name, short: insight["short_id"] };
+  const other = { experiment: experiment["id"], playlist: playlist["short_id"], template: template["id"], daily: daily["id"], metric: metric.uuid };
+  return { ...Object.fromEntries(ids), ...other, name, short: insight["short_id"] };
 }
 
 /** The kind of thing that a tool is about, for an argument that is only called `id`. */
 const ABOUT: [RegExp, string][] = [
   [/flag/, "flag"],
-  [/insight/, "insight"],
+  [/dashboard-template/, "template"],
   [/dashboard/, "dashboard"],
+  [/insight/, "insight"],
+  [/experiment-(?!holdout|saved)/, "experiment"],
   [/cohort/, "cohort"],
   [/action/, "action"],
   [/annotation/, "note"],
   [/survey/, "survey"],
   [/person/, "person"],
 ];
+
+const steps = (event = "mcp_test") => ({ kind: "EventsNode", event, name: event, math: "total" });
+const range = { date_from: "-7d", date_to: null };
+const hour = { date_from: "-1h", date_to: null };
+const day = () => new Date().toISOString().slice(0, 10);
+const retention = { targetEntity: { id: "mcp_test", type: "events" }, returningEntity: { id: "mcp_test", type: "events" }, period: "Day", totalIntervals: 7 };
+const SOURCES: Record<string, Json> = {
+  trends: { kind: "TrendsQuery", series: [steps()], dateRange: range },
+  funnel: { kind: "FunnelsQuery", series: [steps(), steps("$pageview")], dateRange: range },
+  lifecycle: { kind: "LifecycleQuery", series: [steps()], dateRange: range },
+  stickiness: { kind: "StickinessQuery", series: [steps()], dateRange: range },
+  retention: { kind: "RetentionQuery", retentionFilter: retention, dateRange: range },
+  paths: { kind: "PathsQuery", pathsFilter: { includeEventTypes: ["custom_event"] }, dateRange: range },
+};
+const vitals = { metric: "LCP", percentile: "p75", thresholds: [2500, 4000] };
+const logFilters = { severityLevels: ["error"], serviceNames: ["web"] };
+
+/** What a schema does not say: arguments that make sense. Only those that the tool has are sent. */
+const ARGUMENTS: Record<string, (made: Record<string, unknown>) => Json> = {
+  ...Object.fromEntries(
+    Object.entries(SOURCES).flatMap(([name, source]): [string, () => Json][] => [
+      [`query-${name}`, () => source],
+      [`query-${name}-actors`, () => ({ source, day: name === "stickiness" ? 1 : day(), status: "new", funnelStep: 1, interval: 0 })],
+    ]),
+  ),
+  "query-run": () => ({ query: SOURCES["trends"] }),
+  "query-events": () => ({ select: ["event", "timestamp"] }),
+  "query-web-stats": () => ({ breakdownBy: "Page", properties: [] }),
+  "query-web-vitals": () => vitals,
+  "read-data-schema": () => ({ query: { kind: "events" } }),
+  "generate-app-url": () => ({ url: "/insights" }),
+  "alert-simulate": (made) => ({ insight: made["daily"], detector_config: { type: "zscore", threshold: 0.95, window: 14 } }),
+  "apm-attribute-breakdown": () => ({ query: { dateRange: hour, serviceNames: ["web"], breakdownKey: "http.route", breakdownType: "span_attribute" } }),
+  "apm-attribute-values-list": () => ({ key: "http.route" }),
+  "apm-spans-tree": () => ({ query: { dateRange: hour, serviceName: "web", spanName: "GET /" } }),
+  "dashboard-insights-run": (made) => ({ id: made["dashboard"] }),
+  "dashboard-templates-retrieve": (made) => ({ id: made["template"] }),
+  "session-recording-playlist-get": (made) => ({ short_id: made["playlist"] }),
+  "experiment-calculate-running-time": () => ({ metric_type: "funnel", baseline_value: 0.1, minimum_detectable_effect: 10, exposure_rate_per_day: 100 }),
+  "error-tracking-symbol-sets-retrieve": () => ({ id: "00000000-0000-4000-8000-000000000001" }),
+  "error-tracking-symbol-sets-download-retrieve": () => ({ id: "00000000-0000-4000-8000-000000000001" }),
+  "experiment-timeseries-results": (made) => ({ metric_uuid: made["metric"], fingerprint: "x" }),
+  "external-data-sync-logs": () => ({ schema_id: "00000000-0000-4000-8000-000000000001" }),
+  "feature-flags-bulk-keys-retrieve": (made) => ({ ids: [made["flag"]] }),
+  "feature-flags-test-evaluation-create": (made) => ({ distinct_id: made["name"] }),
+  "logs-alerts-simulate-create": () => ({ filters: logFilters, threshold_count: 10, threshold_operator: "above", window_minutes: 5, date_from: "-24h" }),
+  "logs-anomalies-scan": () => ({ serviceName: "web", dateRange: { date_from: "-1d" } }),
+  "logs-anomalies-series-bands": () => ({ serviceName: "web", dateRange: { date_from: "-1d" } }),
+  "logs-attribute-values-list": () => ({ key: "http.route" }),
+  "logs-context": () => ({ query: { anchor: { traceId: "5b8efff798038103d269b633813fc60c" }, dateRange: hour } }),
+  "logs-facet-values-create": () => ({ query: { facetField: "service_name", dateRange: hour } }),
+  "logs-group-by": () => ({ query: { dateRange: hour, groupBys: [{ key: "severity_text", source: "column" }] } }),
+};
 
 function valueOf(tool: Tool, name: string, schema: Schema, made: Record<string, unknown>, depth = 0): unknown {
   const kind = ABOUT.find(([word]) => word.test(name) || (/^(id|uuid|short_id)$/.test(name) && word.test(tool.name)))?.[1];
@@ -120,7 +187,8 @@ function valueOf(tool: Tool, name: string, schema: Schema, made: Record<string, 
     query: tool.name === "execute-sql" ? "SELECT event, count() FROM events GROUP BY event LIMIT 5" : undefined,
   };
   if (known[name] !== undefined && schema.type !== "object" && schema.type !== "array" && depth === 0) return known[name];
-  if (/id$/i.test(name) && kind && made[kind] !== undefined) return made[kind];
+  const isText = schema.type === "string" || (Array.isArray(schema.type) && schema.type.includes("string"));
+  if (/id$/i.test(name) && kind && made[kind] !== undefined) return isText ? String(made[kind]) : made[kind];
   const defs = { ...tool.inputSchema.$defs, ...tool.inputSchema.definitions };
   if (schema.$ref) schema = defs[schema.$ref.split("/").pop() ?? ""] ?? {};
   if (schema.const !== undefined) return schema.const;
@@ -130,18 +198,21 @@ function valueOf(tool: Tool, name: string, schema: Schema, made: Record<string, 
   if (choice) return valueOf(tool, name, choice, made, depth + 1);
   const type = Array.isArray(schema.type) ? schema.type.find((one) => one !== "null") : schema.type;
   if (type === "object") return depth > 6 ? {} : argumentsOf(tool, schema, made, depth + 1);
-  if (type === "array") return schema.items && (schema.minItems ?? 0) > 0 ? [valueOf(tool, name, schema.items, made, depth + 1)] : [];
+  if (type === "array") return schema.items && (schema.minItems ?? 0) > 0 ? Array.from({ length: schema.minItems ?? 0 }, () => valueOf(tool, name, schema.items ?? {}, made, depth + 1)) : [];
   if (type === "integer" || type === "number") return 1;
   if (type === "boolean") return false;
   if (schema.format === "uuid" || /uuid|_id$|Id$/.test(name)) return "00000000-0000-4000-8000-000000000001";
-  if (/date|time|after|before/.test(name)) return "2026-01-01T00:00:00Z";
+  if (schema.format === "email" || name === "to") return "someone@example.com";
+  if (schema.format === "date-time" || /date|time|after|before|From$|To$|_start$|_end$/.test(name)) return "2026-01-01T00:00:00Z";
   return "mcp_test";
 }
 
 /** Only what is needed: the rest is optional for a reason. */
 function argumentsOf(tool: Tool, schema: Schema, made: Record<string, unknown>, depth = 0): Json {
   const needed = (schema.required ?? []).map((name) => [name, valueOf(tool, name, schema.properties?.[name] ?? {}, made, depth)]);
-  return Object.fromEntries(needed) as Json;
+  const better = depth === 0 ? Object.entries(ARGUMENTS[tool.name]?.(made) ?? {}) : [];
+  const known = better.filter(([name]) => schema.properties?.[name] !== undefined);
+  return Object.fromEntries([...needed, ...known]) as Json;
 }
 
 /** Messages of a version that both servers know. PostHog's keeps a session, ours has none. */
@@ -209,8 +280,8 @@ type Outcome = "works" | "no such product" | "nothing to show" | "arguments" | "
 function judge(tool: Tool, asked: Json, answer: Json): [Outcome, string] {
   const text = answer["error"] ? JSON.stringify(answer["error"]) : (answer["result"]?.content?.[0]?.text ?? "");
   if (!answer["error"] && answer["result"]?.isError !== true) return ["works", ""];
-  if (/product_not_available|This server does not have/.test(text)) return ["no such product", text];
-  const hasMadeUp = /00000000-0000-4000|"mcp_test"|:1[,}]/.test(JSON.stringify(asked));
+  if (/product_not_available|This server does not have|Destinations of this server have no code/.test(text)) return ["no such product", text];
+  const hasMadeUp = /00000000-0000-4000|5b8efff798038103|"mcp_test"|:1[,}]/.test(JSON.stringify(asked));
   if (/not[ _]found|404/i.test(text) && hasMadeUp && /not_found|Not found\./.test(text)) return ["nothing to show", text];
   if (/validation_error|invalid_input|-32602|Invalid/.test(text)) return ["arguments", text];
   return ["FAILED", text || tool.name];
@@ -230,7 +301,7 @@ async function check(title: string, address: string, made: Record<string, unknow
       const asked = argumentsOf(tool, tool.inputSchema, made);
       const answer = await client.send("tools/call", { name: tool.name, arguments: asked }).catch((error: Error) => ({ error: error.message }));
       const [outcome, text] = judge(tool, asked, answer);
-      found.push([tool.name, outcome, text.replace(/\s+/g, " ").slice(0, 200)]);
+      found.push([tool.name, outcome, text.replace(/\s+/g, " ").slice(0, 600)]);
     }
   };
   await Promise.all(Array.from({ length: AT_ONCE }, work));
@@ -259,6 +330,8 @@ async function start(source: string): Promise<void> {
     REDIS_URL: `redis://127.0.0.1:${REDIS_PORT}`,
     POSTHOG_API_BASE_URL: url,
     MCP_APPS_BASE_URL: `http://127.0.0.1:${PORT}`,
+    // For tools that ask before they do something. It is only for this run.
+    MCP_SIGNED_STATE_KEY: randomBytes(32).toString("hex"),
   };
   const pairs = Object.entries(env).flatMap(([name, value]) => ["-e", `${name}=${value}`]);
   docker("run", "-d", "--rm", "--name", NAMES.server, "--network", "host", ...pairs, IMAGE);

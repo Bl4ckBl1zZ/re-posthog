@@ -1169,6 +1169,24 @@ fn laid_under(node: &Value, request: &QueryRequest) -> Result<Value, ApiError> {
     Ok(node)
 }
 
+fn not_supported(kind: &str) -> ApiError {
+    let products = [
+        ("MCP", "analytics of MCP servers"),
+        ("Marketing", "marketing analytics"),
+    ];
+    match products.iter().find(|(start, _)| kind.starts_with(start)) {
+        Some((_, product)) => ApiError::Invalid {
+            code: "product_not_available",
+            detail: format!("This server does not have {product}."),
+            attr: Some("query".into()),
+        },
+        None => ApiError::invalid(
+            "query",
+            format!("Queries of kind `{kind}` are not supported."),
+        ),
+    }
+}
+
 /// The query inside the nodes that only say how to show it.
 fn unwrap(mut query: &Value) -> &Value {
     for _ in 0..5 {
@@ -1310,7 +1328,10 @@ impl Engine {
         let answer = answer.await.map_err(author)?;
         let (mut rows, mut types) = (answer.rows.rows, answer.rows.types);
         let has_more = rows.len() > plan.limit as usize;
-        rows.truncate(plan.limit as usize);
+        // If they are not sorted yet, nobody knows here which one is too many.
+        if plan.sorted_by.is_none() {
+            rows.truncate(plan.limit as usize);
+        }
         let later = plan
             .query_later(&rows)
             .map_err(|error| author(error.into()))?;
@@ -1318,7 +1339,7 @@ impl Engine {
         if let Some(query) = later {
             let own = target.clone();
             let options = Options {
-                max_limit: u64::from(plan.limit),
+                max_limit: u64::from(plan.limit) + 1,
                 ..Options::default()
             };
             let compiled = aside(move || {
@@ -1331,6 +1352,7 @@ impl Engine {
             (found, found_types) = (later.rows.rows, later.rows.types);
         }
         plan.fill(&mut rows, found);
+        rows.truncate(plan.limit as usize);
         plan.fill_types(&mut types, &found_types);
         Ok(QueryResponse {
             results: rows.into_iter().map(Value::Array).collect(),
@@ -1399,10 +1421,7 @@ impl QueryEngine for Engine {
             kind if web::KINDS.contains(&kind) => {
                 web::run(&insight, &laid_over(node, &request)?).await
             }
-            _ => Err(ApiError::invalid(
-                "query",
-                format!("Queries of kind `{kind}` are not supported."),
-            )),
+            _ => Err(not_supported(kind)),
         }?;
         if !answer.is_cached {
             let actions = &target.environment.actions;

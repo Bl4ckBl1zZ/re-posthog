@@ -272,6 +272,19 @@ async fn traces() {
     assert_eq!(ids("error=other").await, [""; 0]);
     let named = "[%7B%22key%22:%22$ai_span_name%22,%22value%22:%5B%22step%22%5D,\
         %22operator%22:%22exact%22,%22type%22:%22event%22%7D]";
+    let has = |name: &str, word: &str| {
+        format!(
+            "properties=[%7B%22key%22:%22{name}%22,%22value%22:%22{word}%22,\
+             %22operator%22:%22icontains%22,%22type%22:%22event%22%7D]"
+        )
+    };
+    assert_eq!(ids(&has("$ai_tools_called", "SEARCH")).await, ["t1"]);
+    // The newest events have enough for the first page, but not for the second one.
+    let long = format!("{}&date_from=-30d&limit=1", has("$ai_trace_id", "T"));
+    assert_eq!(ids(&long).await, ["t2"]);
+    assert_eq!(ids(&format!("{long}&offset=1")).await, ["t1"]);
+    // The word is in the event, but in another property.
+    assert_eq!(ids(&has("$ai_span_id", "SEARCH")).await, [""; 0]);
     let page = api.get(&format!("ai/traces/?properties={named}")).await;
     let one = &page["results"][0];
     assert_eq!((&one["id"], &one["events"]), (&json!("t1"), &json!(5)));

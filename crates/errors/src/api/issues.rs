@@ -769,6 +769,10 @@ pub async fn bulk(
         let detail = format!("Pick up to {MAX_ISSUES} issues.");
         return Err(ApiError::invalid("ids", detail));
     }
+    let assignee = match change.assignee.filter(|_| change.action == "assign") {
+        Some(assignee) => Some(assignee.check(&context, access.team.id).await?),
+        None => None,
+    };
     let mut transaction = context.postgres.begin().await?;
     match (change.action.as_str(), change.status) {
         ("set_status", Some(status)) => {
@@ -784,10 +788,6 @@ pub async fn bulk(
             set_tag(&mut transaction, &access, &change.ids, tag).await?;
         }
         ("assign", _) => {
-            let assignee = match change.assignee {
-                Some(assignee) => Some(assignee.check(&context, access.team.id).await?),
-                None => None,
-            };
             set_assignee(&mut transaction, &access, &change.ids, assignee).await?;
         }
         _ => {
