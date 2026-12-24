@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type PointerEvent, type ReactNode, useRef } from 'react'
+import { type KeyboardEvent, type PointerEvent, useRef } from 'react'
 
 import { Tooltip } from '@/components/tooltip'
 import { cx } from '@/lib/cx'
@@ -111,16 +111,6 @@ export function ResizeHandle({
       onClick={(event) => event.stopPropagation()}
       className={cx('w-1.5 shrink-0 cursor-col-resize touch-none hover:bg-accent-soft focus-visible:bg-accent-soft', className)}
     />
-  )
-}
-
-/** Name and value in one small box. */
-export function Fact({ name, children }: { name?: string; children: ReactNode }) {
-  return (
-    <span className="inline-flex h-5 max-w-full items-center gap-1 rounded-sm bg-sunken px-1.5 text-xs">
-      {name !== undefined && <span className="shrink-0 text-muted">{name}</span>}
-      <span className="truncate">{children}</span>
-    </span>
   )
 }
 

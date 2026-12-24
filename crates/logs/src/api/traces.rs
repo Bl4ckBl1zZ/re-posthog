@@ -381,7 +381,11 @@ pub(crate) async fn count(
     let query = search(sent)?;
     let range = range(&team, &query)?;
     let filter = Filter::new(&context, &team, Table::Spans, &query, None).await?;
-    let traces = "uniqExactIf(trace_id, is_root_span)";
+    // With `"rootSpans": false` also traces where only another span fits.
+    let traces = match query["rootSpans"] != false {
+        true => "uniqExactIf(trace_id, is_root_span)",
+        false => "uniq(trace_id)",
+    };
     let count = count_rows(&context, Table::Spans, filter.clone(), range, "count()").await?;
     let trace_count = count_rows(&context, Table::Spans, filter, range, traces).await?;
     Ok(Json(SpanCount { count, trace_count }))

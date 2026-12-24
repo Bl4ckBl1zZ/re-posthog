@@ -16,7 +16,7 @@ const readText = (key: string): string | null => {
   }
 }
 
-export function writeStored(teamId: number, name: string, value: unknown) {
+function writeStored(teamId: number, name: string, value: unknown) {
   const key = keyOf(teamId, name)
   const text = JSON.stringify(value)
   try {
@@ -29,10 +29,6 @@ export function writeStored(teamId: number, name: string, value: unknown) {
 }
 
 const keyOf = (teamId: number, name: string) => `logs-${teamId}-${name}`
-
-export function readStored<T>(teamId: number, name: string, initial: T, isValid: (value: unknown) => value is T): T {
-  return parse(readText(keyOf(teamId, name)), initial, isValid)
-}
 
 const parsed = new Map<string, unknown>()
 

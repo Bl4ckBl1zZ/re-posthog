@@ -881,6 +881,10 @@ async fn traces_with_their_spans() {
         .ok("POST", "tracing/spans/count/", json!({"query": {}}))
         .await;
     assert_eq!(count, json!({"count": 4, "traceCount": 2}));
+    // The span that failed counts for its trace, also if it is not the first one of it.
+    let failed = json!({"query": {"rootSpans": false, "statusCodes": [2]}});
+    let count = s.ok("POST", "tracing/spans/count/", failed).await;
+    assert_eq!(count, json!({"count": 1, "traceCount": 1}));
     let services = s
         .ok("GET", "tracing/spans/service-names/", Value::Null)
         .await;

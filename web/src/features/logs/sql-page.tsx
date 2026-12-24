@@ -45,7 +45,7 @@ export function LogsSqlPage() {
           <Button variant="primary" icon={<Play size={14} aria-hidden />} onClick={start}>
             Run
           </Button>
-          <Link to="/project/$teamId/sql" params={{ teamId: team.id }} className="text-accent hover:underline">
+          <Link to="/project/$teamId/sql" params={{ teamId: team.id }} search={{ q: sql }} className="text-accent hover:underline">
             Open the SQL editor
           </Link>
         </div>
