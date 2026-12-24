@@ -20,8 +20,8 @@ export interface RetentionProps extends ChartProps, TimeProps {
   interval: Interval
   /** What a percentage is of: the whole cohort (default) or the period before. */
   reference?: 'total' | 'previous'
-  /** Average over cohorts: each counts the same (default, as in PostHog), or by its size. */
-  mean?: 'simple' | 'weighted'
+  /** Average over cohorts: each counts the same (default, as in PostHog), or by its size. `none`: the table has no row for it. */
+  mean?: 'simple' | 'weighted' | 'none'
   /** The number of the first period, 0 or 1. Default 0. */
   start?: number
   /** Names for breakdown values. PostHog's result only has the id of a cohort. */
@@ -41,7 +41,7 @@ export function useRetention(props: RetentionProps) {
   return useMemo(() => {
     const time = { timezone, computedAt: now, ...(weekStart === undefined ? {} : { weekStart }) }
     const retention = readRetention(results, interval, reference, time, locale, breakdownNames, start)
-    return { retention, mean: meanRetention(retention, mean) }
+    return { retention, mean: meanRetention(retention, mean === 'none' ? 'simple' : mean) }
   }, [results, interval, reference, mean, breakdownNames, start, timezone, weekStart, now, locale])
 }
 
@@ -60,6 +60,7 @@ export function RetentionTable(props: RetentionProps) {
   }
   // The size of a cohort in progress still grows.
   const settled = cohorts.filter(({ incompleteFrom }) => incompleteFrom > 0)
+  const hasMean = props.mean !== 'none'
   const inProgress = cohorts.some(({ incompleteFrom, counts }) => incompleteFrom < counts.length)
   return (
     <Frame
@@ -76,7 +77,7 @@ export function RetentionTable(props: RetentionProps) {
           ...(inProgress ? [cell(incompleteFrom < counts.length ? periods[incompleteFrom]! : null)] : []),
         ]),
       })}
-      notes={[inProgress && '* Still in progress, not in the average', groups.length > 0 && 'Average over all groups']}
+      notes={[inProgress && (hasMean ? '* Still in progress, not in the average' : '* Still in progress'), hasMean && groups.length > 0 && 'Average over all groups']}
     >
       {() => (
         <table className="chart-table chart-heat" aria-label={props.title}>
@@ -92,15 +93,17 @@ export function RetentionTable(props: RetentionProps) {
             </tr>
           </thead>
           <tbody>
-            <tr style={{ fontWeight: 600 }}>
-              <th scope="row" style={{ fontWeight: 600 }}>
-                Average
-              </th>
-              <td>{number(settled.length ? settled.reduce((sum, { size }) => sum + size, 0) / settled.length : null)}</td>
-              {mean.map((value, period) => (
-                <td key={period}>{text(value)}</td>
-              ))}
-            </tr>
+            {hasMean && (
+              <tr style={{ fontWeight: 600 }}>
+                <th scope="row" style={{ fontWeight: 600 }}>
+                  Average
+                </th>
+                <td>{number(settled.length ? settled.reduce((sum, { size }) => sum + size, 0) / settled.length : null)}</td>
+                {mean.map((value, period) => (
+                  <td key={period}>{text(value)}</td>
+                ))}
+              </tr>
+            )}
             {cohorts.map(({ size, counts, values, incompleteFrom }, cohort) => (
               <tr key={cohort}>
                 <th scope="row" title={name(cohort)}>

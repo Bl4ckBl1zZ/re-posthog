@@ -8,7 +8,7 @@ import { SeriesChart, type SeriesExtras } from './series/SeriesChart'
 import { seriesKey } from './series/trends'
 import type { GoalLine, LegendProps, ValueFormat } from './types'
 
-export interface RetentionCurvesProps extends RetentionProps, LegendProps, Pick<SeriesExtras, 'trends'> {
+export interface RetentionCurvesProps extends RetentionProps, LegendProps, Pick<SeriesExtras, 'trends' | 'smooth'> {
   /** One line per cohort, or only the average. With a breakdown the default is one average per group. */
   show?: 'cohorts' | 'average'
   /** Only this period, from 0: how it changes from cohort to cohort. */
@@ -53,7 +53,7 @@ export function RetentionCurves({ show, goalLines, period, withAverage = false, 
       return groups.map(({ key, label, slot: chosen }, place) => {
         const slot = chosen ?? place
         const members = { ...retention, cohorts: cohorts.filter((cohort) => cohort.group?.key === key) }
-        const data = meanRetention(members, props.mean)
+        const data = meanRetention(members, props.mean === 'none' ? 'simple' : props.mean)
         return { key, label, slot, data, previous: false }
       })
     }

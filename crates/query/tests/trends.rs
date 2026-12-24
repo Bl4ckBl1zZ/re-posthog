@@ -817,3 +817,38 @@ async fn actions() {
             .contains("no such action")
     );
 }
+
+/// Every text that an insight gives can be run as SQL by itself.
+#[tokio::test]
+async fn an_insight_as_sql() {
+    let context = common::context().await;
+    let (engine, target) = setup(&context).await;
+    let series = json!([{"kind": "EventsNode", "event": "view"}, {"kind": "EventsNode", "event": "buy"}]);
+    let range = json!({"date_from": "2024-03-01", "date_to": "2024-03-05"});
+    let entity = json!({"id": "view", "type": "events"});
+    let one = json!([series[0]]);
+    for source in [
+        json!({"kind": "TrendsQuery", "series": series}),
+        json!({"kind": "TrendsQuery", "series": series,
+            "breakdownFilter": {"breakdown": "$browser", "breakdown_type": "event"}}),
+        json!({"kind": "FunnelsQuery", "series": series}),
+        json!({"kind": "LifecycleQuery", "series": one}),
+        json!({"kind": "StickinessQuery", "series": one}),
+        json!({"kind": "RetentionQuery", "retentionFilter": {"period": "Day", "totalIntervals": 4,
+            "targetEntity": entity, "returningEntity": entity}}),
+    ] {
+        let source = with(source, json!({"dateRange": range}));
+        let query = json!({"kind": "InsightSqlQuery", "source": {"kind": "InsightVizNode", "source": source}});
+        let answer = ask(&engine, &target, query).await.unwrap();
+        let texts = answer.results.as_array().unwrap();
+        assert!(!texts.is_empty(), "{source}");
+        for text in texts {
+            let sql = json!({"kind": "HogQLQuery", "query": text});
+            let rows = ask(&engine, &target, sql).await;
+            assert!(rows.is_ok(), "{text}: {}", rows.unwrap_err());
+        }
+    }
+    let sql = json!({"kind": "HogQLQuery", "query": "SELECT 1"});
+    let wrong = ask(&engine, &target, json!({"kind": "InsightSqlQuery", "source": sql})).await;
+    assert!(wrong.unwrap_err().contains("have no SQL"));
+}

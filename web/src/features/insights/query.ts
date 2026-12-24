@@ -3,6 +3,7 @@ import { isComplete, type PropertyFilter } from '@/components/property-filter/fi
 import { completeGroups, type FilterGroup, toGroups } from '@/components/property-filter/groups'
 import { type BreakdownFilter, breakdownsOf, cohortsOf, withBreakdowns } from '@/components/series/breakdown'
 import { completeSeries, entityName, isEditableSeries, isMeasured, isSeriesComplete, seriesName, type SeriesNode, withMath } from '@/components/series/series'
+import { eventLabel } from '@/lib/labels'
 
 /**
  * Queries of insights, in the format in which PostHog stores them. Everything that this app does not
@@ -40,6 +41,9 @@ export interface DrawnFilter {
   legendPosition?: string | undefined
   chartStyle?: { curve?: string | undefined; [key: string]: unknown } | null | undefined
 }
+
+/** The part of the node around the query that has the total of a pie. */
+export const PIE_OPTIONS = 'ActionsPie'
 
 export const LEGEND_PLACES = ['top', 'bottom', 'left', 'right'] as const
 
@@ -624,7 +628,7 @@ export function describeQuery(stored: QueryNode | null): string {
     case 'FunnelsQuery':
       return names.join(' → ') || 'Funnel'
     case 'RetentionQuery': {
-      const name = (entity: RetentionEntity | undefined) => entity?.name ?? 'any event'
+      const name = (entity: RetentionEntity | undefined) => (entity?.name ? eventLabel(entity.name) : 'any event')
       const { targetEntity, returningEntity } = query.retentionFilter ?? {}
       return `Retention: ${name(targetEntity)}, then ${name(returningEntity)}`
     }

@@ -201,7 +201,11 @@ async fn insights_are_saved_found_and_changed() {
         .map(|e| e["activity"].clone())
         .collect();
     assert_eq!(actions, ["restored", "deleted", "updated", "created"]);
-    assert!(!history.to_string().contains("TrendsQuery"), "no values");
+    let renamed = &history["results"][2]["detail"]["changes"];
+    assert_eq!(
+        renamed[0],
+        json!({"field": "name", "before": "Views", "after": "New"})
+    );
 
     api.ok(
         "POST",

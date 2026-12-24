@@ -20,6 +20,7 @@ import {
   isTotal,
   type LifecycleFilter,
   movingAverageOf,
+  PIE_OPTIONS,
   type RetentionFilter,
   type StickinessFilter,
   type TrendsFilter,
@@ -176,8 +177,6 @@ function tabsOf(props: EditorProps): Tab[] {
   }
 }
 
-/** The part of the insight around the query that has the total of a pie. */
-export const PIE_OPTIONS = 'ActionsPie'
 
 function trendsTabs({ query, onChange, results, vizOptions, onVizOptions }: EditorProps): Tab[] {
   const filter = query.trendsFilter ?? {}
