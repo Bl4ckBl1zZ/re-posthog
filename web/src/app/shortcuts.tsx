@@ -24,7 +24,9 @@ const GO = { group: 'Go to' }
 
 /** Light becomes dark and the other way round. */
 function turnTheme() {
-  setTheme(getComputedStyle(document.documentElement).colorScheme.startsWith('dark') ? 'light' : 'dark')
+  const { theme } = document.documentElement.dataset
+  const isDark = theme === undefined ? window.matchMedia('(prefers-color-scheme: dark)').matches : theme === 'dark'
+  setTheme(isDark ? 'light' : 'dark')
 }
 
 /** The keys that work on every page, and what else runs along with it. Draws only the list of keys. */

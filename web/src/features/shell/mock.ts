@@ -2,10 +2,12 @@ import { fail, type MockFeature, page } from '@/testing/mock'
 import { mockState } from '@/testing/state'
 
 import type { FolderEntry, OwnInvite, RecentItem, StarredItem, Thing } from '@/app/api'
-import { FOLDER_KINDS } from '@/app/kinds'
 import { LEVELS } from '@/features/auth/api'
 
 import type { Reminder } from './api'
+
+/** Those that are always there. The browser tests load this file too, so it takes nothing from the app but types. */
+const KINDS = ['Actions', 'Cohorts', 'Dashboards', 'Destinations', 'Early access', 'Experiments', 'Feature flags', 'Insights', 'Playlists', 'Surveys']
 
 const thing = (type: string, ref: string, name: string, folder: string, more: Partial<FolderEntry> = {}): FolderEntry => ({
   type,
@@ -34,7 +36,7 @@ export const shell = mockState(
   (): ShellState => ({
     starred: [],
     recent: [],
-    folders: ['Growth', 'Growth/Launch', 'Unfiled', ...FOLDER_KINDS.map(({ many }) => `Unfiled/${many}`)],
+    folders: ['Growth', 'Growth/Launch', 'Unfiled', ...KINDS.map((name) => `Unfiled/${name}`)],
     entries: [
       thing('dashboard', '1', 'Shop overview', 'Growth'),
       thing('dashboard', '2', 'Marketing', 'Unfiled/Dashboards', { created_by: 2 }),

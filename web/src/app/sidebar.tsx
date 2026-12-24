@@ -2,7 +2,6 @@ import { useRouterState } from '@tanstack/react-router'
 import { CircleQuestionMark, Folder, House, LayoutGrid, type LucideIcon, Search, Settings2, Star } from 'lucide-react'
 import { type ReactNode, useEffect, useRef } from 'react'
 
-import { AppLink } from '@/components/app-link'
 import { IconButton } from '@/components/button'
 import { Tooltip } from '@/components/tooltip'
 import { cx } from '@/lib/cx'
@@ -19,7 +18,7 @@ import { usePrefs } from './prefs'
 import { itemsOf, lookOf, pathOf, productAt, productOf, starOf } from './products'
 import { Section } from './section'
 import { useMe, useTeamId } from './session'
-import { linkEntries, SideRow, SMALL_BUTTON } from './side-row'
+import { linkEntries, SideLink, SideRow, SMALL_BUTTON } from './side-row'
 import { useStars } from './star'
 import { StarredList } from './starred-list'
 
@@ -263,14 +262,17 @@ function RailLink({ icon: Icon, label, href, isCurrent }: { icon: LucideIcon; la
   return (
     <li>
       <Tooltip content={label} side="right">
-        <AppLink
-          href={href}
-          aria-current={isCurrent ? 'page' : undefined}
-          className="flex size-8 items-center justify-center rounded-md text-muted hover:bg-sunken hover:text-text aria-[current=page]:bg-accent-soft aria-[current=page]:text-accent"
-        >
-          <Icon size={16} aria-hidden />
-          <span className="sr-only">{label}</span>
-        </AppLink>
+        {/* The tooltip needs an element that takes what it gives. */}
+        <span className="flex">
+          <SideLink
+            href={href}
+            isCurrent={isCurrent}
+            className="flex size-8 items-center justify-center rounded-md text-muted hover:bg-sunken hover:text-text aria-[current=page]:bg-accent-soft aria-[current=page]:text-accent"
+          >
+            <Icon size={16} aria-hidden />
+            <span className="sr-only">{label}</span>
+          </SideLink>
+        </span>
       </Tooltip>
     </li>
   )

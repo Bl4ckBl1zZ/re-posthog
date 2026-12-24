@@ -1,3 +1,4 @@
+import { Link, type LinkProps } from '@tanstack/react-router'
 import { Copy, Ellipsis, ExternalLink, type LucideIcon } from 'lucide-react'
 import { type ComponentProps, type MouseEvent, type ReactNode, type Ref } from 'react'
 
@@ -28,6 +29,23 @@ export function openRowMenu(event: MouseEvent<HTMLElement>) {
   if (!button || event.shiftKey) return
   event.preventDefault()
   button.click()
+}
+
+/** Loads the page while the pointer is on its way. For an address with a search, which `Link` would not take, it does not. */
+export function SideLink({ href, isCurrent, className, children }: { href: string; isCurrent: boolean; className: string; children: ReactNode }) {
+  if (!/^\/project\/\d+\/[\w/-]+$/.test(href)) {
+    return (
+      <AppLink href={href} draggable={false} aria-current={isCurrent ? 'page' : undefined} className={className}>
+        {children}
+      </AppLink>
+    )
+  }
+  const link = { to: href, activeOptions: { exact: true } } as LinkProps
+  return (
+    <Link {...link} draggable={false} aria-current={isCurrent ? 'page' : undefined} className={className}>
+      {children}
+    </Link>
+  )
 }
 
 const LOOK =
@@ -87,9 +105,9 @@ export function SideRow({
             {content}
           </button>
         ) : (
-          <AppLink href={href} draggable={false} aria-current={isCurrent ? 'page' : undefined} className={LOOK}>
+          <SideLink href={href} isCurrent={isCurrent} className={LOOK}>
             {content}
-          </AppLink>
+          </SideLink>
         ))}
       {!editor && (extra !== undefined || menu !== undefined) && (
         // They take no room until they are needed, so that names have all of it. On touch screens they are always there.
