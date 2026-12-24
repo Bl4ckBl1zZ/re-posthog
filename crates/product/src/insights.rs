@@ -368,7 +368,8 @@ async fn get(
     Ok(Json(insight))
 }
 
-fn short_id() -> String {
+/// A name for addresses.
+pub fn short_id() -> String {
     let random = rand::rng().sample_iter(Alphanumeric).take(8);
     random.map(char::from).collect()
 }

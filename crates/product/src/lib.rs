@@ -12,6 +12,7 @@ mod sharing;
 mod templates;
 mod tiles;
 mod variables;
+mod web_presets;
 
 use std::sync::Arc;
 
@@ -30,6 +31,7 @@ pub fn routes() -> OpenApiRouter<Context> {
         .merge(variables::routes())
         .merge(search::routes())
         .merge(home::routes())
+        .merge(web_presets::routes())
 }
 
 pub fn jobs() -> Vec<Arc<dyn JobHandler>> {

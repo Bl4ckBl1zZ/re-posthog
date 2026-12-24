@@ -1640,3 +1640,46 @@ async fn looks_of_dashboards() {
     let answer = api.send(Some(&auth), "DELETE", &foreign, Value::Null).await;
     assert_eq!(answer.0, 404);
 }
+
+#[tokio::test]
+async fn filters_of_web_analytics_under_a_name() {
+    let api = Api::start().await;
+    let path = "web_analytics_filter_presets/";
+    let filters = json!({"from": "-30d", "device": "mobile"});
+    let first = json!({"name": " Phones ", "description": "Small ones", "filters": filters});
+    let first = api.ok("POST", path, first).await;
+    assert_eq!(first["name"], "Phones");
+    assert_eq!(first["filters"], filters);
+    assert_eq!(first["pinned"], false);
+    api.ok("POST", path, json!({"name": "Germany"})).await;
+    let list = api.ok("GET", path, Value::Null).await;
+    assert_eq!(names(&list), ["Germany", "Phones"]);
+
+    let one = format!("{path}{}/", first["short_id"].as_str().unwrap());
+    let pinned = api.ok("PATCH", &one, json!({"pinned": true})).await;
+    assert_eq!(pinned["filters"], filters, "it stays");
+    let list = api.ok("GET", path, Value::Null).await;
+    assert_eq!(names(&list), ["Phones", "Germany"]);
+    let found = format!("{path}?search=small");
+    let found = api.ok("GET", &found, Value::Null).await;
+    assert_eq!(names(&found), ["Phones"]);
+
+    for bad in [
+        json!({}),
+        json!({"name": "  "}),
+        json!({"name": "x", "filters": []}),
+        json!({"name": "x", "pinned": "yes"}),
+    ] {
+        assert_eq!(api.call("POST", path, bad.clone()).await.0, 400, "{bad}");
+    }
+
+    // Not those of others.
+    let auth = format!("Test {}", api.foreign.id);
+    let foreign = format!("/api/projects/{}/{one}", api.foreign.id);
+    for method in ["GET", "DELETE"] {
+        let answer = api.send(Some(&auth), method, &foreign, Value::Null).await;
+        assert_eq!(answer.0, 404, "{method}");
+    }
+    api.ok("DELETE", &one, Value::Null).await;
+    assert_eq!(api.call("GET", &one, Value::Null).await.0, 404);
+}
