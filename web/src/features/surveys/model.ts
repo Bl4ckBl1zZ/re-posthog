@@ -387,6 +387,33 @@ export function readChoices(text: string, before: readonly string[] = []): strin
   return [...new Set(lines)].filter((line) => !before.includes(line))
 }
 
+/** With one more empty choice. An own answer stays the last one, and its branch and translations move with it. */
+export function withNewChoice(question: Question): Question {
+  const { choices = [], hasOpenChoice, translations, branching } = question
+  const place = hasOpenChoice ? Math.max(0, choices.length - 1) : choices.length
+  const longer = (all: string[]) => all.toSpliced(place, 0, '')
+  return {
+    ...question,
+    choices: longer(choices),
+    ...(translations && {
+      translations: Object.fromEntries(
+        Object.entries(translations).map(([code, texts]) => [code, texts.choices ? { ...texts, choices: longer(texts.choices) } : texts]),
+      ),
+    }),
+    ...(branching?.type === 'response_based' && {
+      branching: {
+        ...branching,
+        responseValues: Object.fromEntries(
+          Object.entries(branching.responseValues).map(([key, target]): [string, Target] => [
+            String(Number(key) >= place ? Number(key) + 1 : Number(key)),
+            target,
+          ]),
+        ),
+      },
+    }),
+  }
+}
+
 /** The longest and shortest answer that an open question takes. */
 export const lengthOf = ({ validation }: Question, type: 'min_length' | 'max_length') =>
   validation?.find((rule) => rule.type === type)?.value ?? null

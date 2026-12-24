@@ -26,6 +26,7 @@ import {
   removeQuestion,
   type Target,
   withLength,
+  withNewChoice,
 } from './model'
 
 interface QuestionsEditorProps {
@@ -337,7 +338,7 @@ function ChoicesEditor({ question, onChange }: { question: Question; onChange: (
           size="sm"
           variant="ghost"
           icon={<Plus size={14} aria-hidden />}
-          onClick={() => onChange({ ...question, choices: [...choices, ''], ...translations((all) => [...all, '']) })}
+          onClick={() => onChange(withNewChoice(question))}
         >
           Add choice
         </Button>

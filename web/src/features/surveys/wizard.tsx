@@ -26,7 +26,7 @@ const stepsOf = ({ type }: Pick<Draft, 'type'>): readonly Step[] => (type === 'e
 function problemOf(draft: Draft, step: Step): string | null {
   if (draft.name.trim() === '') return 'Give the survey a name.'
   if (step === 'questions' && draft.questions.some(({ question }) => question.trim() === '')) return 'Each question needs a text.'
-  if (step === 'where' && draft.conditions.urlMatchType === 'regex' && !isPattern(draft.conditions.url ?? '')) return 'The pattern of the address is not valid.'
+  if (step === 'where' && draft.conditions.urlMatchType?.endsWith('regex') && !isPattern(draft.conditions.url ?? '')) return 'The pattern of the address is not valid.'
   return null
 }
 

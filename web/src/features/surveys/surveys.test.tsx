@@ -7,7 +7,7 @@ import { sent } from '@/testing/world'
 import { partsOf } from './draft-review'
 import { unreachable } from './flow'
 import { surveys } from './mock'
-import { moveQuestion, newQuestion, nextStep, type Question, readChoices, removeQuestion, withLength, withoutEmpty } from './model'
+import { moveQuestion, newQuestion, nextStep, type Question, readChoices, removeQuestion, withLength, withNewChoice, withoutEmpty } from './model'
 import { trendOf } from './question-results'
 import { toBars, toSeries } from './results'
 import { withAnswer } from './results-filters'
@@ -91,6 +91,18 @@ test('a list of choices can be pasted', () => {
   expect(readChoices('- One\n2. Two\n\nThree')).toEqual(['One', 'Two', 'Three'])
   expect(readChoices('One\nTwo', ['One'])).toEqual(['Two'])
   expect(withLength(open('a'), 'min_length', 5).validation).toEqual([{ type: 'min_length', value: 5 }])
+})
+
+test('an own answer stays the last choice', () => {
+  const question: Question = {
+    type: 'single_choice',
+    question: 'Why?',
+    choices: ['Price', 'Other'],
+    hasOpenChoice: true,
+    branching: { type: 'response_based', responseValues: { 0: 2, 1: 'end' } },
+  }
+  expect(withNewChoice(question)).toMatchObject({ choices: ['Price', '', 'Other'], branching: { responseValues: { 0: 2, 2: 'end' } } })
+  expect(withNewChoice({ ...question, hasOpenChoice: false }).choices).toEqual(['Price', 'Other', ''])
 })
 
 test('questions behind the end are found', () => {
