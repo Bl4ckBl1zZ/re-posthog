@@ -106,6 +106,12 @@ export function statementsOf(sql: string): Range[] {
   return found
 }
 
+/** The text as an insight has it: without a `;` at its end, which is only for the editor. */
+export function withoutEnd(sql: string): string {
+  const [only, ...others] = statementsOf(sql)
+  return only && others.length === 0 && sql.slice(only.to).includes(';') ? sql.slice(only.from, only.to) : sql
+}
+
 /** The statement at the cursor. Between two it is the one before, and before all it is the first. */
 export function statementAt(sql: string, position: number): Range | null {
   const all = statementsOf(sql)

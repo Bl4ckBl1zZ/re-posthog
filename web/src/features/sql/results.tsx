@@ -1,28 +1,31 @@
-import { Download, Maximize2 } from 'lucide-react'
-import { type ReactNode, useMemo, useState } from 'react'
+import { Ban, Columns2, Copy, Download, Settings, Share2 } from 'lucide-react'
+import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
-import type { QueryAnswer, QueryNode, QueryRun } from '@/api/query'
+import { describeRun, explainQueryError, type QueryAnswer, type QueryNode, type QueryRun } from '@/api/query'
 import { ChartCaution } from '@/charts'
 import { saveCsv, saveJson } from '@/charts/core/save-rows'
 import { Banner } from '@/components/banner'
 import { Button, IconButton } from '@/components/button'
-import { CodeBlock } from '@/components/code-block'
+import { ErrorBoundary } from '@/components/error-boundary'
 import { Menu, MenuItem } from '@/components/menu'
-import { QueryView } from '@/components/query-view'
-import { Select } from '@/components/select'
-import { MultiCombobox } from '@/components/combobox'
-import { SidePanel } from '@/components/side-panel'
-import { EmptyState } from '@/components/states'
-import { type Column, DataTable } from '@/components/table'
+import { Kbd } from '@/components/page'
+import { EmptyState, ErrorState, Skeleton } from '@/components/states'
+import { TimeAgo } from '@/components/time'
+import { toast } from '@/components/toast'
 import { hasPersons, SaveAsCohort } from '@/features/cohorts/save-as-cohort'
+import { copyText } from '@/lib/clipboard'
+import { cx } from '@/lib/cx'
 import { plural } from '@/lib/format'
 
 import { choose, type Rows } from './chart-data'
-import type { TableLook } from './looks'
-import { ChartLooks, TableLooks } from './looks-editor'
-import { type ChartSettings, type Display, DISPLAYS, type Draft, looksOf, NOT_DRAWN, type StoredLooks } from './node'
-import { drawnAs, isOverTime, SqlChart } from './sql-chart'
-import { type NumberedRow, useSqlColumns } from './sql-table'
+import { COPIES, type CopyFormat, saveExcel, toObjects } from './copy'
+import { DisplaySelect } from './display-select'
+import { Grid } from './grid'
+import { SettingsBar } from './looks-editor'
+import { type ChartSettings, type Display, type Draft, isUnknown, looksOf } from './node'
+import { startResize, useStored } from './panes'
+import { drawnAs, SqlChart } from './sql-chart'
+import type { OutputTab } from './store'
 
 type Row = readonly unknown[]
 
@@ -37,8 +40,11 @@ interface ResultsProps {
   chart: ChartSettings
   /** The insight that it was opened from. */
   base: Draft['base']
+  tab: OutputTab
+  onTab: (tab: OutputTab) => void
   onDisplay: (display: Display) => void
   onChart: (chart: ChartSettings) => void
+  onShare: () => void
   /** A doubt about the numbers, for exports. */
   caution: string | null
 }
@@ -49,201 +55,296 @@ const toRows = ({ columns, types, results }: QueryAnswer<Row[]>): Rows => ({
   rows: results,
 })
 
-const toObjects = (columns: readonly string[], rows: readonly Row[]) =>
-  rows.map((row) => Object.fromEntries(columns.map((column, index) => [column, row[index]])))
+const RUN_HINT = (
+  <>
+    Press <Kbd>⌘</Kbd> or <Kbd>Ctrl</Kbd> <Kbd>↵</Kbd> to run the query at your cursor. Separate multiple statements with <code>;</code> to run them independently.
+  </>
+)
 
-/** The answer to a query as a table or chart, with what can be done with it. */
-export function Results({ run, teamId, query, title, timezone, display, chart, base, onDisplay, onChart, caution }: ResultsProps) {
+/** The answer to a query as rows and as a chart, one or both, with what can be done with it. */
+export function Results(props: ResultsProps) {
+  const { run, teamId, query, title, display, chart, base, tab, onTab, onDisplay, onChart, onShare, caution } = props
   const { data } = run
+  const [isSplit, setSplit] = useStored('sql-split', false)
+  const [hasSettings, setHasSettings] = useStored('sql-settings', true)
+  const [share, setShare] = useStored('sql-split-share', 50)
+  const [wrap, setWrap] = useState(false)
+  const body = useRef<HTMLDivElement>(null)
+  const rows = useMemo(() => data && toRows(data), [data])
   const looks = useMemo(() => looksOf({ chart, base }), [chart, base])
-  const instead = display === 'ActionsTable' && typeof base?.display === 'string' ? NOT_DRAWN[base.display] : undefined
+  const showsRows = isSplit || tab === 'results'
+  const showsChart = isSplit || tab === 'visualization'
+  const hasRows = !!rows && rows.rows.length > 0
+  const table = rows && { columns: rows.columns, rows: rows.rows }
+
+  const copy = (format: CopyFormat) => {
+    if (!table) return
+    copyText(COPIES[format](table)).then(
+      () => toast.success(`Copied ${plural(table.rows.length, 'row')} as ${format}`),
+      () => toast.error('Could not copy'),
+    )
+  }
+  const resultActions = (
+    <>
+      {data && query && hasRows && hasPersons(data.columns ?? []) && <SaveAsCohort teamId={teamId} name={title} query={query} />}
+      <Menu align="end" trigger={<Button size="sm" variant="ghost" icon={<Copy size={14} aria-hidden />} disabled={!hasRows}>Copy</Button>}>
+        {(['CSV', 'JSON', 'Excel', 'Markdown'] as const).map((format) => (
+          <MenuItem key={format} onSelect={() => copy(format)}>
+            {format}
+          </MenuItem>
+        ))}
+      </Menu>
+      <Menu align="end" trigger={<Button size="sm" variant="ghost" icon={<Download size={14} aria-hidden />} disabled={!hasRows}>Export</Button>}>
+        <MenuItem onSelect={() => table && saveCsv(title, table.columns, table.rows, caution)}>CSV</MenuItem>
+        <MenuItem onSelect={() => table && saveExcel(title, table)}>XLSX</MenuItem>
+        <MenuItem onSelect={() => table && saveJson(title, toObjects(table))}>JSON</MenuItem>
+      </Menu>
+      <Button size="sm" variant="ghost" icon={<Share2 size={14} aria-hidden />} onClick={onShare}>
+        Share
+      </Button>
+    </>
+  )
+  const chartActions = (
+    <>
+      <DisplaySelect value={display} data={rows} onChange={onDisplay} />
+      <IconButton size="sm" label="Visualization settings" aria-pressed={hasSettings} variant={hasSettings ? 'secondary' : 'ghost'} icon={<Settings size={14} aria-hidden />} onClick={() => setHasSettings(!hasSettings)} />
+    </>
+  )
+  const tabButton = (value: OutputTab, label: string) => (
+    <button
+      type="button"
+      role="tab"
+      id={`sql-tab-${value}`}
+      aria-controls="sql-output"
+      aria-selected={tab === value}
+      tabIndex={tab === value ? 0 : -1}
+      onClick={() => onTab(value)}
+      onKeyDown={(event) => {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+        const other = value === 'results' ? 'visualization' : 'results'
+        onTab(other)
+        document.getElementById(`sql-tab-${other}`)?.focus()
+      }}
+      className={cx('h-10 shrink-0 border-b-2 px-1 font-medium outline-offset-[-2px]', tab === value ? 'border-accent text-text' : 'border-transparent text-muted hover:text-text')}
+    >
+      {label}
+    </button>
+  )
+  const split = (
+    <IconButton
+      size="sm"
+      label={isSplit ? 'Exit split view and show only the results' : 'Split view: show the results and the visualization side by side'}
+      aria-pressed={isSplit}
+      variant={isSplit ? 'secondary' : 'ghost'}
+      icon={<Columns2 size={14} aria-hidden />}
+      onClick={() => {
+        if (isSplit) onTab('results')
+        setSplit(!isSplit)
+      }}
+    />
+  )
+  const bar = 'flex min-h-[41px] shrink-0 items-center gap-2 overflow-x-auto border-b border-line px-2'
+
   return (
-    <section aria-label="Results" className="min-w-0 rounded-lg border border-line bg-surface">
-      <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2">
-        <span className="mr-auto text-muted tabular-nums">
-          {data ? `${plural(data.results.length, 'row')}${data.hasMore ? ', there are more' : ''}` : 'Results'}
-        </span>
-        <div className="w-36">
-          <Select aria-label="Show as" options={DISPLAYS} value={display} onChange={onDisplay} />
+    <section aria-label="Results" className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface">
+      {!isSplit && (
+        <div className={bar}>
+          {split}
+          <div role="tablist" aria-label="Output" className="flex gap-3">
+            {tabButton('results', 'Results')}
+            {tabButton('visualization', 'Visualization')}
+          </div>
+          <div className="ml-auto flex shrink-0 items-center gap-1">{showsRows ? resultActions : chartActions}</div>
         </div>
-        {data && query && data.results.length > 0 && hasPersons(data.columns ?? []) && (
-          <SaveAsCohort teamId={teamId} name={title} query={query} />
-        )}
-        <Menu
-          align="end"
-          trigger={
-            <Button icon={<Download size={14} aria-hidden />} disabled={!data}>
-              Export
-            </Button>
-          }
-        >
-          <MenuItem onSelect={() => data && saveCsv(title, data.columns ?? [], data.results, caution)}>CSV</MenuItem>
-          <MenuItem onSelect={() => data && saveJson(title, toObjects(data.columns ?? [], data.results))}>JSON</MenuItem>
-        </Menu>
-      </div>
-      <QueryView run={run} idle={<EmptyState title="No result yet">Run the query to see its rows here.</EmptyState>}>
-        {(answer) => {
-          const rows = toRows(answer)
-          const drawn = drawnAs(display, rows)
-          return (
-          <>
-            {answer.hasMore && (
-              <div className="p-3">
-                <Banner>
-                  These are only the first {answer.results.length.toLocaleString('en')} rows, also in an export. Write a
-                  larger <code>LIMIT</code> to get more, up to 50,000.
-                </Banner>
+      )}
+      <div ref={body} id="sql-output" {...(!isSplit && { role: 'tabpanel', 'aria-labelledby': `sql-tab-${tab}` })} className={cx('flex min-h-0 flex-1', isSplit && 'max-md:flex-col')}>
+        {showsRows && (
+          <div aria-label="Rows of the result" role="group" className="flex min-h-0 min-w-0 flex-col max-md:w-full! max-md:flex-1" style={isSplit ? { width: `${share}%`, minWidth: 256 } : { width: '100%' }}>
+            {isSplit && (
+              <div className={bar}>
+                {split}
+                <span className="font-medium">Results</span>
+                <div className="ml-auto flex shrink-0 items-center gap-1">{resultActions}</div>
               </div>
             )}
-            {drawn === 'ActionsTable' ? (
-              <>
-                {rows.rows.length > 0 && (
-                  <div className="px-4 pt-4">
-                    {instead !== undefined && (
-                      <p className="mb-2 text-xs text-muted">PostHog draws this as {instead}, which does not exist here for SQL. It stays so until you choose something else.</p>
-                    )}
-                    <TableLooks data={rows} look={looks.table} onChange={(table) => onChart({ ...chart, table })} />
-                  </div>
-                )}
-                <ResultTable data={rows} look={looks.table} />
-              </>
-            ) : (
-              <ChartCaution value={caution}>
-                <ResultChart
+            <Answer run={run} idle={<EmptyState title="No result yet">Query results will appear here. {RUN_HINT}</EmptyState>}>
+              {rows && (
+                <Grid
+                  label="Rows"
                   data={rows}
-                  title={title}
-                  timezone={timezone}
-                  display={drawn}
-                  chart={chart}
-                  looks={looks}
-                  onChart={onChart}
-                  computedAt={answer.last_refresh}
+                  look={looks.table}
+                  onLook={(next) => onChart({ ...chart, table: next })}
+                  isVirtual
+                  canOpen
+                  wrap={wrap}
+                  empty={<EmptyState title="Query produced no results">The query worked, and nothing fits its conditions.</EmptyState>}
                 />
-              </ChartCaution>
+              )}
+            </Answer>
+          </div>
+        )}
+        {isSplit && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Width of the results"
+            aria-valuenow={Math.round(share)}
+            aria-valuemin={20}
+            aria-valuemax={80}
+            tabIndex={0}
+            onPointerDown={startResize(({ x }) => {
+              const box = body.current?.getBoundingClientRect()
+              if (box) setShare(Math.min(80, Math.max(20, ((x - box.x) / box.width) * 100)))
+            })}
+            onKeyDown={(event) => {
+              const by = event.key === 'ArrowLeft' ? -5 : event.key === 'ArrowRight' ? 5 : 0
+              if (by !== 0) setShare(Math.min(80, Math.max(20, share + by)))
+            }}
+            className="w-1 shrink-0 cursor-col-resize touch-none border-l border-line hover:bg-accent max-md:hidden"
+          />
+        )}
+        {showsChart && (
+          <div aria-label="Visualization" role="group" className="flex min-h-0 min-w-0 flex-1 flex-col max-md:border-t max-md:border-line">
+            {isSplit && (
+              <div className={bar}>
+                <span className="font-medium">Visualization</span>
+                <div className="ml-auto flex shrink-0 items-center gap-1">{chartActions}</div>
+              </div>
             )}
-          </>
-          )
-        }}
-      </QueryView>
+            <Answer run={run} idle={<EmptyState title="No result yet">Query results will be visualized here. {RUN_HINT}</EmptyState>}>
+              {data && rows && (hasRows ? <Visualization {...props} data={rows} looks={looks} computedAt={data.last_refresh} hasSettings={hasSettings} wrap={wrap} onWrap={setWrap} /> : <EmptyState title="Query produced no results">There is nothing to draw.</EmptyState>)}
+            </Answer>
+          </div>
+        )}
+      </div>
+      <Status run={run} />
     </section>
   )
 }
 
-function ResultTable({ data, look }: { data: Rows; look: TableLook }) {
-  const { columns, types, rows } = data
-  const values = useSqlColumns(data, look, '12rem')
-  const [open, setOpen] = useState<number | null>(null)
-  const numbered = useMemo(() => rows.map((row, index): NumberedRow => ({ index, row })), [rows])
-  const shown = useMemo(
-    (): Column<NumberedRow>[] => [
-      {
-        id: 'open',
-        header: 'Open row',
-        hideHeader: true,
-        width: '3.5rem',
-        cell: ({ index }) => (
-          <IconButton
-            size="sm"
-            label={`Open row ${index + 1}`}
-            icon={<Maximize2 size={12} aria-hidden />}
-            onClick={() => setOpen(index)}
-          />
-        ),
-      },
-      ...values,
-    ],
-    [values],
-  )
-  const row = open === null ? undefined : rows[open]
-  return (
-    <>
-      <DataTable
-        label="Rows"
-        columns={shown}
-        rows={numbered}
-        rowKey={({ index }) => index}
-        height={`min(${rows.length * 33 + 50}px, 60vh)`}
-        selectedKey={open}
-        empty={<EmptyState title="No rows">The query worked, and nothing fits its conditions.</EmptyState>}
-      />
-      <SidePanel open={row !== undefined} onClose={() => setOpen(null)} title={`Row ${(open ?? 0) + 1}`} contentKey={open ?? ''} size="lg">
-        <dl className="flex flex-col gap-3">
-          {columns.map((name, at) => (
-            <div key={at}>
-              <dt className="mb-1 flex gap-2 font-medium">
-                <span className="wrap-anywhere">{name}</span> <span className="text-xs leading-5 text-muted">{types[at]}</span>
-              </dt>
-              <dd>
-                <CodeBlock code={pretty(row?.[at])} label={`Value of ${name}`} />
-              </dd>
-            </div>
-          ))}
-        </dl>
-      </SidePanel>
-    </>
-  )
-}
-
-/** Lists, objects and JSON text over several lines. */
-function pretty(value: unknown): string {
-  if (typeof value !== 'string') return JSON.stringify(value ?? null, null, 2)
-  if (!/^\s*[[{]/.test(value)) return value
-  try {
-    // Large numbers would be rounded: leave a text that has any as it is.
-    return /\d{16}/.test(value) ? value : JSON.stringify(JSON.parse(value), null, 2)
-  } catch {
-    return value
-  }
-}
-
-interface ResultChartProps extends Pick<ResultsProps, 'title' | 'timezone' | 'chart' | 'onChart'> {
-  display: Exclude<Display, 'ActionsTable' | 'Auto'>
-  data: Rows
-  looks: StoredLooks
-  computedAt: string
-}
-
-const NONE = ''
-
-function ResultChart({ data, title, timezone, display, chart, looks, onChart, computedAt }: ResultChartProps) {
-  const choice = useMemo(() => choose(data, chart), [data, chart])
-  const { x, y, breakdown } = choice
-  const options = [...new Set(data.columns)].map((name) => ({ value: name, label: name }))
-  return (
-    <div className="p-4">
-      <div className="mb-4 flex flex-wrap items-end gap-3">
-        {display !== 'BoldNumber' && (
-          <Picker label="X axis">
-            <Select aria-label="X axis" options={options} value={x ?? NONE} placeholder="Column" onChange={(next) => onChart({ ...chart, x: next })} />
-          </Picker>
+/** What there is of a result: itself, a fault, or that it is on its way. */
+function Answer({ run, idle, children }: { run: QueryRun<Row[]>; idle: ReactNode; children: ReactNode }) {
+  const { data, error, isRunning, isOutdated, isCancelled, refresh } = run
+  const problem = error && explainQueryError(error)
+  let content: ReactNode = idle
+  if (data && !(problem && isOutdated)) {
+    return (
+      <div aria-busy={isRunning} className={cx('flex min-h-0 flex-1 flex-col transition-[filter]', isOutdated && 'grayscale')}>
+        {problem && (
+          <div className="p-3">
+            <Banner tone="warning">Could not refresh: {problem.detail}</Banner>
+          </div>
         )}
-        <Picker label="Values" wide>
-          <MultiCombobox aria-label="Values" options={options} values={y} onChange={(next) => onChart({ ...chart, y: next })} />
-        </Picker>
-        {!['ActionsPie', 'ActionsDonut', 'ActionsBarValue', 'BoldNumber'].includes(display) && (isOverTime(data, choice) || breakdown !== null || data.columns.length > 2) && (
-          <Picker label="Split by">
-            <Select
-              aria-label="Split by"
-              options={[{ value: NONE, label: 'Nothing' }, ...options.filter(({ value }) => value !== x && !y.includes(value))]}
-              value={breakdown ?? NONE}
-              onChange={(next) => onChart({ ...chart, breakdown: next === NONE ? null : next })}
-            />
-          </Picker>
-        )}
+        <div className="flex min-h-0 flex-1 flex-col">
+          <ErrorBoundary retryOnChange>{children}</ErrorBoundary>
+        </div>
       </div>
-      <ChartLooks data={data} choice={choice} display={display} looks={looks} onChange={(next) => onChart({ ...chart, ...next })} />
-      <SqlChart data={data} choice={choice} display={display} looks={looks} title={title} timezone={timezone} computedAt={computedAt} />
+    )
+  }
+  if (problem) content = <ErrorState title={problem.title} error={new Error(problem.detail)} {...(problem.canRetry && { onRetry: refresh })} />
+  else if (isRunning) {
+    content = (
+      <div className="h-full p-4">
+        <Skeleton className="h-full min-h-24 w-full" />
+      </div>
+    )
+  } else if (isCancelled) {
+    content = (
+      <EmptyState icon={<Ban size={20} aria-hidden />} title="Stopped" action={<Button onClick={refresh}>Run again</Button>}>
+        The query was stopped before it was done.
+      </EmptyState>
+    )
+  }
+  return <div className="min-h-0 flex-1 overflow-y-auto">{content}</div>
+}
+
+/** How long the query has run, in milliseconds. `null`: it did not run here, but came from what is kept. */
+function useElapsed(isRunning: boolean): number | null {
+  const [elapsed, setElapsed] = useState<number | null>(null)
+  useEffect(() => {
+    if (!isRunning) return
+    const start = performance.now()
+    const tick = () => setElapsed(performance.now() - start)
+    const timer = setInterval(tick, 100)
+    return () => {
+      clearInterval(timer)
+      tick()
+    }
+  }, [isRunning])
+  return elapsed
+}
+
+const LIMIT = 'These are only the first rows, also in a copy or export. Write a larger LIMIT to get more, up to 50,000.'
+
+function Status({ run }: { run: QueryRun<Row[]> }) {
+  const { data, isRunning, isOutdated, error } = run
+  const elapsed = useElapsed(isRunning)
+  return (
+    <div className="flex min-h-8 shrink-0 items-center gap-2 overflow-x-auto border-t border-line px-3 text-xs whitespace-nowrap text-muted">
+      <span role="status">{isRunning ? (elapsed !== null && elapsed > 1000 ? describeRun(run) : '') : data && !isOutdated ? `${plural(data.results.length, 'row')}${data.hasMore ? ', there are more' : ''}` : ''}</span>
+      {data?.hasMore && !isRunning && !isOutdated && (
+        <span title={LIMIT} className="truncate">
+          · Write a larger <code>LIMIT</code> to get more, up to 50,000
+        </span>
+      )}
+      {data && !isRunning && !isOutdated && (
+        <span>
+          · Calculated <TimeAgo value={data.last_refresh} />
+        </span>
+      )}
+      {elapsed !== null && <span className={cx('ml-auto tabular-nums', error && 'text-danger')}>{(elapsed / 1000).toFixed(elapsed < 1000 ? 2 : 1)}s</span>}
     </div>
   )
 }
 
-function Picker({ label, wide = false, children }: { label: string; wide?: boolean; children: ReactNode }) {
+function useHeight(ref: RefObject<HTMLElement | null>): number {
+  const [height, setHeight] = useState(0)
+  useLayoutEffect(() => {
+    const element = ref.current
+    if (!element) return
+    const update = () => setHeight(element.clientHeight)
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [ref])
+  return height
+}
+
+interface VisualizationProps extends ResultsProps {
+  data: Rows
+  looks: ReturnType<typeof looksOf>
+  computedAt: string
+  hasSettings: boolean
+  wrap: boolean
+  onWrap: (wrap: boolean) => void
+}
+
+/** Room for the buttons, the legend and the notes around a drawing. */
+const AROUND = 96
+
+function Visualization({ data, title, timezone, display, chart, base, looks, onChart, caution, computedAt, hasSettings, wrap, onWrap }: VisualizationProps) {
+  const choice = useMemo(() => choose(data, chart), [data, chart])
+  const drawn = drawnAs(display, data)
+  const place = useRef<HTMLDivElement>(null)
+  const height = useHeight(place)
   return (
-    <div className={wide ? 'w-72 max-w-full' : 'w-44'}>
-      <div aria-hidden className="mb-1 font-medium">
-        {label}
+    <div className="flex min-h-0 flex-1 max-md:flex-col">
+      {hasSettings && <SettingsBar data={data} choice={choice} display={drawn} chart={chart} looks={looks} onChange={onChart} wrap={wrap} onWrap={onWrap} />}
+      <div ref={place} className={cx('min-h-0 min-w-0 flex-1 overflow-auto', drawn !== 'ActionsTable' && 'p-4')}>
+        {drawn === 'ActionsTable' ? (
+          <>
+            {display === 'ActionsTable' && isUnknown(base?.display) && (
+              <p className="p-3 text-xs text-muted">PostHog draws this in another way ({base?.display}), which does not exist here. It stays so until you choose something else.</p>
+            )}
+            <Grid label={title} data={data} look={looks.table} onLook={(table) => onChart({ ...chart, table })} isVirtual wrap={wrap} />
+          </>
+        ) : (
+          <ChartCaution value={caution}>
+            <SqlChart data={data} choice={choice} display={drawn} looks={looks} title={title} timezone={timezone} computedAt={computedAt} height={Math.max(160, height - AROUND)} />
+          </ChartCaution>
+        )}
       </div>
-      {children}
     </div>
   )
 }

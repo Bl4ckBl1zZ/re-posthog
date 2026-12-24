@@ -1,4 +1,4 @@
-import { Plus, X } from 'lucide-react'
+import { X } from 'lucide-react'
 
 import { IconButton } from '@/components/button'
 import { cx } from '@/lib/cx'
@@ -10,13 +10,12 @@ interface TabBarProps {
   active: string
   onSelect: (id: string) => void
   onClose: (tab: SqlTab) => void
-  onAdd: () => void
 }
 
 /** Open queries. These are buttons and no tabs for screen readers, as a tab cannot have a button to close it. */
-export function TabBar({ tabs, active, onSelect, onClose, onAdd }: TabBarProps) {
+export function TabBar({ tabs, active, onSelect, onClose }: TabBarProps) {
   return (
-    <nav aria-label="Open queries" className="mb-3 flex items-end gap-1 border-b border-line">
+    <nav aria-label="Open queries" className="flex items-end gap-1">
       <ul className="flex min-w-0 overflow-x-auto">
         {tabs.map((tab) => {
           const isActive = tab.id === active
@@ -48,9 +47,6 @@ export function TabBar({ tabs, active, onSelect, onClose, onAdd }: TabBarProps) 
           )
         })}
       </ul>
-      <div className="flex h-9 items-center">
-        <IconButton size="sm" label="New query" icon={<Plus size={14} aria-hidden />} onClick={onAdd} />
-      </div>
     </nav>
   )
 }

@@ -603,8 +603,8 @@ async fn change(
 ) -> Result<Value, ApiError> {
     let mut transaction = context.postgres.begin().await?;
     // Only one that is to come back may be a deleted one.
-    let found: Option<(i64, String, bool, Value)> = sqlx::query_as(
-        "SELECT id, name, deleted_at IS NOT NULL, coalesce(query, '{}') FROM insights
+    let found: Option<(i64, String, bool)> = sqlx::query_as(
+        "SELECT id, name, deleted_at IS NOT NULL FROM insights
          WHERE team_id = $1 AND (short_id = $2 OR id = $3) AND ($4 OR deleted_at IS NULL)
          ORDER BY short_id <> $2 LIMIT 1 FOR UPDATE",
     )
@@ -614,12 +614,12 @@ async fn change(
     .bind(change.deleted == Some(false))
     .fetch_optional(&mut *transaction)
     .await?;
-    let (id, name, was_deleted, before) = found.ok_or(ApiError::NotFound)?;
-    if change.query.is_some() {
-        keep_first(&mut transaction, id, &before).await?;
-    }
+    let (id, name, was_deleted) = found.ok_or(ApiError::NotFound)?;
     // A favourite is no change of the insight.
     let is_content = change.fields().iter().any(|field| *field != "favorited");
+    if change.query.is_some() {
+        keep_first(&mut transaction, id).await?;
+    }
     sqlx::query(
         "UPDATE insights SET name = coalesce($2, name), description = coalesce($3, description),
             query = coalesce($4, query), favorited = coalesce($5, favorited),

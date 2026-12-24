@@ -1,12 +1,10 @@
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 
-import { insights } from '@/features/insights/mock'
+import { insights, makeInsight } from '@/features/insights/mock'
 import { fail } from '@/testing/mock'
 import { renderApp } from '@/testing/render'
 import { sent } from '@/testing/world'
-
-import { makeInsight } from '@/features/insights/mock'
 
 import { SqlCell } from './cell'
 import { DEMO, sqlData } from './mock'
@@ -25,7 +23,8 @@ test('a link opens a text without running it', async () => {
   const { user, world, router } = renderApp(at(DEMO.top))
   // The first test also loads the code of the page.
   await screen.findByLabelText('SQL', { selector: '[contenteditable]' }, { timeout: 20_000 })
-  await waitFor(() => expect(router.state.location.href).toBe('/project/1/sql'))
+  // Its text moves behind the `#`, which no server sees.
+  await waitFor(() => expect(router.history.location.href).toBe(`/project/1/sql#q=${encodeURIComponent(DEMO.top)}`))
   expect(screen.getByText('No result yet')).toBeTruthy()
   expect(queries(world)).toEqual([])
   await run(user)
@@ -64,7 +63,7 @@ test('says up to which day there are exchange rates', async () => {
 test('stops a query', async () => {
   const { user } = renderApp(at(DEMO.slow))
   await run(user)
-  await user.click(await screen.findByRole('button', { name: 'Stop' }))
+  await user.click(await screen.findByRole('button', { name: 'Cancel' }))
   expect(await screen.findByText('Stopped')).toBeTruthy()
 })
 
@@ -88,8 +87,16 @@ test('tabs are there after a reload', async () => {
   await waitFor(() => expect(document.querySelector('.cm-content')?.textContent).toContain('ORDER BY total DESC'))
 })
 
+/** Opens the menu with the variables, and the fields of one that the text uses. */
+async function openVariable({ user }: ReturnType<typeof renderApp>, name: string) {
+  await user.click(await screen.findByRole('button', { name: /^Variables/ }))
+  await user.click(await screen.findByRole('button', { name: new RegExp(`^${name}`) }))
+}
+
 test('a variable has its default, and can be changed', async () => {
-  const { user, world } = renderApp(at(DEMO.variable))
+  const app = renderApp(at(DEMO.variable))
+  const { user, world } = app
+  await openVariable(app, 'Event name')
   const input = await screen.findByLabelText<HTMLInputElement>('Event name')
   expect(input.value).toBe('$pageview')
   await user.clear(input)
@@ -100,15 +107,18 @@ test('a variable has its default, and can be changed', async () => {
 })
 
 test('a variable with several values from a query', async () => {
-  const { user, world } = renderApp(at(DEMO.variable), (world) => {
+  const app = renderApp(at(DEMO.variable), (world) => {
     Object.assign(sqlData(world).variables.at(-1)!, { type: 'List', is_multi: true, values_query: DEMO.browsers, default_value: ['ch'] })
   })
+  const { user, world } = app
+  await openVariable(app, 'Event name')
   const input = await screen.findByRole('combobox', { name: 'Event name' })
   await screen.findByText('Chrome')
   await user.click(input)
   expect((await screen.findAllByRole('option')).map(({ textContent }) => textContent)).toEqual(['Chrome', 'Firefox'])
   await user.click(screen.getByRole('option', { name: 'Firefox' }))
-  // The rest of the page cannot be reached while the list is open.
+  // The list first, and then the menu.
+  await user.keyboard('{Escape}')
   await user.keyboard('{Escape}')
   await run(user)
   await waitFor(() => {
@@ -118,67 +128,228 @@ test('a variable with several values from a query', async () => {
 })
 
 test('a date that moves can be read and changed', async () => {
-  renderApp(at(DEMO.variable), (world) => {
+  const app = renderApp(at(DEMO.variable), (world) => {
     Object.assign(sqlData(world).variables.at(-1)!, { type: 'Date', default_value: '-7d' })
   })
+  await openVariable(app, 'Event name')
   expect((await screen.findByLabelText<HTMLInputElement>('Event name')).value).toBe('-7d')
 })
 
+async function newVariable({ user }: ReturnType<typeof renderApp>, type: string) {
+  await user.click(await screen.findByRole('button', { name: /^Variables/ }))
+  await user.click(await screen.findByRole('button', { name: 'New variable' }))
+  await user.click(await screen.findByRole('menuitem', { name: type }))
+  return within(await screen.findByRole('dialog', { name: `New ${type} variable` }))
+}
+
 test('a new variable with choices from a query', async () => {
-  const { user, world } = renderApp('/project/1/sql')
-  await user.click(await screen.findByRole('button', { name: 'More' }))
-  await user.click(await screen.findByRole('menuitem', { name: 'New variable' }))
-  await user.type(await screen.findByLabelText('Name'), 'Browser')
-  await user.click(screen.getByRole('combobox', { name: 'Type' }))
-  await user.click(await screen.findByRole('option', { name: 'From a list' }))
-  await user.click(screen.getByRole('switch', { name: 'Several values at once' }))
-  await user.click(screen.getByRole('switch', { name: 'Choices from a query' }))
-  await user.type(screen.getByLabelText('Query'), 'SELECT 1')
-  await user.type(screen.getByLabelText('Default value'), 'a{Enter}b')
-  await user.click(screen.getByRole('button', { name: 'Add variable' }))
+  const app = renderApp('/project/1/sql')
+  const { user, world } = app
+  const dialog = await newVariable(app, 'List')
+  await user.type(dialog.getByLabelText('Name'), 'Browser')
+  await user.click(dialog.getByRole('switch', { name: 'Allow multiple selections' }))
+  await user.click(dialog.getByRole('combobox', { name: 'Options source' }))
+  await user.click(await screen.findByRole('option', { name: 'HogQL query' }))
+  await user.type(dialog.getByLabelText('Options query'), 'SELECT 1')
+  await user.type(dialog.getByLabelText('Default value'), 'a{Enter}b')
+  await user.click(dialog.getByRole('button', { name: 'Save' }))
   await waitFor(() => expect(sent(world, 'POST', '/api/projects/1/insight_variables/')).toEqual([
     { name: 'Browser', type: 'List', default_value: ['a', 'b'], values: null, is_multi: true, values_query: 'SELECT 1' },
   ]))
 })
 
 test('a new variable is written into the text', async () => {
-  const { user } = renderApp('/project/1/sql')
-  await user.click(await screen.findByRole('button', { name: 'More' }))
-  await user.click(await screen.findByRole('menuitem', { name: 'New variable' }))
-  await user.type(await screen.findByLabelText('Name'), 'Event name')
-  await user.click(screen.getByRole('button', { name: 'Add variable' }))
+  const app = renderApp('/project/1/sql')
+  const { user } = app
+  const dialog = await newVariable(app, 'String')
+  await user.type(dialog.getByLabelText('Name'), 'Event name')
+  await user.click(dialog.getByRole('button', { name: 'Save' }))
   expect(await screen.findByText('A variable with this name exists.')).toBeTruthy()
-  await user.clear(screen.getByLabelText('Name'))
-  await user.type(screen.getByLabelText('Name'), 'Plan')
-  await user.click(screen.getByRole('button', { name: 'Add variable' }))
+  await user.clear(dialog.getByLabelText('Name'))
+  await user.type(dialog.getByLabelText('Name'), 'Plan')
+  await user.click(dialog.getByRole('button', { name: 'Save' }))
   await waitFor(() => expect(document.querySelector('.cm-content')?.textContent).toBe('{variables.plan}'))
 })
 
-test('filters are shown where the text uses them', async () => {
-  const { user, world } = renderApp(at(DEMO.filtered))
-  await user.click(await screen.findByRole('switch', { name: 'Leave out internal and test users' }))
-  await run(user)
-  await screen.findByText('1 row')
-  expect(queries(world)[0]).toMatchObject({ query: { filters: { filterTestAccounts: true } } })
+test('a variable is changed and deleted from the editor', async () => {
+  const app = renderApp(at(DEMO.variable))
+  const { user, world } = app
+  await openVariable(app, 'Event name')
+  await user.click(screen.getByRole('button', { name: 'Modify variable' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Editing Event name' }))
+  await user.clear(dialog.getByLabelText('Default value'))
+  await user.type(dialog.getByLabelText('Default value'), 'signed up')
+  await user.click(dialog.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(sqlData(world).variables.at(-1)?.default_value).toBe('signed up'))
+  await openVariable(app, 'Event name')
+  await user.click(await screen.findByRole('button', { name: 'Modify variable' }))
+  await user.click(await screen.findByRole('button', { name: 'Delete variable' }))
+  await user.click(await screen.findByRole('button', { name: 'Delete' }))
+  await waitFor(() => expect(sqlData(world).variables.some(({ code_name }) => code_name === 'event_name')).toBe(false))
 })
 
-test('saves an insight, and then its changes', async () => {
+test('a change of the filters runs the query again', async () => {
+  const { user, world } = renderApp(at(DEMO.filtered))
+  await run(user)
+  await screen.findByText('1 row')
+  await user.click(screen.getByRole('button', { name: /^Filters/ }))
+  await user.click(await screen.findByRole('switch', { name: 'Filter out internal and test users' }))
+  await waitFor(() => expect(queries(world)).toHaveLength(2))
+  expect(queries(world)[1]).toMatchObject({ query: { filters: { filterTestAccounts: true } } })
+})
+
+test('filters that the text does not use say so', async () => {
   const { user, world } = renderApp(at(DEMO.top))
-  await user.click(await screen.findByRole('button', { name: 'Save as insight' }))
-  await user.type(await screen.findByLabelText('Name'), 'Top events')
-  await user.click(screen.getByRole('button', { name: 'Save' }))
-  await screen.findByRole('button', { name: 'Close Top events' })
+  await user.click(await screen.findByRole('button', { name: /^Filters/ }))
+  await user.click(await screen.findByRole('switch', { name: 'Filter out internal and test users' }))
+  expect(await screen.findByText(/These filters do nothing yet/)).toBeTruthy()
+  expect(queries(world)).toEqual([])
+})
+
+test('only the statement at the cursor runs', async () => {
+  // Coming from an address, the cursor is at the end.
+  const { user, world } = renderApp(at(`SELECT evnt;\n${DEMO.top};\n`))
+  await run(user)
+  await screen.findByText('3 rows, there are more')
+  expect(queries(world)).toEqual([{ query: { kind: 'HogQLQuery', query: DEMO.top } }])
+})
+
+test('a new insight is shown with its result, and opened', async () => {
+  const { user, world, router } = renderApp(at(DEMO.top))
+  await run(user)
+  await screen.findByText('3 rows, there are more')
+  await user.click(screen.getByRole('button', { name: 'Save as' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Insight' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Save as new insight' }))
+  expect(dialog.getByRole('cell', { name: 'order placed' })).toBeTruthy()
+  await user.type(dialog.getByLabelText('Name'), 'Top events')
+  await user.click(dialog.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/project\/1\/insights\//))
   expect(sqlData(world).insights.at(-1)).toMatchObject({
     name: 'Top events',
     query: { kind: 'DataVisualizationNode', display: 'ActionsTable', source: { kind: 'HogQLQuery', query: DEMO.top } },
   })
-  const save = await screen.findByRole<HTMLButtonElement>('button', { name: 'Save' })
-  expect(save.disabled).toBe(true)
+})
+
+test('an insight for a dashboard goes back there', async () => {
+  const { user, world, router } = renderApp(`${at(DEMO.top)}&dashboard=1`)
+  await user.click(await screen.findByRole('button', { name: 'Save as' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Insight' }))
+  await user.type(await screen.findByLabelText('Name'), 'Top events')
+  await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(router.state.location.pathname).toBe('/project/1/dashboard/1'))
+  expect(sent(world, 'POST', '/api/projects/1/insights/')).toMatchObject([{ dashboards: [1] }])
+})
+
+const TOP = { kind: 'DataVisualizationNode', source: { kind: 'HogQLQuery', query: DEMO.top }, display: 'ActionsTable' }
+
+test('changes of an insight are saved after a question, or thrown away', async () => {
+  const { user, world } = renderApp('/project/1/sql?insight=abc', (world) => {
+    sqlData(world).insights.push(makeInsight(50, 'Top', TOP, { short_id: 'abc' }))
+  })
+  const stored = () => sqlData(world).insights.at(-1)?.query as unknown as typeof TOP
+  const button = await screen.findByRole<HTMLButtonElement>('button', { name: 'Update insight' })
+  expect(button.disabled).toBe(true)
+  const editor = await screen.findByLabelText('SQL', { selector: '[contenteditable]' })
+  await user.click(editor)
+  await user.type(editor, ' LIMIT 5')
+  await waitFor(() => expect(button.disabled).toBe(false))
+  expect(screen.getByText('Edited')).toBeTruthy()
+
+  await user.click(button)
+  await user.click(await screen.findByRole('button', { name: 'Save anyway' }))
+  await waitFor(() => expect(stored().source.query).toContain('LIMIT 5'))
+
+  await user.click(editor)
+  await user.type(editor, '0')
+  await user.click(await screen.findByRole('button', { name: 'Discard changes' }))
+  expect(await screen.findByRole('group', { name: 'Changes' })).toBeTruthy()
+  await user.click(screen.getAllByRole('button', { name: 'Discard changes' }).at(-1)!)
+  await waitFor(() => expect(screen.queryByText('Edited')).toBeNull())
+})
+
+test('an older version is compared and brought back', async () => {
+  const { user } = renderApp('/project/1/sql?insight=abc', (world) => {
+    const { insights, versions } = sqlData(world)
+    insights.push(makeInsight(50, 'Top', TOP, { short_id: 'abc' }))
+    const user = { first_name: 'Robin', email: 'robin@example.com' }
+    versions.abc = [
+      { id: '2', sql: DEMO.top, created_at: '2026-12-20T10:00:00Z', user },
+      { id: '1', sql: 'SELECT 1', created_at: '2026-12-19T10:00:00Z', user: null },
+    ]
+  })
+  await user.click(await screen.findByRole('button', { name: 'History' }))
+  const list = within(await screen.findByRole('list', { name: 'Versions' }))
+  expect(list.getByText('Current version')).toBeTruthy()
+  await user.click(list.getByRole('button', { name: 'Changes of version 2' }))
+  expect(list.getByText('Changes compared to the previous version')).toBeTruthy()
+  await user.click(list.getByRole('button', { name: 'Restore' }))
+  await user.click(await screen.findByRole('button', { name: 'Accept' }))
+  await waitFor(() => expect(document.querySelector('.cm-content')?.textContent).toBe('SELECT 1'))
+  expect(screen.getByText('Edited')).toBeTruthy()
+})
+
+test('rows and chart are beside each other', async () => {
+  const { user } = renderApp(at(DEMO.top))
+  await run(user)
+  await screen.findByText('3 rows, there are more')
+  expect(screen.queryByRole('combobox', { name: 'Show as' })).toBeNull()
+  await user.click(screen.getByRole('tab', { name: 'Visualization' }))
+  expect(await screen.findByRole('combobox', { name: 'Show as' })).toBeTruthy()
+  expect(screen.queryByRole('table', { name: 'Rows' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: /^Split view/ }))
+  expect(screen.getByRole('combobox', { name: 'Show as' })).toBeTruthy()
+  expect(screen.getByRole('table', { name: 'Rows' })).toBeTruthy()
   await user.click(screen.getByRole('combobox', { name: 'Show as' }))
-  await user.click(await screen.findByRole('option', { name: 'Bar chart' }))
-  await waitFor(() => expect(save.disabled).toBe(false))
+  expect((await screen.findByRole('option', { name: /^Scatter plot/ })).getAttribute('aria-disabled')).toBe('true')
+})
+
+test('the rows are copied', async () => {
+  const { user } = renderApp(at(DEMO.top))
+  await run(user)
+  await screen.findByText('3 rows, there are more')
+  await user.click(screen.getByRole('button', { name: 'Copy' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Markdown' }))
+  expect(await screen.findByText('Copied 3 rows as Markdown')).toBeTruthy()
+})
+
+test('a table has a query, and opens to show its columns', async () => {
+  localStorage.setItem('sql-tree', 'true')
+  const { user, world } = renderApp('/project/1/sql')
+  await user.click(await screen.findByRole('button', { name: 'events' }))
+  expect(await screen.findByRole('button', { name: /^distinct_id/ })).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'More for events' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Query' }))
+  await waitFor(() => expect(document.querySelector('.cm-content')?.textContent).toBe('SELECT * FROM events LIMIT 100'))
+  expect(queries(world)).toEqual([])
+})
+
+test('the page of the variables lists, finds and deletes them', async () => {
+  const { user, world } = renderApp('/project/1/data-management/variables')
+  const row = await screen.findByRole('row', { name: /Event name/ })
+  expect(within(row).getByText('{variables.event_name}')).toBeTruthy()
+  await user.type(screen.getByLabelText('Search variables'), 'nothing like it')
+  expect(await screen.findByText('No matching variables')).toBeTruthy()
+  await user.clear(screen.getByLabelText('Search variables'))
+  await user.click(await screen.findByRole('button', { name: 'Delete Event name' }))
+  await user.click(await screen.findByRole('button', { name: 'Delete' }))
+  await waitFor(() => expect(sqlData(world).variables.some(({ code_name }) => code_name === 'event_name')).toBe(false))
+})
+
+test('the page of one variable shows who uses it', async () => {
+  const id = '0195dddd-0000-7000-8000-000000000001'
+  const { user, world } = renderApp(`/project/1/data-management/variables/${id}`, (world) => {
+    const source = { kind: 'HogQLQuery', query: DEMO.variable, variables: { [id]: { variableId: id, code_name: 'event_name', value: 'a' } } }
+    sqlData(world).insights.push(makeInsight(50, 'With a variable', { kind: 'DataVisualizationNode', source }, { short_id: 'abc' }))
+  })
+  expect(await screen.findByRole('link', { name: 'With a variable' })).toBeTruthy()
+  const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Save' })
+  expect(save.disabled).toBe(true)
+  await user.clear(screen.getByLabelText('Name'))
+  await user.type(screen.getByLabelText('Name'), 'Name of event')
   await user.click(save)
-  await waitFor(() => expect(sqlData(world).insights.at(-1)?.query).toMatchObject({ display: 'ActionsBar' }))
+  // The name in SQL stays, or the insight would no longer work.
+  await waitFor(() => expect(sqlData(world).variables.at(-1)).toMatchObject({ name: 'Name of event', code_name: 'event_name' }))
 })
 
 test('opens an insight, and says when there is none', async () => {
@@ -196,8 +367,9 @@ test('the history has what ran', async () => {
   const { user } = renderApp(at(DEMO.top))
   await run(user)
   await screen.findByText('3 rows, there are more')
-  if (!screen.queryByRole('tab', { name: 'History' })) await user.click(screen.getByRole('button', { name: 'Tables and history' }))
-  await user.click(await screen.findByRole('tab', { name: 'History' }))
+  const isClosed = screen.queryByRole('button', { name: 'Expand database schema panel' })
+  if (isClosed) await user.click(isClosed)
+  await user.click(await screen.findByRole('button', { name: 'Past runs' }))
   const list = within(await screen.findByRole('list', { name: 'Past queries' }))
   expect(list.getByText(DEMO.top)).toBeTruthy()
   expect(list.getByText('· 3 rows')).toBeTruthy()

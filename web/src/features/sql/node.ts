@@ -70,6 +70,15 @@ export function variablesIn(sql: string): string[] {
 
 export const usesFilters = (sql: string) => /\{\s*filters\b/.test(codeOf(sql))
 
+/** Whether a `{filters(column AS name)}` leaves out the time, so that a time range says nothing there. */
+export function filtersWithoutTime(sql: string): boolean {
+  const calls = [...sql.matchAll(/\{\s*filters\s*\(([^{}]*)\)\s*\}/g)]
+  return calls.some(([, inner]) => !/\bas\s+['"`]?timestamp\b/i.test(inner ?? ''))
+}
+
+/** The text without one of its variables. */
+export const withoutVariable = (sql: string, code: string) => sql.replace(new RegExp(`\\{\\s*variables\\s*\\.\\s*${code}\\s*\\}`, 'g'), '')
+
 export function valueOf(draft: Draft, code: string, variable: Variable | undefined): unknown {
   return Object.hasOwn(draft.values, code) ? draft.values[code] : (variable?.default_value ?? (variable?.is_multi ? [] : ''))
 }

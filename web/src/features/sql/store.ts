@@ -4,14 +4,20 @@ import { useMe } from '@/app/session'
 
 import { type Draft, emptyDraft } from './node'
 
+export type OutputTab = 'results' | 'visualization'
+
 export interface SqlTab {
   id: string
   title: string
   draft: Draft
   /** The insight that it was opened from or saved as. */
-  insight?: { short_id: string; name: string }
+  insight?: { short_id: string; name: string; description?: string }
   /** The draft as it was saved, to see changes. */
   saved?: string
+  /** Where the insight goes when it is saved, and the page after it. */
+  dashboard?: number
+  /** Whether it shows the rows or the chart. The rows without it. */
+  output?: OutputTab
 }
 
 export interface PastQuery {
@@ -64,9 +70,20 @@ export function newTab(tabs: readonly SqlTab[], draft: Draft = emptyDraft(), mor
   return { id: crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`, title: `Query ${Math.max(0, ...numbers) + 1}`, draft, ...more }
 }
 
+export const isUnnamed = (title: string) => /^Query \d+$/.test(title)
+
+/** A tab that goes on without its insight, with the same text. */
+export const withoutInsight = (tab: SqlTab, tabs: readonly SqlTab[]): SqlTab => ({ id: tab.id, title: newTab(tabs).title, draft: tab.draft })
+
 /** What is compared to see whether an insight has changes. */
 export const fingerprint = ({ sql, filters, values, display, chart }: Draft) =>
   JSON.stringify([sql, filters, values, display, chart])
+/** The draft as it was when the insight was saved or opened. */
+export function savedDraft({ saved, draft }: SqlTab): Draft | null {
+  if (saved === undefined) return null
+  const [sql, filters, values, display, chart] = JSON.parse(saved) as [Draft['sql'], Draft['filters'], Draft['values'], Draft['display'], Draft['chart']]
+  return { sql, filters, values, display, chart, ...(draft.base && { base: draft.base }) }
+}
 export const isChanged = ({ insight, saved, draft }: SqlTab) => insight !== undefined && saved !== fingerprint(draft)
 
 const createTabs = (): Tabs => {

@@ -65,21 +65,16 @@ pub async fn keep(
 
 /// Before the first change of an insight that has no versions: what is there now, by whoever
 /// changed it last.
-pub async fn keep_first(
-    connection: &mut PgConnection,
-    insight: i64,
-    query: &Value,
-) -> Result<(), ApiError> {
-    let Some(sql) = sql_of(query) else {
-        return Ok(());
-    };
+pub async fn keep_first(connection: &mut PgConnection, insight: i64) -> Result<(), ApiError> {
     sqlx::query(
         "INSERT INTO insight_versions (insight_id, sql, user_id, created_at)
-         SELECT id, $2::text, last_modified_by, last_modified_at FROM insights i WHERE id = $1
+         SELECT i.id, node ->> 'query', i.last_modified_by, i.last_modified_at
+         FROM insights i, LATERAL (SELECT CASE i.query ->> 'kind' WHEN 'HogQLQuery'
+            THEN i.query ELSE i.query -> 'source' END AS node) found
+         WHERE i.id = $1 AND node ->> 'kind' = 'HogQLQuery' AND node ->> 'query' IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM insight_versions v WHERE v.insight_id = i.id)",
     )
     .bind(insight)
-    .bind(sql)
     .execute(connection)
     .await?;
     Ok(())

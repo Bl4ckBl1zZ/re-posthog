@@ -6,6 +6,8 @@ import { ApiError, environmentPath, type Page, projectPath, request } from '@/ap
 import type { PropertyFilter } from '@/components/property-filter'
 import type { ImportLoss } from '@/features/insights/loss'
 
+import { statementAt } from './editor/statements'
+
 export interface HogQlFilters {
   dateRange?: { date_from: string | null; date_to: string | null }
   properties?: PropertyFilter[]
@@ -113,18 +115,23 @@ export async function complete(
   if (!context.explicit && !context.matchBefore(/[\w$.'"`]$/)) return null
   const abort = new AbortController()
   context.addEventListener('abort', () => abort.abort())
-  const query = context.state.doc.toString()
+  // Only the statement at the cursor: the server knows no others beside it.
+  const text = context.state.doc.toString()
+  const range = statementAt(text, context.pos)
+  const isIn = range !== null && range.from <= context.pos && !text.slice(range.to, context.pos).includes(';')
+  const start = isIn ? range.from : context.pos
+  const query = isIn ? text.slice(start, Math.max(range.to, context.pos)) : ''
   try {
     const { suggestions } = await request<{ suggestions: Suggestion[] }>(
       'POST',
       environmentPath(teamId, 'query/autocomplete/'),
-      { body: { query, position: context.pos }, signal: abort.signal },
+      { body: { query, position: context.pos - start }, signal: abort.signal },
     )
     const [first] = suggestions
     if (!first) return null
     return {
-      from: first.start,
-      to: first.end,
+      from: start + first.start,
+      to: start + first.end,
       // The server has sorted them already.
       filter: false,
       options: suggestions.map(({ label, insert, kind, detail }) => ({
