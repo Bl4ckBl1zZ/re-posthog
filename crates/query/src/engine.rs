@@ -27,7 +27,7 @@ use crate::actions;
 use crate::dates::{Clock, DateRange};
 use crate::events_query::EventsQuery;
 use crate::execute::{
-    Database, Limits, Rows, RunError, TOO_MUCH_MEMORY, count_values, fetch, walk,
+    Database, Limits, Rows, RunError, StoredSessions, TOO_MUCH_MEMORY, count_values, fetch, walk,
 };
 use crate::filters::{Filters, Rules, Scope, constant, properties};
 use crate::hogql::ast::{self, Expr, ExprKind};
@@ -40,7 +40,7 @@ use crate::hogql::{
 use crate::insights::{CompareInput, Insight, laid_over};
 use crate::newest::{Found, Newest};
 use crate::queue::{Need, Queue, Slot, Who};
-use crate::sessions_query::SessionsQuery;
+use crate::sessions_query::{NewestPart, Plan as SessionsPlan, SessionsQuery, Stored};
 use crate::traces;
 use crate::usage::Usage;
 use crate::web;
@@ -239,8 +239,8 @@ pub struct Engine {
     queue: Queue,
     reading: Arc<Semaphore>,
     results: Cache<[u8; 32], Arc<Kept>>,
-    /// Whether the table `sessions` is filled, and when that was asked.
-    has_sessions: std::sync::Mutex<Option<(Instant, bool)>>,
+    /// What can be read from the table `sessions`, and when that was asked.
+    sessions: std::sync::Mutex<Option<(Instant, StoredSessions)>>,
     usage: Usage,
 }
 
@@ -273,7 +273,7 @@ impl Engine {
             queue: Queue::new(RUNNING),
             reading: Arc::new(Semaphore::new(READING as usize)),
             results,
-            has_sessions: std::sync::Mutex::new(None),
+            sessions: std::sync::Mutex::new(None),
             usage: Usage::default(),
         }
     }
@@ -281,28 +281,37 @@ impl Engine {
     pub async fn target(&self, team: TeamId) -> Result<Target, ApiError> {
         let team = self.teams.by_id(team).await?.ok_or(ApiError::NotFound)?;
         let mut target = load_target(&self.postgres, &*self.persons, team).await?;
-        Arc::make_mut(&mut target.environment).has_sessions = self.has_sessions().await;
+        let stored = self.stored_sessions().await;
+        let environment = Arc::make_mut(&mut target.environment);
+        environment.has_sessions = stored.can_be_read;
+        environment.has_session_counts = stored.have_counts;
         Ok(target)
     }
 
     /// For tests: reads sessions only from the table, or only from the events.
     pub fn read_stored_sessions(&self, answer: bool) {
-        let mut known = self.has_sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let answer = StoredSessions {
+            can_be_read: answer,
+            have_counts: answer,
+        };
+        let mut known = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         *known = Some((Instant::now() + Duration::from_secs(86_400), answer));
     }
 
     /// If it cannot be asked, queries read the events, which are always right.
-    async fn has_sessions(&self) -> bool {
-        let known = *self.has_sessions.lock().unwrap_or_else(|e| e.into_inner());
+    async fn stored_sessions(&self) -> StoredSessions {
+        let known = *self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((asked, answer)) = known
             && asked.elapsed() < SESSIONS_ASKED
         {
             return answer;
         }
         // A migration writes events again: see `crates/persons/src/sessions.rs`.
-        let is_open = app_core::migration::is_open(&self.postgres).await;
-        let answer = matches!(is_open, Ok(false)) && self.database.has_sessions().await;
-        let mut known = self.has_sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let answer = match app_core::migration::is_open(&self.postgres).await {
+            Ok(false) => self.database.stored_sessions().await,
+            _ => StoredSessions::default(),
+        };
+        let mut known = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         *known = Some((Instant::now(), answer));
         answer
     }
@@ -1309,11 +1318,40 @@ impl Engine {
         })
     }
 
-    async fn sessions(&self, target: &Target, node: &Value) -> Result<QueryResponse, ApiError> {
-        let node: SessionsQuery = read("query", node)?;
-        let own = target.clone();
+    /// Where to look first for the sessions of a page that shows the newest ones. Empty if that
+    /// brings nothing.
+    async fn newest_sessions(
+        &self,
+        target: &Target,
+        node: &SessionsQuery,
+    ) -> Result<Vec<NewestPart>, QueryError> {
+        let stored = Stored::of(&target.environment);
+        let rules = target.rules();
+        let Some((query, limit)) = node.candidates(&rules, stored)? else {
+            return Ok(vec![]);
+        };
+        let environment = target.environment.clone();
+        let options = Options {
+            max_limit: u64::from(limit),
+            ..Options::default()
+        };
+        let compiled = aside(move || Ok::<_, QueryError>(compile(&query, &environment, &options)?));
+        let answer = self.answer(target, compiled.await?, Limits::default(), Duration::ZERO);
+        Ok(node.newest(&answer.await?.rows.rows, &rules)?)
+    }
+
+    /// The sessions of a page, looked for in a part of the range or in all of it.
+    async fn sessions_of(
+        &self,
+        target: &Target,
+        node: &Arc<SessionsQuery>,
+        newest: Option<NewestPart>,
+    ) -> Result<(SessionsPlan, Answer), QueryError> {
+        let (own, node) = (target.clone(), node.clone());
         let made = aside(move || {
-            let plan = node.plan(&own.team.test_account_filters, &own.rules())?;
+            let stored = Stored::of(&own.environment);
+            let test_accounts = &own.team.test_account_filters;
+            let plan = node.plan(test_accounts, &own.rules(), stored, newest)?;
             let options = Options {
                 // The plan has its own, with one row more.
                 max_limit: u64::from(plan.limit) + 1,
@@ -1322,10 +1360,32 @@ impl Engine {
             let compiled = compile(&plan.query, &own.environment, &options)?;
             Ok::<_, QueryError>((plan, compiled))
         });
-        let author = |error: QueryError| error.for_author("");
-        let (plan, compiled) = made.await.map_err(author)?;
+        let (plan, compiled) = made.await?;
         let answer = self.answer(target, compiled, Limits::default(), Duration::ZERO);
-        let answer = answer.await.map_err(author)?;
+        Ok((plan, answer.await?))
+    }
+
+    async fn sessions(&self, target: &Target, node: &Value) -> Result<QueryResponse, ApiError> {
+        let node: Arc<SessionsQuery> = Arc::new(read("query", node)?);
+        let author = |error: QueryError| error.for_author("");
+        let mut found = None;
+        for newest in self.newest_sessions(target, &node).await.map_err(author)? {
+            let (plan, answer) = self
+                .sessions_of(target, &node, Some(newest))
+                .await
+                .map_err(author)?;
+            if answer.rows.rows.len() > plan.limit as usize {
+                found = Some((plan, answer));
+                break;
+            }
+        }
+        let (plan, answer) = match found {
+            Some(found) => found,
+            None => self
+                .sessions_of(target, &node, None)
+                .await
+                .map_err(author)?,
+        };
         let (mut rows, mut types) = (answer.rows.rows, answer.rows.types);
         let has_more = rows.len() > plan.limit as usize;
         // If they are not sorted yet, nobody knows here which one is too many.

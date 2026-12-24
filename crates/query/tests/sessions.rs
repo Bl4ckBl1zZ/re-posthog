@@ -15,7 +15,7 @@ const COLUMNS: &str = "session_id, $start_timestamp, $end_timestamp, $session_du
     $entry_utm_source, $entry_utm_medium, $entry_utm_campaign, $entry_utm_term,
     $entry_utm_content, $entry_gclid, $entry_fbclid, $entry_gad_source, $channel_type, $ad_ids,
     $last_external_click_url, $end_current_url, $end_pathname, $end_hostname, arraySort($pages),
-    $person_id";
+    $person_id, $pageview_count, $autocapture_count, $screen_count, $num_uniq_urls";
 
 struct Random(u64);
 
@@ -116,6 +116,10 @@ fn events(context: &Environment, random: &mut Random) -> Vec<Value> {
 async fn compare(context: &Context, env: &Environment, what: &str) {
     let mut stored = env.clone();
     stored.has_sessions = true;
+    stored.has_session_counts = true;
+    // Until the counts are filled, they come from the events.
+    let mut without_counts = stored.clone();
+    without_counts.has_session_counts = false;
     for hogql in [
         format!("SELECT {COLUMNS} FROM sessions ORDER BY session_id"),
         "SELECT session_id, $start_timestamp FROM sessions \
@@ -147,9 +151,19 @@ async fn compare(context: &Context, env: &Environment, what: &str) {
             .to_owned(),
         // Not all of it is stored.
         "SELECT session_id, $is_bounce, $pageview_count, $urls = [] FROM sessions ORDER BY session_id".to_owned(),
+        "SELECT session_id, $pageview_count FROM sessions WHERE $autocapture_count > 0 \
+         ORDER BY $pageview_count DESC, session_id LIMIT 20".to_owned(),
+        // With several at the same time, either can be the last one.
+        "SELECT session_id, distinct_id FROM sessions WHERE session_id IN \
+         (SELECT $session_id FROM events GROUP BY $session_id HAVING uniq(distinct_id) = 1) ORDER BY session_id"
+            .to_owned(),
+        "SELECT session.$pageview_count > 1, session.$num_uniq_urls, count() FROM events \
+         WHERE timestamp >= '2024-01-30' GROUP BY 1, 2 ORDER BY 1, 2".to_owned(),
     ] {
         let expected = rows(context, env, &hogql).await;
         assert!(expected.starts_with("[["), "{hogql}: {expected}");
+        let found = rows(context, &without_counts, &hogql).await;
+        assert_eq!(found, expected, "{what}: {hogql}: without counts");
         let found = rows(context, &stored, &hogql).await;
         // Only the rows that differ, since all of them are too many to read.
         let other: Vec<_> = found
@@ -187,6 +201,27 @@ async fn the_table_says_what_the_events_say() {
             .collect();
         insert(&context.clickhouse, "events", &again).await;
         compare(&context, &env, "sent again").await;
+        // The same id on two days is two events, as `events` has them, and twice on one day is one.
+        let mut on_days = vec![];
+        for (number, row) in all.iter().take(40).enumerate() {
+            let id = format!("00000000-0000-4000-9{seed:03}-{number:012}");
+            let own = json!({"uuid": id, "session_id": format!("days{number}")});
+            for time in ["2024-02-04 23:59:58", "2024-02-05 00:00:01"]
+                .iter()
+                .take(1 + number % 2)
+            {
+                on_days.push(with(
+                    with(row.clone(), own.clone()),
+                    json!({"timestamp": time}),
+                ));
+            }
+        }
+        insert(&context.clickhouse, "events", &on_days).await;
+        let again = on_days
+            .iter()
+            .map(|row| with(row.clone(), json!({"version": 3})));
+        insert(&context.clickhouse, "events", &again.collect::<Vec<_>>()).await;
+        compare(&context, &env, "on two days").await;
         let merges: Vec<_> = (0..40)
             .map(|session| {
                 json!({"team_id": team.id.0, "distinct_id": format!("d{session}-0"),

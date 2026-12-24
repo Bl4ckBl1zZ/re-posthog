@@ -245,8 +245,11 @@ endpoint, with the fields and results of PostHog. The code is in `crates/query/s
   if the clock of a device was wrong. Ids that are no UUID of version 7 have no time, and are
   found by their events; PostHog has no session for them.
 - Sessions come from the ClickHouse table `sessions`, which grows with each insert into
-  `events` and only repeats what these say: see `crates/persons/src/sessions.rs`. Columns that
-  it does not have, such as `$pageview_count`, are made from the events.
+  `events` and only repeats what these say: see `crates/persons/src/sessions.rs`. The counts of
+  page views, clicks, screens and URLs are the sizes of sets of hashes, 8 bytes for each event, so
+  an event that comes twice or late counts once. Only `$urls` is made from the events. After the
+  update that brings the counts, a job fills them for old sessions, and until then they are made
+  from the events, which is slower.
 - The bounce rate of a page is that of the sessions that began there. It is empty for a
   page where none did, but 0 if the time on page is asked for too, and so is a time that
   nobody knows. All of this as in PostHog.

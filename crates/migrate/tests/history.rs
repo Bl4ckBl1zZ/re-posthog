@@ -2440,7 +2440,7 @@ async fn hostile_ids_and_sizes_do_not_stop_the_copy() {
         "{event} SELECT toUUID('b1b1b1b1-0000-7000-8000-000000000001'), 'gone', '{{}}', \
          now() - 60, 1, {long}, now() - 60, generateUUIDv4(), 'full', now() + 5, now() + 5;"
     ));
-    let ready = "INSERT INTO sessions_ready VALUES (now64(6, 'UTC'))";
+    let ready = "INSERT INTO sessions_ready (ready_at) VALUES (now64(6, 'UTC'))";
     history.sql(ready).await;
     let (code, report) = history.report(&["copy", "--events"]).await;
     assert!([0, 3].contains(&code), "{code}: {:#?}", findings(&report));

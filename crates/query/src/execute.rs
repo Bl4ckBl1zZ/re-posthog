@@ -155,6 +155,13 @@ pub struct Database {
     pub control: ClickHouse,
 }
 
+/// What queries may read from the table `sessions`.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct StoredSessions {
+    pub can_be_read: bool,
+    pub have_counts: bool,
+}
+
 impl Database {
     pub fn of(context: &Context) -> Self {
         Self {
@@ -165,12 +172,17 @@ impl Database {
 
     /// The table `sessions` has every event with a session, and none of them is being made
     /// again.
-    pub(crate) async fn has_sessions(&self) -> bool {
+    pub(crate) async fn stored_sessions(&self) -> StoredSessions {
         let ready = self.control.statement(
-            "SELECT 1 FROM sessions_ready WHERE NOT EXISTS (SELECT 1 FROM sessions_changed) LIMIT 1",
+            "SELECT toUInt8(max(has_counts)) FROM sessions_ready
+             WHERE NOT EXISTS (SELECT 1 FROM sessions_changed) HAVING count() > 0",
         );
         let ready = ready.timeout(Duration::from_secs(5)).execute().await;
-        ready.is_ok_and(|rows| !rows.is_empty())
+        let ready = ready.unwrap_or_default();
+        StoredSessions {
+            can_be_read: !ready.is_empty(),
+            have_counts: ready.starts_with(b"1"),
+        }
     }
 }
 

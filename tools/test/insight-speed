@@ -134,7 +134,7 @@ fill)
   # Normally a job of the server says this, when the sessions of all older events are there.
   if [[ $(sql "EXISTS TABLE sessions_ready") == 1 ]]; then
     sql "TRUNCATE TABLE sessions_ready"
-    sql "INSERT INTO sessions_ready VALUES (now64(6, 'UTC'))"
+    sql "INSERT INTO sessions_ready VALUES (now64(6, 'UTC'), true)"
     sql "OPTIMIZE TABLE sessions FINAL"
     echo "sessions: $(sql "SELECT sum(rows), formatReadableSize(sum(bytes_on_disk)) FROM system.parts WHERE active AND table = 'sessions'")"
   fi

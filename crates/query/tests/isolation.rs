@@ -109,6 +109,7 @@ fn compiled_queries_only_read_through_the_filter() {
             parse_query(&hogql).unwrap_or_else(|e| panic!("{hogql}: {}", e.describe(&hogql)));
         for has_sessions in [false, true] {
             env.has_sessions = has_sessions;
+            env.has_session_counts = has_sessions;
             let compiled = compile(&query, &env, &Options::default());
             let compiled = compiled.unwrap_or_else(|e| panic!("{hogql}: {}", e.describe(&hogql)));
             assert_filtered(&compiled.sql, &hogql);
@@ -463,6 +464,7 @@ async fn clickhouse_reads_only_rows_of_the_team() {
     for seed in 1..=300u64 {
         let hogql = Random(seed * 7919).query();
         env.has_sessions = seed % 2 == 0;
+        env.has_session_counts = seed % 4 == 0;
         let compiled = compile(&parse_query(&hogql).unwrap(), &env, &Options::default()).unwrap();
         let plan = explain(&context.clickhouse, &compiled).await;
         plans += 1;

@@ -78,6 +78,10 @@ const CLICKHOUSE: &[(&str, &str)] = &[
         "0013_sessions",
         include_str!("../../../migrations/clickhouse/0013_sessions.sql"),
     ),
+    (
+        "0015_session_counts",
+        include_str!("../../../migrations/clickhouse/0015_session_counts.sql"),
+    ),
 ];
 
 /// Settings for every insert into `events`. It also fails when the sessions of the events
@@ -314,7 +318,7 @@ async fn apply_clickhouse(
 
 /// Before the first release, 0013 made `sessions` in another form. Everything in it comes from
 /// the events, so it is made again: the migration follows, and then a job fills it. Until that
-/// is done, queries read the events.
+/// is done, queries read the events. 0015 changes both, so it has to follow again.
 async fn remove_old_sessions(
     clickhouse: &ClickHouse,
     lock: &mut sqlx::PgConnection,
@@ -339,7 +343,8 @@ async fn remove_old_sessions(
         "TRUNCATE TABLE IF EXISTS sessions_ready",
         "DROP VIEW IF EXISTS sessions_from_events SYNC",
         "DROP TABLE IF EXISTS sessions SYNC",
-        "ALTER TABLE schema_migrations DELETE WHERE name = '0013_sessions' SETTINGS mutations_sync = 2",
+        "ALTER TABLE schema_migrations DELETE \
+            WHERE name IN ('0013_sessions', '0015_session_counts') SETTINGS mutations_sync = 2",
     ] {
         run(sql).await?;
     }
@@ -618,7 +623,7 @@ mod tests {
             String::from_utf8_lossy(&answer).trim().to_owned()
         };
         // With the new form nothing happens.
-        run("INSERT INTO sessions_ready VALUES (now64(6, 'UTC'))").await;
+        run("INSERT INTO sessions_ready (ready_at) VALUES (now64(6, 'UTC'))").await;
         migrate().await;
         assert_eq!(run("SELECT count() FROM sessions_ready").await, "1");
 

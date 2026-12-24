@@ -755,6 +755,40 @@ async fn sessions_follow_their_events() {
     assert!(is_ready().await);
     assert_eq!(sessions::wrong(clickhouse, team).await, "0");
 
+    // As after migration 0015: the table can be used, but the sessions have no counts yet.
+    let counted = async || {
+        let sql =
+            "SELECT sum(length(views)) FROM (SELECT * FROM sessions FINAL WHERE team_id = TEAM)";
+        String::from_utf8(run(sql).await.to_vec()).unwrap()
+    };
+    let all = counted().await;
+    assert_eq!(all, "3\n");
+    run(
+        "ALTER TABLE sessions UPDATE views = [], clicks = [], screens = [], urls = [] \
+         WHERE team_id = TEAM SETTINGS mutations_sync = 1",
+    )
+    .await;
+    run("TRUNCATE TABLE sessions_ready").await;
+    run("INSERT INTO sessions_ready (ready_at) VALUES (now64(6, 'UTC'))").await;
+    assert_eq!(counted().await, "0\n");
+    // The daily check does not take that for a mistake.
+    let checked = sessions::check(&setup.context, &stop).await;
+    assert_eq!(checked.map_err(|error| error.0).unwrap(), 0);
+    assert_eq!(counted().await, "0\n");
+    keep().await;
+    assert_eq!(counted().await, all);
+    assert!(
+        !run("SELECT 1 FROM sessions_ready WHERE has_counts")
+            .await
+            .is_empty()
+    );
+    assert_eq!(sessions::wrong(clickhouse, team).await, "0");
+    // A second time, as after a stop in the middle, changes nothing.
+    run("ALTER TABLE sessions_ready DELETE WHERE has_counts SETTINGS mutations_sync = 1").await;
+    keep().await;
+    assert_eq!(counted().await, all);
+    assert_eq!(sessions::wrong(clickhouse, team).await, "0");
+
     // A later version of an event has other values.
     let mut changed = page("c", 5);
     changed["properties"] = json!({"$current_url": "https://old.com/"})

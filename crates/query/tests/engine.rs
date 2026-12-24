@@ -684,10 +684,13 @@ async fn sessions_query() {
         (json!({"before": "2024-03-02"}), json!([["s1"]])),
         (json!({"after": "-1h", "before": null}), json!([])),
     ] {
-        let answer = run(more.clone())
-            .await
-            .unwrap_or_else(|error| panic!("{more}: {error}"));
-        assert_eq!(answer.results, expected, "{more}");
+        for stored in [false, true] {
+            engine.read_stored_sessions(stored);
+            let answer = run(more.clone())
+                .await
+                .unwrap_or_else(|error| panic!("{more}: {error}"));
+            assert_eq!(answer.results, expected, "{more}, stored: {stored}");
+        }
     }
     assert!(run(json!({"limit": 1})).await.unwrap().has_more);
     let first = json!({"limit": 1, "orderBy": ["$pageview_count DESC"]});
@@ -699,6 +702,111 @@ async fn sessions_query() {
     ] {
         let error = detail(run(more.clone()).await.err().unwrap());
         assert!(error.starts_with(expected), "{more}: {error}");
+    }
+}
+
+/// A page of the newest ones is found without a look at all events, and is the same page.
+#[tokio::test]
+async fn the_newest_sessions_are_found_first() {
+    let (context, engine, team) = setup(|_| {}).await;
+    insert(
+        &context.clickhouse,
+        "persons",
+        &[json!({
+            "team_id": team.id, "id": person(7), "properties": "{\"plan\":\"pro\"}",
+            "is_identified": true, "created_at": "2024-01-02 00:00:00", "version": 1, "is_deleted": 0,
+        })],
+    )
+    .await;
+    // 2,500 sessions in 25 days, each of two events: more than are looked at first.
+    let sessions = format!(
+        "INSERT INTO events (team_id, uuid, event, distinct_id, timestamp, created_at, properties,
+             person_id, session_id, version)
+         WITH intDiv(number, 2) AS n, toDateTime64('2024-02-01 00:00:00', 6, 'UTC') + n * 864 + (number % 2) * 60 AS at
+         SELECT {}, generateUUIDv4(number), if(number % 2 = 0, '$pageview', '$autocapture'), concat('d', toString(n)),
+             at, at, concat('{{\"$browser\":\"', if(n % 5 = 0, 'Chrome', 'Safari'), '\"}}'),
+             if(n % 3 = 0, toUUID('{}'), toUUID('{}')), concat('n', leftPad(toString(n), 6, '0')), 1
+         FROM numbers(5000)",
+        team.id,
+        person(7),
+        person(8),
+    );
+    context
+        .clickhouse
+        .statement(sessions)
+        .execute()
+        .await
+        .unwrap();
+    // Only its first event is from Chrome, and its last one is the newest of all.
+    let long = |time: &str, browser: &str| {
+        let row = event(team.id, "other", "long", time, json!({"$browser": browser}));
+        with(row, json!({"session_id": "long", "person_id": person(7)}))
+    };
+    let long = [
+        long("2024-02-03 00:00:00", "Chrome"),
+        long("2024-02-27 00:00:00", "Safari"),
+    ];
+    insert(&context.clickhouse, "events", &long).await;
+    // The time in its id is weeks before its events, as from a device with a wrong clock.
+    let strange = event(
+        team.id,
+        "other",
+        "strange",
+        "2024-02-26 12:00:00",
+        json!({"$browser": "Chrome"}),
+    );
+    // 2024-02-05.
+    let strange = with(
+        strange,
+        json!({"session_id": "018d7700-0000-7000-8000-000000000001", "person_id": person(7)}),
+    );
+    insert(&context.clickhouse, "events", &[strange]).await;
+
+    let chrome =
+        json!({"type": "event", "key": "$browser", "value": ["Chrome"], "operator": "exact"});
+    let pro = json!({"type": "person", "key": "plan", "value": ["pro"], "operator": "exact"});
+    let mut first = vec![];
+    for stored in [false, true] {
+        engine.read_stored_sessions(stored);
+        let mut answers = vec![];
+        for (order, filters, offset, limit) in [
+            ("$end_timestamp DESC", json!([chrome, pro]), 0, 5),
+            ("$end_timestamp DESC", json!([chrome, pro]), 5, 5),
+            ("$start_timestamp DESC", json!([chrome, pro]), 0, 5),
+            ("$start_timestamp DESC", json!([chrome]), 3, 20),
+            ("$end_timestamp ASC", json!([chrome, pro]), 0, 5),
+            // More than the first look has.
+            ("$end_timestamp DESC", json!([chrome, pro]), 100, 60),
+            ("$pageview_count DESC", json!([pro]), 0, 5),
+        ] {
+            let node = json!({"kind": "SessionsQuery", "select": ["session_id", "$pageview_count", "$autocapture_count"],
+                "after": "2024-01-01", "before": "2024-02-28", "orderBy": [order], "properties": filters,
+                "offset": offset, "limit": limit});
+            let answer = engine.run(team.id, request(node)).await.unwrap();
+            let mut rows = answer.results;
+            if order.starts_with("$pageview_count") {
+                // Which of those with the same number come first is not said.
+                for row in rows.as_array_mut().unwrap() {
+                    row[0] = Value::Null;
+                }
+            }
+            answers.push((order, offset, rows, answer.has_more));
+        }
+        if first.is_empty() {
+            let ids: Vec<_> = answers[0]
+                .2
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| &row[0])
+                .collect();
+            assert_eq!(ids[0], "long");
+            assert_eq!(ids[1], "018d7700-0000-7000-8000-000000000001");
+            assert_eq!(ids.len(), 5);
+            first = answers;
+        } else {
+            assert_eq!(answers, first);
+        }
     }
 }
 

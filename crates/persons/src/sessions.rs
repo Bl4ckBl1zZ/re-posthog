@@ -1,11 +1,12 @@
 //! Keeps the ClickHouse table `sessions` equal to the events that it is made from.
 //!
-//! New events add to it by themselves: see `migrations/clickhouse/0013_sessions.sql`.
+//! New events add to it by themselves: see `migrations/clickhouse/0013_sessions.sql` and
+//! `0015_session_counts.sql`, which has the view as it is now.
 //! Whatever deletes stored events first [`mark`]s their sessions, and [`refresh`] makes
 //! these again afterwards. Marks stay in a table until that is done, also over a crash.
 //! Events that arrive in between do no harm: the same event can be added twice.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use app_core::clickhouse::{ClickHouse, Statement};
 use app_core::context::Context;
@@ -19,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::events::{Alone, Retry, TIMEOUT};
 
-const MIGRATION: &str = include_str!("../../../migrations/clickhouse/0013_sessions.sql");
+const MIGRATION: &str = include_str!("../../../migrations/clickhouse/0015_session_counts.sql");
 
 /// Days that the daily check compares. Later changes of older events are marked.
 const CHECKED_DAYS: u32 = 3;
@@ -64,10 +65,7 @@ async fn make<'a>(
 
 /// The view's query, for the events that meet `condition`.
 fn made_from_events(condition: &str) -> String {
-    let view = MIGRATION
-        .split("TO sessions AS\n")
-        .nth(1)
-        .unwrap_or_default();
+    let view = MIGRATION.split("MODIFY QUERY\n").nth(1).unwrap_or_default();
     let query = view.trim_end().trim_end_matches(';');
     // Without FINAL, an event that was replaced would count with its old values.
     let query = query.replace("FROM events AS e", "FROM events AS e FINAL");
@@ -222,6 +220,7 @@ fn differing(events: &str, sessions: &str) -> String {
     let row =
         "cityHash64(distinct_id, person_id, started_at, ended_at, arraySort(pages), is_clicked,
         ifNull(least_page, 0), ifNull(greatest_page, 0),
+        arraySort(views), arraySort(clicks), arraySort(screens), arraySort(urls),
         first_event, entry_url, end_url, click_url)";
     let from_events = made_from_events(events);
     format!(
@@ -290,6 +289,12 @@ pub(crate) async fn wrong(clickhouse: &ClickHouse, team: app_core::ids::TeamId) 
     String::from_utf8_lossy(&found).trim().to_owned()
 }
 
+/// Whether the sessions from before migration 0015 have their counts too.
+async fn has_counts(clickhouse: &ClickHouse) -> Result<bool, Retry> {
+    let rows = clickhouse.statement("SELECT 1 FROM sessions_ready WHERE has_counts LIMIT 1");
+    Ok(!rows.execute().await?.is_empty())
+}
+
 async fn is_empty(clickhouse: &ClickHouse, table: &str) -> Result<bool, Retry> {
     let rows = clickhouse.statement(format!("SELECT 1 FROM {table} LIMIT 1"));
     Ok(rows.execute().await?.is_empty())
@@ -298,14 +303,45 @@ async fn is_empty(clickhouse: &ClickHouse, table: &str) -> Result<bool, Retry> {
 /// Makes the sessions of all days from their events, and then says that the table can be
 /// used. After a stop it begins again.
 async fn fill(clickhouse: &ClickHouse, stop: &CancellationToken) -> Result<(), Retry> {
-    #[derive(Deserialize)]
-    struct Day {
-        day: String,
-    }
     // What is there can have values of events that were replaced since. Events that arrive
     // from now on add their sessions, and it does no harm if they are read below as well.
     let empty = clickhouse.statement("TRUNCATE TABLE sessions");
     empty.timeout(TIMEOUT).execute().await?;
+    add_all(clickhouse, stop).await
+}
+
+/// Inserts into `events` that began before a migration add sessions without what it brought.
+/// Returns when there are none left.
+async fn no_old_insert(clickhouse: &ClickHouse, stop: &CancellationToken) -> Result<(), Retry> {
+    let began = Instant::now();
+    // An insert ends after some minutes at the latest.
+    while began.elapsed() < Duration::from_secs(900) {
+        let old = clickhouse.statement(
+            "SELECT 1 FROM system.processes WHERE current_database = currentDatabase()
+                 AND startsWith(query, 'INSERT INTO events ') AND elapsed >= {since:Float64}
+             LIMIT 1",
+        );
+        let old = old.param("since", began.elapsed().as_secs_f64());
+        if old.execute().await?.is_empty() {
+            return Ok(());
+        }
+        tokio::select! {
+            () = stop.cancelled() => return Err("stopped".into()),
+            () = tokio::time::sleep(Duration::from_secs(1)) => {}
+        }
+    }
+    Err("an insert of events takes too long".into())
+}
+
+/// Adds what the events of all days say, and then says that all of the table can be used. The
+/// sessions that are there already are right, and stay readable: the same event can be added
+/// twice. A part of a session that is not merged yet only has more rows.
+async fn add_all(clickhouse: &ClickHouse, stop: &CancellationToken) -> Result<(), Retry> {
+    #[derive(Deserialize)]
+    struct Day {
+        day: String,
+    }
+    no_old_insert(clickhouse, stop).await?;
     let days = clickhouse.statement(
         "SELECT DISTINCT toString(toDate(timestamp)) AS day FROM events
          WHERE session_id != '' ORDER BY day DESC",
@@ -319,7 +355,7 @@ async fn fill(clickhouse: &ClickHouse, stop: &CancellationToken) -> Result<(), R
             done = make => { done?; }
         }
     }
-    let ready = "INSERT INTO sessions_ready VALUES (now64(6, 'UTC'))";
+    let ready = "INSERT INTO sessions_ready (ready_at, has_counts) VALUES (now64(6, 'UTC'), true)";
     clickhouse.statement(ready).execute().await?;
     Ok(())
 }
@@ -369,12 +405,19 @@ pub(crate) async fn keep(context: &Context, stop: &CancellationToken) -> Result<
         }
         return Ok(());
     }
-    if is_ready && is_empty(clickhouse, "sessions_changed").await? {
+    let has_counts = has_counts(clickhouse).await?;
+    if is_ready && has_counts && is_empty(clickhouse, "sessions_changed").await? {
         return Ok(());
     }
     let mut alone = Alone::wait(context, stop).await?;
     if !is_ready {
         fill(clickhouse, stop).await?;
+    } else if !has_counts {
+        // First, because queries do not read the table while something is marked.
+        refresh(context, &mut alone, stop).await?;
+        tracing::info!("the counts of all sessions are being made from their events");
+        add_all(clickhouse, stop).await?;
+        tracing::info!("all sessions have their counts");
     }
     refresh(context, &mut alone, stop).await
 }
@@ -409,7 +452,8 @@ impl JobHandler for CheckSessions {
 
 /// Returns how many were wrong.
 pub(crate) async fn check(context: &Context, stop: &CancellationToken) -> Result<usize, Retry> {
-    if is_empty(&context.clickhouse, "sessions_ready").await? {
+    // Without the counts, all sessions would differ.
+    if !has_counts(&context.clickhouse).await? {
         return Ok(0);
     }
     let mut alone = Alone::wait(context, stop).await?;

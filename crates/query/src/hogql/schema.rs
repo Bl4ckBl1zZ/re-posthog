@@ -36,6 +36,8 @@ pub struct Environment {
     pub channel_rules: Vec<ChannelRule>,
     /// The table `sessions` has all sessions. Else they are made from the events.
     pub has_sessions: bool,
+    /// Its sessions have their counts of events too. Without `has_sessions` this says nothing.
+    pub has_session_counts: bool,
     /// Issues of error tracking that were merged, and into which. Events keep the old one.
     pub merged_issues: Vec<(String, String)>,
 }
@@ -87,6 +89,7 @@ impl Environment {
             actions: vec![],
             channel_rules: vec![],
             has_sessions: false,
+            has_session_counts: false,
             merged_issues: vec![],
         }
     }
@@ -1339,7 +1342,7 @@ impl TableUse {
     }
 
     /// The same as [`Self::session_column`] from the table `sessions`: see
-    /// `migrations/clickhouse/0013_sessions.sql`. It has no counts of events. For a session
+    /// `migrations/clickhouse/0013_sessions.sql` and `0015_session_counts.sql`. For a session
     /// with one row, and for one with several, which must be grouped.
     fn stored_session_column(&mut self, shared: &mut Shared, name: &str) -> Option<[Sql; 2]> {
         let single = self.session_from_rows(shared, name, false)?;
@@ -1370,6 +1373,12 @@ impl TableUse {
             let is_known = part("max", "end_url", "is_known");
             func("if", [is_known, part("max", "end_url", "url"), Sql::Null])
         };
+        // The sets of events are empty until they are filled.
+        let has_counts = shared.env.has_session_counts;
+        let size = |column| {
+            let set = of("groupUniqArrayArray", column);
+            has_counts.then(|| func("length", [set]))
+        };
         let start = || of("min", "started_at");
         let end = || of("max", "ended_at");
         let duration = || func("dateDiff", [Sql::Text("second"), start(), end()]);
@@ -1383,6 +1392,15 @@ impl TableUse {
                 false => self.person_id(),
             },
             "$pages" => of("groupUniqArrayArray", "pages"),
+            // The one of the last event: each distinct id has a row of its own.
+            "distinct_id" => match is_grouped {
+                true => func("argMax", [row("distinct_id"), row("ended_at")]),
+                false => row("distinct_id"),
+            },
+            "$pageview_count" => size("views")?,
+            "$autocapture_count" => size("clicks")?,
+            "$screen_count" => size("screens")?,
+            "$num_uniq_urls" => size("urls")?,
             "$is_bounce" => {
                 let least = of("min", "least_page");
                 let greatest = of("max", "greatest_page");

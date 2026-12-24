@@ -182,7 +182,7 @@ try {
   }
   say(`ready after ${clock()}. ${(await stack.analytics(`SELECT concat(table, ' ', toString(sum(rows)), ' rows, ', formatReadableSize(sum(bytes_on_disk)), ', ', toString(count()), ' parts') FROM system.parts
     WHERE active AND table IN ('events', 'sessions', 'logs', 'trace_spans', 'replay_blocks', 'persons') GROUP BY table ORDER BY table`)).trim().replaceAll("\n", "; ")}`);
-  say(`the table of sessions is used: ${(await stack.analytics("SELECT count() FROM sessions_ready")).trim() !== "0"}`);
+  say(`the table of sessions is used: ${(await stack.analytics("SELECT countIf(has_counts) FROM sessions_ready")).trim() !== "0"}`);
 
   const headers = { authorization: `Bearer ${accounts.apiKey}`, "content-type": "application/json" };
   const base = `${stack.directUrl}/api/projects/${team.id}`;

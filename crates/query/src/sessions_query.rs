@@ -11,7 +11,7 @@ use crate::filters::{Rules, Scope, is_empty, properties, unplaced};
 use crate::hogql::ast::{Column, CompareOp, Expr, ExprKind, Query};
 use crate::hogql::build::*;
 use crate::hogql::error::{Error, Result, Span};
-use crate::hogql::parse_expr;
+use crate::hogql::{Environment, parse_expr};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,8 +34,9 @@ pub(crate) struct SessionsQuery {
     offset: Option<u32>,
 }
 
-/// What the table of sessions does not have, and how to make it from events. It is read
-/// only for the sessions of the answer: for all of the range it would take events of it all.
+/// What is made from events, and how. It is read only for the sessions of the answer: for all of
+/// the range it would take events of it all. The table of sessions has all but `$urls`, once its
+/// counts are filled: see `migrations/clickhouse/0015_session_counts.sql`.
 const FROM_EVENTS: [(&str, &str); 6] = [
     ("distinct_id", "argMax(distinct_id, timestamp)"),
     ("$pageview_count", "countIf(event = '$pageview')"),
@@ -44,6 +45,68 @@ const FROM_EVENTS: [(&str, &str); 6] = [
     ("$num_uniq_urls", "uniqExact(properties.$current_url)"),
     ("$urls", "groupUniqArray(properties.$current_url)"),
 ];
+
+/// What decides how sessions are found fastest.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Stored {
+    /// The table of sessions can be read, and has counts.
+    pub sessions: bool,
+    pub counts: bool,
+    /// Events show their persons as they are now.
+    pub current_persons: bool,
+}
+
+impl Stored {
+    pub(crate) fn of(environment: &Environment) -> Self {
+        Self {
+            sessions: environment.has_sessions,
+            counts: environment.has_sessions && environment.has_session_counts,
+            current_persons: environment.person_properties_current,
+        }
+    }
+}
+
+/// The part of the range with the first sessions of a list of the newest ones.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct NewestPart {
+    /// Sessions whose value in the order is this or later.
+    value: DateTime<Utc>,
+    /// None of them has an event before.
+    events: DateTime<Utc>,
+}
+
+/// So many of the newest sessions are looked at for some that have the events that are asked for,
+/// before all are.
+const LOOKS: [u32; 2] = [2_000, 20_000];
+
+/// In a shorter range there is little to save.
+const LONG: Duration = Duration::days(2);
+
+/// A filter on persons, as one on their ids. To join each of millions of events with its person
+/// takes much longer. Only for filters that no missing person and no missing property meets, or
+/// events without a person would be lost.
+fn of_persons(filter: &Value, rules: &Rules) -> Result<Option<Expr>> {
+    let key = filter["key"].as_str().unwrap_or_default();
+    let is_text = |value: &Value| value.as_str().is_some_and(|text| !text.is_empty());
+    let has_values = match &filter["value"] {
+        Value::Array(list) => !list.is_empty() && list.iter().all(is_text),
+        value => is_text(value),
+    };
+    let is_safe = match filter["operator"].as_str() {
+        Some("exact" | "icontains") => has_values,
+        Some("is_set") => true,
+        _ => false,
+    };
+    let is_own = !key.is_empty() && key != "distinct_id" && !key.starts_with("$virt_");
+    if filter["type"] != "person" || !is_own || !is_safe {
+        return Ok(None);
+    }
+    let persons = crate::hogql::build::select([field(["id"])])
+        .from("persons")
+        .filter(properties(filter, Scope::Person, rules)?);
+    let persons = Expr::from(persons.build());
+    Ok(Some(compare(CompareOp::In, field(["person_id"]), persons)))
+}
 
 pub(crate) struct Plan {
     /// With the id, the start and the end after the columns, if any of them comes later.
@@ -113,8 +176,126 @@ fn sorted(filter: &Value) -> (Vec<&Value>, Vec<&Value>) {
 }
 
 impl SessionsQuery {
-    pub(crate) fn plan(&self, test_accounts: &Value, rules: &Rules) -> Result<Plan> {
-        let clock = &rules.clock;
+    /// The time after which sessions begin, if there is one.
+    fn after(&self, rules: &Rules) -> Result<Option<DateTime<Utc>>> {
+        // Without any limit it would read everything there is.
+        let default = if self.before.is_some() { "all" } else { "-1h" };
+        match self.after.as_deref().unwrap_or(default) {
+            "all" => Ok(None),
+            after => time_of(after, &rules.clock).map(Some),
+        }
+    }
+
+    fn before(&self, rules: &Rules) -> Result<DateTime<Utc>> {
+        match self.before.as_deref() {
+            Some(before) => time_of(before, &rules.clock),
+            None => Ok(rules.clock.now + Duration::seconds(5)),
+        }
+    }
+
+    /// The time that a list of the newest sessions is sorted by.
+    fn newest_by(&self) -> Result<Option<&'static str>> {
+        let order = match self.order_by.as_deref() {
+            None => return Ok(Some("$start_timestamp")),
+            Some([order]) => ordered(order)?,
+            Some(_) => return Ok(None),
+        };
+        let ExprKind::Field(chain) = &order.expr.kind else {
+            return Ok(None);
+        };
+        let times = ["$start_timestamp", "$end_timestamp"];
+        let mut times = times.into_iter();
+        let time = times.find(|time| chain.len() == 1 && chain[0] == *time);
+        Ok(time.filter(|_| order.descending))
+    }
+
+    /// Whether only some sessions are wanted, by what their events are.
+    fn asks_events(&self) -> bool {
+        let has_event = self.event.as_ref().is_some_and(|name| !name.is_empty())
+            || self.action_id.as_ref().is_some_and(|id| !id.is_null())
+            || self
+                .event_properties
+                .as_ref()
+                .is_some_and(|all| !is_empty(all));
+        let lists = [&self.properties, &self.fixed_properties];
+        let mut lists = lists.into_iter().flatten();
+        has_event
+            || self.person_id.is_some()
+            || self.filter_test_accounts == Some(true)
+            || lists.any(|filter| !sorted(filter).1.is_empty())
+    }
+
+    /// The newest sessions of the range, whatever their events are, and how many. `None` if the
+    /// list has another order, or if all of it is found as fast.
+    pub(crate) fn candidates(&self, rules: &Rules, stored: Stored) -> Result<Option<(Query, u32)>> {
+        let mut has_groups = false;
+        for column in &self.select {
+            let text = code(column);
+            let expr = parse_expr(text).map_err(|error| wrong("select", text, &error))?;
+            has_groups |= has_aggregate(&expr);
+        }
+        let Some(by) = self.newest_by()? else {
+            return Ok(None);
+        };
+        if has_groups || !stored.sessions || !self.asks_events() {
+            return Ok(None);
+        }
+        let (after, before) = (self.after(rules)?, self.before(rules)?);
+        if after.is_some_and(|after| before - after < LONG) {
+            return Ok(None);
+        }
+        let start = || field(["$start_timestamp"]);
+        let mut query = crate::hogql::build::select([field([by]), start()]).from("sessions");
+        if let Some(after) = after {
+            query = query.filter(compare(CompareOp::Gt, start(), after));
+        }
+        let limit = LOOKS[LOOKS.len() - 1];
+        let query = query
+            .filter(compare(CompareOp::Lt, start(), before))
+            .order_by(field([by]), Order::Desc)
+            .limit(limit);
+        Ok(Some((query.build(), limit)))
+    }
+
+    /// Parts of the range to look at one after the other, from the rows of [`Self::candidates`].
+    pub(crate) fn newest(&self, rows: &[Vec<Value>], rules: &Rules) -> Result<Vec<NewestPart>> {
+        let (after, before) = (self.after(rules)?, self.before(rules)?);
+        let time = |row: &[Value], place: usize| {
+            let time = DateTime::parse_from_rfc3339(row.get(place)?.as_str()?);
+            Some(time.ok()?.with_timezone(&Utc))
+        };
+        // The answer can have times without their microseconds.
+        let second = Duration::seconds(1);
+        let mut parts = vec![];
+        for look in LOOKS.map(|look| look as usize) {
+            // Those with the same time as the last one may not all be there, so the part begins
+            // after it. If there are fewer, that is all of them.
+            let (Some(first), Some(last)) = (rows.get(..look), rows.get(look - 1)) else {
+                break;
+            };
+            let events = first.iter().map(|row| time(row, 1)).min().flatten();
+            let (Some(value), Some(events)) = (time(last, 0), events) else {
+                break;
+            };
+            let part = NewestPart {
+                value: value + second,
+                events: events - second,
+            };
+            // One session with a clock that is wrong can begin long ago.
+            if after.is_none_or(|after| (before - part.events) * 2 < before - after) {
+                parts.push(part);
+            }
+        }
+        Ok(parts)
+    }
+
+    pub(crate) fn plan(
+        &self,
+        test_accounts: &Value,
+        rules: &Rules,
+        stored: Stored,
+        newest: Option<NewestPart>,
+    ) -> Result<Plan> {
         if self.select.is_empty() {
             return Err(Error::new("`select` has no columns.", Span::default()));
         }
@@ -132,11 +313,11 @@ impl SessionsQuery {
         }
         let aggregates: Vec<bool> = select.iter().map(has_aggregate).collect();
         let grouped = aggregates.contains(&true);
-        // With one of these, the table of sessions would not do for any column: all events would
-        // be read, twice. So the sessions are sorted by their events alone, and the rest is read
+        // With one of these that is not stored, the table of sessions would not do for any column:
+        // all events would be read, twice. So the sessions are sorted by their events alone, and the rest is read
         // for those that are first.
         let ranked = match &order_by[..] {
-            [(order, descending)] if !grouped => FROM_EVENTS
+            [(order, descending)] if !grouped && !stored.counts => FROM_EVENTS
                 .iter()
                 .find(|(name, _)| *name != "$urls" && is_name(order, name))
                 .map(|(name, code)| (*name, *code, *descending)),
@@ -170,7 +351,14 @@ impl SessionsQuery {
                 filters.push(properties(filter, Scope::Session, rules)?);
             }
             for filter in events {
-                of_events.push(properties(filter, Scope::Event, rules)?);
+                let of_persons = match stored.current_persons {
+                    true => of_persons(filter, rules)?,
+                    false => None,
+                };
+                of_events.push(match of_persons {
+                    Some(of_persons) => of_persons,
+                    None => properties(filter, Scope::Event, rules)?,
+                });
             }
         }
         if let Some(filter) = self.event_properties.as_ref().filter(|all| !is_empty(all)) {
@@ -192,16 +380,7 @@ impl SessionsQuery {
             of_events.push(eq(field(["person_id"]), id));
         }
 
-        let before = match self.before.as_deref() {
-            Some(before) => time_of(before, clock)?,
-            None => clock.now + Duration::seconds(5),
-        };
-        // Without any limit it would read everything there is.
-        let default = if self.before.is_some() { "all" } else { "-1h" };
-        let after = match self.after.as_deref().unwrap_or(default) {
-            "all" => None,
-            after => Some(time_of(after, clock)?),
-        };
+        let (after, before) = (self.after(rules)?, self.before(rules)?);
         let since = |column: &'static str| {
             after.map(|after| compare(CompareOp::Gt, field([column]), after))
         };
@@ -217,10 +396,23 @@ impl SessionsQuery {
             for condition in within("timestamp").chain(of_events) {
                 with = with.filter(condition);
             }
+            if let Some(newest) = newest {
+                with = with.filter(compare(
+                    CompareOp::GtEq,
+                    field(["timestamp"]),
+                    newest.events,
+                ));
+            }
             let with = Expr::from(with.build());
             filters.push(compare(CompareOp::In, number_of("session_id"), with));
         }
         filters.extend(within("$start_timestamp"));
+        if let (Some(newest), Some(by)) = (newest, self.newest_by()?) {
+            // Not as a limit of the range: a session is also found by the time in its id, which
+            // can be far from that of its events. With a narrower range it would be missing.
+            let time = call("assumeNotNull", [field([by])]);
+            filters.push(compare(CompareOp::GtEq, time, newest.value));
+        }
 
         if self.order_by.is_none() {
             let first = aggregates.iter().position(|aggregate| *aggregate);
@@ -247,7 +439,7 @@ impl SessionsQuery {
                 .fold(query, |query, since| query.filter(since));
             query.group_by([number_of("$session_id")])
         };
-        for condition in &mut conditions {
+        for condition in conditions.iter_mut().filter(|_| !stored.counts) {
             if let Some(of_events) = from_events(condition)? {
                 let found = Expr::from(by_events().having(of_events).build());
                 *condition = compare(CompareOp::In, number_of("session_id"), found);
@@ -398,6 +590,32 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn only_filters_that_nobody_without_a_person_meets_become_ids() {
+        let environment = Environment::new(app_core::ids::TeamId(1));
+        let rules = Rules::new(&environment, Utc::now());
+        let is_changed = |filter: Value| of_persons(&filter, &rules).unwrap().is_some();
+        let filter = |key: &str, operator: &str, value: Value| json!({"type": "person", "key": key, "operator": operator, "value": value});
+        assert!(is_changed(filter("plan", "exact", json!(["pro", "team"]))));
+        assert!(is_changed(filter("plan", "icontains", json!("p"))));
+        assert!(is_changed(filter("plan", "is_set", json!("is_set"))));
+        for other in [
+            filter("plan", "is_not", json!(["pro"])),
+            filter("plan", "is_not_set", json!("is_not_set")),
+            filter("plan", "not_icontains", json!("p")),
+            filter("plan", "regex", json!(".*")),
+            filter("plan", "exact", json!([null])),
+            filter("plan", "exact", json!([])),
+            filter("plan", "exact", json!("")),
+            filter("$virt_initial_channel_type", "exact", json!("Direct")),
+            filter("distinct_id", "exact", json!("a")),
+            json!({"type": "event", "key": "plan", "operator": "exact", "value": "pro"}),
+            json!({"type": "OR", "values": [filter("plan", "exact", json!("a"))]}),
+        ] {
+            assert!(!is_changed(other.clone()), "{other}");
+        }
+    }
 
     #[test]
     fn filters_go_to_their_table() {
