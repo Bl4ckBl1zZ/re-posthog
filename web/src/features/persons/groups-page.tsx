@@ -1,24 +1,31 @@
-import { useQueryClient } from '@tanstack/react-query'
-import { getRouteApi, Link, linkOptions, Navigate } from '@tanstack/react-router'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { getRouteApi, Link, Navigate } from '@tanstack/react-router'
 import { Building2, Pencil } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
+import type { QueryAnswer } from '@/api/query'
+import { environmentPath, request } from '@/api/request'
 import { useTeamId } from '@/app/session'
-import { Button } from '@/components/button'
+import { Button, LinkButton } from '@/components/button'
 import { Dialog, DialogActions } from '@/components/dialog'
-import { Input, TextField } from '@/components/field'
+import { TextField } from '@/components/field'
 import { Form } from '@/components/form'
-import { PageHeader, Panel } from '@/components/page'
+import { Panel } from '@/components/page'
 import { type GroupType, useGroupTypes } from '@/components/property-filter/api'
+import { SceneHeader } from '@/components/scene'
 import { EmptyState, ErrorState, LoadingState } from '@/components/states'
-import { type Column, DataTable } from '@/components/table'
-import { TimeAgo } from '@/components/time'
 import { toast } from '@/components/toast'
-import { useSettled } from '@/lib/use-settled'
+import { IdCell } from '@/features/events/cells'
+import { codeOf, propertyIn } from '@/features/events/explore'
+import { GROUP_COLUMNS } from '@/features/events/kinds'
+import { useListMemory } from '@/lib/list-memory'
 
-import { type Group, renameGroupType, useGroups } from './api'
-import { groupName, pluralOf } from './group-names'
+import { fetchGroups, type Group, groupsKey, renameGroupType, useGroups } from './api'
+import { groupName, pluralOf, singularOf } from './group-names'
+import { PeopleTable, type PeopleSource } from './people-table'
+import { PeopleTabs } from './people-tabs'
+import { PEOPLE_KEYS } from './search'
 
 const route = getRouteApi('/signed-in/project/$teamId/groups/$index')
 
@@ -34,22 +41,18 @@ export function AllGroupsPage() {
   if (!types.data) return <LoadingState />
   return (
     <>
-      <PageHeader title="Groups" description="Companies, workspaces or anything else that several persons belong to." />
+      <PeopleTabs teamId={teamId} />
+      <SceneHeader name="Groups" icon={<Building2 size={20} aria-hidden />} description="Companies, workspaces or anything else that several persons belong to." />
       <Panel>
         <EmptyState icon={<Building2 size={20} aria-hidden />} title="No groups yet">
-          They appear once your app calls{' '}
-          <code className="font-mono text-xs">posthog.group(&apos;company&apos;, &apos;acme&apos;)</code>.
+          They appear once your app calls <code className="font-mono text-xs">posthog.group(&apos;company&apos;, &apos;acme&apos;)</code>.
         </EmptyState>
       </Panel>
     </>
   )
 }
 
-const COLUMNS: Column<Group>[] = [
-  { id: 'name', header: 'Name', cell: (group) => <span className="font-medium wrap-anywhere">{groupName(group)}</span> },
-  { id: 'key', header: 'Key', belowOnPhone: true, cell: (group) => <span className="font-mono text-xs wrap-anywhere">{group.group_key}</span> },
-  { id: 'created', header: 'First seen', belowOnPhone: true, cell: (group) => <TimeAgo value={group.created_at} /> },
-]
+const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
 export function GroupsPage() {
   const teamId = useTeamId()
@@ -57,12 +60,13 @@ export function GroupsPage() {
   const types = useGroupTypes(teamId)
   const type = types.data?.find((item) => item.group_type_index === index)
   const [renaming, setRenaming] = useState(false)
-  const title = type ? pluralOf(type) : 'Groups'
+  const title = type ? capital(pluralOf(type)) : 'Groups'
   return (
     <>
-      <PageHeader
-        title={title}
-        description="Properties and people of each group."
+      <PeopleTabs teamId={teamId} />
+      <SceneHeader
+        name={title}
+        icon={<Building2 size={20} aria-hidden />}
         actions={
           type && (
             <Button icon={<Pencil size={14} aria-hidden />} onClick={() => setRenaming(true)}>
@@ -70,63 +74,130 @@ export function GroupsPage() {
             </Button>
           )
         }
-      />
-      {types.data && types.data.length > 1 && (
-        <nav aria-label="Group types" className="mb-4 flex gap-4 overflow-x-auto border-b border-line">
-          {types.data.map((item) => (
+      >
+        {type && (
+          <p className="max-w-3xl text-muted">
+            A catalog of all {pluralOf(type)} for this project. Each was created automatically when an event first referenced &quot;{type.group_type}&quot;.{' '}
             <Link
-              key={item.group_type_index}
-              to="/project/$teamId/groups/$index"
-              params={{ teamId, index: item.group_type_index }}
-              className="-mb-px flex h-9 shrink-0 items-center border-b-2 border-transparent font-medium text-muted hover:text-text aria-[current=page]:border-accent aria-[current=page]:text-text"
+              to="/project/$teamId/activity/explore"
+              params={{ teamId }}
+              search={{ filters: [{ type: 'event', key: `$group_${index}`, operator: 'is_set' }] }}
+              className="text-accent hover:underline"
             >
-              {pluralOf(item)}
+              View the source events
             </Link>
-          ))}
-        </nav>
-      )}
-      <GroupList key={`list-${index}`} index={index} title={title} />
+          </p>
+        )}
+      </SceneHeader>
+      <GroupList key={`list-${index}`} index={index} title={title} many={type ? pluralOf(type) : 'groups'} one={type ? singularOf(type) : 'group'} />
       {type && <RenameType key={`name-${index}`} type={type} open={renaming} onClose={() => setRenaming(false)} />}
     </>
   )
 }
 
-function GroupList({ index, title }: { index: number; title: string }) {
+const DEFAULTS = ['name', 'key', 'created_at']
+
+function valueOf(group: Group, code: string): unknown {
+  switch (code) {
+    case 'name':
+      return groupName(group)
+    case 'key':
+      return group.group_key
+    case 'created_at':
+      return group.created_at
+  }
+  const property = propertyIn(code)
+  return property?.kind === 'event' ? (group.group_properties[property.key] ?? null) : undefined
+}
+
+function GroupList({ index, title, one, many }: { index: number; title: string; one: string; many: string }) {
   const teamId = useTeamId()
   const search = route.useSearch()
   const navigate = route.useNavigate()
-  const [text, setText] = useState(search.q ?? '')
-  const q = useSettled(text.trim())
-  useEffect(() => {
-    void navigate({ search: { q: q || undefined }, replace: true })
-  }, [navigate, q])
-  const groups = useGroups(teamId, index, q)
+  useListMemory({ key: `groups:${index}`, search, navigate: (next) => void navigate({ search: next, replace: true }), keep: [...PEOPLE_KEYS] })
+  const q = search.q ?? ''
+  const filters = search.filters ?? []
+  // The name is a property. Those without one come last.
+  const order = search.sort === undefined ? null : `${search.sort === 'name' ? 'properties.name' : codeOf(search.sort)} ${search.ascending ? 'ASC' : 'DESC'}`
+  const pages = useGroups(teamId, index, q, filters, order)
+  const count = useQuery({
+    queryKey: [...groupsKey(teamId), 'count', index],
+    queryFn: async ({ signal }) => {
+      const body = { query: { kind: 'HogQLQuery', query: 'SELECT count() FROM groups WHERE index = {index}', values: { index } } }
+      return (await request<QueryAnswer<[number][]>>('POST', environmentPath(teamId, 'query/'), { body, signal })).results[0]?.[0]
+    },
+    staleTime: 5 * 60_000,
+    retry: false,
+  }).data
+  const source: PeopleSource<Group> = {
+    noun: one,
+    nouns: many,
+    idOf: ({ group_key: key }) => key,
+    valueOf,
+    lookUp: (codes, keys) => [
+      {
+        codes,
+        node: { kind: 'HogQLQuery', query: `SELECT key, ${codes.join(', ')} FROM groups WHERE index = {index} AND key IN {keys} LIMIT ${keys.length}`, values: { index, keys } },
+      },
+    ],
+    fetchAll: async (signal) => {
+      const { groups, hasMore } = await fetchGroups(teamId, index, q, filters, order, signal)
+      return { rows: groups, hasMore }
+    },
+    toObject: (group) => ({
+      key: group.group_key,
+      name: groupName(group),
+      created_at: group.created_at,
+      ...Object.fromEntries(Object.entries(group.group_properties).map(([key, value]) => [`properties.${key}`, value])),
+    }),
+  }
+  const isNarrow = q !== '' || filters.length > 0
   return (
-    <>
-      <div className="mb-3 w-full sm:w-96">
-        <Input type="search" aria-label="Search groups" placeholder="Search by name or key" value={text} onValueChange={setText} />
-      </div>
-      <div className="rounded-lg border border-line bg-surface">
-        <DataTable
-          label={title}
-          columns={COLUMNS}
-          rows={groups.rows}
-          rowKey={(group) => group.group_key}
-          rowLink={(group) =>
-            linkOptions({
-              to: '/project/$teamId/groups/$index/$groupKey',
-              params: { teamId, index, groupKey: group.group_key },
-            })
-          }
-          error={groups.error}
-          onRetry={groups.refetch}
-          more={groups.more}
-          empty={<EmptyState title={q ? 'Nothing found' : 'No groups of this type'} />}
-        />
-      </div>
-    </>
+    <PeopleTable
+      label={title}
+      context={`groups:${index}`}
+      kind={GROUP_LIST_COLUMNS}
+      source={source}
+      pages={pages}
+      search={search}
+      onChange={(change) => void navigate({ search: (before) => ({ ...before, ...change }), replace: Object.keys(change).length === 1 && 'q' in change })}
+      defaults={DEFAULTS}
+      usual={{ column: 'created_at', ascending: false }}
+      placeholder="Search by name or key"
+      filterGroups={['group_properties', 'sql']}
+      toFilter={(key, value) => ({ type: 'group', key, group_type_index: index, operator: 'exact', value: [value] })}
+      count={count}
+      renderCell={(group, code) => {
+        if (code === 'name') {
+          return (
+            <Link to="/project/$teamId/groups/$index/$groupKey" params={{ teamId, index, groupKey: group.group_key }} className="font-medium hover:text-accent hover:underline">
+              {groupName(group)}
+            </Link>
+          )
+        }
+        return code === 'key' ? <IdCell id={group.group_key} /> : undefined
+      }}
+      empty={
+        isNarrow ? (
+          <EmptyState title={`No ${many} found`}>Try changing the search or property filters.</EmptyState>
+        ) : (
+          <EmptyState
+            icon={<Building2 size={20} aria-hidden />}
+            title={`No ${many} exist because none have been identified`}
+            action={
+              <LinkButton to="/project/$teamId/settings/install" params={{ teamId }}>
+                How to send events
+              </LinkButton>
+            }
+          />
+        )
+      }
+    />
   )
 }
+
+/** `name` is no column of the table, but what every group is shown by. */
+const GROUP_LIST_COLUMNS = { ...GROUP_COLUMNS, titleOf: (column: string) => (column === 'name' ? 'Name' : GROUP_COLUMNS.titleOf(column)) }
 
 function RenameType({ type, open, onClose }: { type: GroupType; open: boolean; onClose: () => void }) {
   const teamId = useTeamId()

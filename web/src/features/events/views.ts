@@ -3,7 +3,7 @@ import { queryOptions } from '@tanstack/react-query'
 import { projectPath, request } from '@/api/request'
 
 /** Which table a view is for. Views of one are not offered in another. */
-export type ViewContext = 'events' | 'sessions' | 'persons' | `groups:${number}` | 'person-events' | 'group-events'
+export type ViewContext = 'events' | 'sessions' | 'persons' | `groups:${number}` | 'person-events' | 'person-exceptions' | 'person-surveys' | 'group-events' | 'cohort-persons'
 
 /** What a view brings back. */
 export interface ViewState {

@@ -54,6 +54,8 @@ interface DataGridProps<Row> {
   more?: MoreRows | undefined
   /** What the rows are, for the count below. */
   noun?: string
+  /** Several of them, if it is not only an `s` more. */
+  nouns?: string
 }
 
 const WIDTH = 220
@@ -94,6 +96,7 @@ export function DataGrid<Row>({
   lead,
   more,
   noun = 'row',
+  nouns = `${noun}s`,
 }: DataGridProps<Row>) {
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
   const [widths, setWidths] = useStored(`widths:${projectInAddress()}:${name}`, isWidths, NO_WIDTHS)
@@ -249,7 +252,7 @@ export function DataGrid<Row>({
         </table>
         {rows?.length === 0 && empty}
       </div>
-      {rows && rows.length > 0 && more && <End more={more} count={rows.length} noun={noun} />}
+      {rows && rows.length > 0 && more && <End more={more} count={rows.length} noun={noun} nouns={nouns} />}
     </div>
   )
 }
@@ -311,18 +314,18 @@ function RowMenu({ entries }: { entries: () => readonly MenuEntry[] }) {
 }
 const Entries = ({ of }: { of: () => readonly MenuEntry[] }) => <MenuItems items={of()} />
 
-function End({ more, count, noun }: { more: MoreRows; count: number; noun: string }) {
+function End({ more, count, noun, nouns }: { more: MoreRows; count: number; noun: string; nouns: string }) {
   return (
     <div className="flex min-h-10 flex-wrap items-center gap-3 border-t border-line px-3 py-1.5 text-xs text-muted">
       {more.hasMore ? (
         <>
-          <span>Showing the first {plural(count, noun)}</span>
+          <span>Showing the first {plural(count, noun, nouns)}</span>
           <Button size="sm" loading={more.isLoading} onClick={more.load}>
             Load more
           </Button>
         </>
       ) : (
-        <span>{count === 1 ? `1 ${noun}` : `All ${plural(count, noun)}`}</span>
+        <span>{count === 1 ? `1 ${noun}` : `All ${plural(count, noun, nouns)}`}</span>
       )}
       {more.error && <span role="alert" className="text-danger">{more.error.message}</span>}
     </div>

@@ -5,6 +5,7 @@ import { type ReactNode, useRef, useState } from 'react'
 
 import { explainQueryError } from '@/api/query'
 import { useCurrentProject } from '@/app/session'
+import { StarButton, useRecent } from '@/app/star'
 import { Badge } from '@/components/badge'
 import { BackLink } from '@/components/back-link'
 import { AutoLoad } from '@/components/auto-load'
@@ -36,6 +37,9 @@ export function SessionPage() {
   const session = useQuery(sessionQuery(team.id, sessionId))
   const refresh = () => void client.invalidateQueries({ queryKey: ['session', team.id, sessionId] })
   const problem = session.error && explainQueryError(session.error)
+  const name = `Session ${sessionId}`
+  // One that does not exist is not worth a place.
+  useRecent('session', sessionId, session.data ? name : '')
   return (
     <>
       <ActivityTabs teamId={team.id} />
@@ -49,6 +53,7 @@ export function SessionPage() {
         }
         actions={
           <>
+            <StarButton type="session" ref={sessionId} name={name} href={`activity/sessions/${encodeURIComponent(sessionId)}`} />
             <Button icon={<Link2 size={14} aria-hidden />} onClick={() => void copySessionLink(team.id, sessionId)}>
               Copy link
             </Button>

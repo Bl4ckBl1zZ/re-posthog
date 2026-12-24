@@ -1,31 +1,32 @@
 import { createRoute, lazyRouteComponent, notFound } from '@tanstack/react-router'
 
 import { projectRoute } from '@/app/routes'
-import type { PropertyFilter } from '@/components/property-filter'
-import { searchJson, searchOneOf, searchText } from '@/lib/search'
+import { type EventSearch, readEventSearch } from '@/features/events/event-search'
+import { searchOneOf } from '@/lib/search'
 
-export const PERSON_TABS = ['properties', 'events', 'recordings', 'groups', 'cohorts', 'flags', 'ids'] as const
+import { readPeopleSearch } from './search'
+
+export const PERSON_TABS = ['properties', 'events', 'recordings', 'logs', 'exceptions', 'surveys', 'cohorts', 'groups', 'flags', 'ids', 'history'] as const
 export type PersonTab = (typeof PERSON_TABS)[number]
-export const GROUP_TABS = ['properties', 'events', 'people'] as const
+export const GROUP_TABS = ['overview', 'properties', 'events', 'recordings', 'people', 'flags', 'history'] as const
 export type GroupTab = (typeof GROUP_TABS)[number]
 
-const isFilters = (value: unknown): value is PropertyFilter[] =>
-  Array.isArray(value) && value.every((item) => typeof item === 'object' && item !== null && 'type' in item)
+/** Next to the tab, the address has what the list of events in it shows. */
+type PersonSearch = EventSearch & { tab?: PersonTab | undefined }
+type GroupSearch = EventSearch & { tab?: GroupTab | undefined }
 
 const list = createRoute({
   getParentRoute: () => projectRoute,
   path: 'persons',
-  validateSearch: (search: Record<string, unknown>): { q?: string | undefined; filters?: PropertyFilter[] | undefined } => ({
-    q: searchText(search.q),
-    filters: searchJson(search.filters, isFilters),
-  }),
+  validateSearch: readPeopleSearch,
   component: lazyRouteComponent(() => import('./persons-page'), 'PersonsPage'),
 })
 
 const one = createRoute({
   getParentRoute: () => projectRoute,
   path: 'persons/$personId',
-  validateSearch: (search: Record<string, unknown>): { tab?: PersonTab | undefined } => ({
+  validateSearch: (search: Record<string, unknown>): PersonSearch => ({
+    ...readEventSearch(search),
     tab: searchOneOf(search.tab, PERSON_TABS),
   }),
   component: lazyRouteComponent(() => import('./person-page'), 'PersonPage'),
@@ -56,7 +57,7 @@ const groupsOfType = createRoute({
     parse: ({ index }) => ({ index: parseIndex(index) }),
     stringify: ({ index }) => ({ index: String(index) }),
   },
-  validateSearch: (search: Record<string, unknown>): { q?: string | undefined } => ({ q: searchText(search.q) }),
+  validateSearch: readPeopleSearch,
   component: lazyRouteComponent(() => import('./groups-page'), 'GroupsPage'),
 })
 
@@ -67,7 +68,8 @@ const group = createRoute({
     parse: ({ index, groupKey }) => ({ index: parseIndex(index), groupKey }),
     stringify: ({ index, groupKey }) => ({ index: String(index), groupKey }),
   },
-  validateSearch: (search: Record<string, unknown>): { tab?: GroupTab | undefined } => ({
+  validateSearch: (search: Record<string, unknown>): GroupSearch => ({
+    ...readEventSearch(search),
     tab: searchOneOf(search.tab, GROUP_TABS),
   }),
   component: lazyRouteComponent(() => import('./group-page'), 'GroupPage'),
