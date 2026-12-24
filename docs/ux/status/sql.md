@@ -26,6 +26,12 @@ and read only. The first run of the compiler and of the tests is that of the rou
 | 94, views, sources, endpoints | not | A product of its own that waits for the owner. No buttons that lead nowhere |
 | 95, looks | partly | New: heat map, scatter, box plot, proportion bar, metric, swapped rows and columns, pinned columns. Missing: see below |
 
+Added on request of `shell`: a saved insight that is open here is among the recent things, has the star at the top, and its folder in the panel at the
+right, with "Move to another folder" in the menu of `FolderOf`. `MoveToFolder` is not used by itself, or that would be there twice. PostHog's SQL
+editor has none of these; they are where its page of an insight has them, except the star, which it has only in the menu of the folder.
+`sql?new=true` opens an empty tab, and `data-management/variables?new=true` the dialog for a new variable. "New variable" on that page still leads to
+the page for one, as in PostHog.
+
 Missing of 95: turned labels and borders of axes, form of dates, gaps between bars, row with totals, looks of values and goal lines, value and total
 in a pie, an unfinished last point, and the switch for annotations. The settings are kept.
 
@@ -44,9 +50,8 @@ in a pie, an unfinished last point, and the switch for annotations. The settings
 - **insights**: "Edit" of an SQL insight goes to `/project/$teamId/sql` with `search={{ insight: short_id }}`, and the small `SqlEditor` in
   `insight-page.tsx` goes away. That closes 91.
 - **insights** (`charts/`): what is missing of 95 needs settings of `PieChart`, `TimeSeriesChart` and `CategoryChart`.
-- **parts** and **shell**: this lane uses `SceneHeader` of `ux/parts`, which needs `app/scene-panel.tsx` of `ux/shell`. **Without both branches `sql-page.tsx`
+- **parts** and **shell**: this lane uses `SceneHeader` and `ScenePanel` of `ux/parts`, and `app/star.tsx`, `app/folders.tsx` and `app/scene-panel.tsx` of `ux/shell`. **Without both branches `sql-page.tsx`
   does not compile.**
-- **shell**: a place in the navigation for `/data-management/variables`. Until then the menu "Variables" and the command "SQL variables" lead there.
 
 ## Changes of the API
 
@@ -65,7 +70,7 @@ Not in PostHog; the web app asks with `request()`, as `openapi.json` and `schema
 
 ## What may break at the first compile
 
-- `SceneHeader`, see above.
+- `SceneHeader`, `StarButton`, `useRecent` and `FolderOf`, see above. The tests need the fake server of `features/shell`.
 - `sql.test.tsx` and `e2e/sql.spec.ts` are almost all new, for the new names and layout. All pictures of the SQL page change.
 - `@base-ui/react`: `context-menu`, a menu without a trigger that opens at the pointer (`editor-menu.tsx`), and a menu inside a popover (`variables.tsx`).
 - `exactOptionalPropertyTypes` in `looks-editor.tsx`, `results.tsx` and `address.ts`.

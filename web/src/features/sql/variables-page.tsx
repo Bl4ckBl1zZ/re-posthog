@@ -14,7 +14,7 @@ import { DataTable } from '@/components/table'
 import { TimeAgo } from '@/components/time'
 
 import { type Variable, variablesQuery, variableUsesQuery } from './api'
-import { DeleteVariable, useVariableForm, VariableFields } from './variable-form'
+import { DeleteVariable, useVariableForm, VariableDialog, VariableFields } from './variable-form'
 
 const PAGE = 25
 const LIST = '/project/$teamId/data-management/variables'
@@ -24,9 +24,13 @@ const write = (value: unknown): string => {
   return Array.isArray(value) ? value.map(write).join(', ') : typeof value === 'string' ? value : JSON.stringify(value)
 }
 
+const listRoute = getRouteApi('/signed-in/project/$teamId/data-management/variables')
+
 /** All variables of the project. */
 export function VariablesPage() {
   const teamId = useTeamId()
+  const { new: isNew } = listRoute.useSearch()
+  const navigate = listRoute.useNavigate()
   const { data, error, refetch } = useQuery(variablesQuery(teamId))
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(0)
@@ -110,6 +114,7 @@ export function VariablesPage() {
           </div>
         )}
       </div>
+      {isNew && <VariableDialog teamId={teamId} onClose={() => void navigate({ search: {}, replace: true })} />}
       {deleted && <DeleteVariable teamId={teamId} variable={deleted} onClose={() => setDeleted(null)} />}
     </>
   )

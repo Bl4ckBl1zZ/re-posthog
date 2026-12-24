@@ -5,13 +5,15 @@ import { type PointerEvent, type ReactNode, useEffect, useMemo, useRef, useState
 
 import { useMutation } from '@/api/mutation'
 import { type QuerySpec, useQueryRun } from '@/api/query'
+import { FolderOf } from '@/app/folders'
 import { useCurrentProject } from '@/app/session'
+import { StarButton, useRecent } from '@/app/star'
 import { Button, IconButton } from '@/components/button'
 import { Dialog, DialogActions } from '@/components/dialog'
 import { Menu, MenuItem } from '@/components/menu'
 import { Kbd } from '@/components/page'
 import { isComplete } from '@/components/property-filter'
-import { SceneHeader } from '@/components/scene'
+import { SceneHeader, ScenePanel, ScenePanelSection } from '@/components/scene'
 import { toast } from '@/components/toast'
 import { insightQuery } from '@/features/insights/api'
 import { LOSS_TEXT, LossBanner } from '@/features/insights/loss'
@@ -69,7 +71,7 @@ interface Suggestion {
 }
 
 function Editor({ teamId, timezone }: { teamId: number; timezone: string }) {
-  const { tabs, active, select, change, changeDraft, open, close } = useSqlTabs(teamId)
+  const { tabs, active, select, change, changeDraft, open, openEmpty, close } = useSqlTabs(teamId)
   const history = useHistory(teamId)
   const { draft } = active
   // Without the list, variables are plain text fields.
@@ -89,7 +91,7 @@ function Editor({ teamId, timezone }: { teamId: number; timezone: string }) {
   const output = active.output ?? 'results'
   const review = suggestion?.tab === active.id ? suggestion : null
 
-  useLinks(teamId, active, output, open)
+  useLinks(teamId, active, output, open, openEmpty)
 
   const spec = started[active.id] ?? null
   const run = useQueryRun<unknown[][]>(teamId, spec)
@@ -119,8 +121,10 @@ function Editor({ teamId, timezone }: { teamId: number; timezone: string }) {
   const client = useQueryClient()
   const { insight } = active
   const shortId = insight?.short_id
+  useRecent('insight', shortId ?? '', insight?.name ?? '')
   const saved = useQuery({ ...insightQuery(teamId, shortId ?? ''), enabled: shortId !== undefined }).data
   const loss = shortId === undefined ? null : saved?.import_loss
+  const hrefOf = (id: string) => `/project/${teamId}/insights/${id}`
   const refreshInsights = () => client.invalidateQueries({ queryKey: ['insights', teamId] })
   const save = useMutation({
     mutationFn: (tab: SqlTab) => updateInsight(teamId, tab.insight?.short_id ?? '', { query: toInsight({ ...tab.draft, sql: withoutEnd(tab.draft.sql) }, variables) }),
@@ -208,6 +212,7 @@ function Editor({ teamId, timezone }: { teamId: number; timezone: string }) {
           actions={
             insight ? (
               <>
+                <StarButton type="insight" ref={insight.short_id} name={insight.name} href={hrefOf(insight.short_id)} />
                 {isEdited && <span className="rounded-sm bg-warning-soft px-1.5 text-xs text-warning">Edited</span>}
                 <Button size="sm" icon={<HistoryIcon size={14} aria-hidden />} onClick={() => setDialog({ kind: 'versions' })}>
                   History
@@ -228,6 +233,13 @@ function Editor({ teamId, timezone }: { teamId: number; timezone: string }) {
             )
           }
         />
+        {insight && (
+          <ScenePanel>
+            <ScenePanelSection title="Project">
+              <FolderOf type="insight" ref={insight.short_id} name={insight.name} href={hrefOf(insight.short_id)} />
+            </ScenePanelSection>
+          </ScenePanel>
+        )}
         <LossBanner loss={loss} />
         <TabBar tabs={tabs} active={active.id} onSelect={select} onClose={remove} />
       </div>
@@ -413,8 +425,8 @@ const addressOf = ({ draft, insight }: SqlTab, output_tab: OutputTab): Address =
 })
 
 /** Opens what an address asks for in a tab, and keeps the address the same as the tab. */
-function useLinks(teamId: number, active: SqlTab, output: OutputTab, open: ReturnType<typeof useSqlTabs>['open']) {
-  const { q, insight, dashboard, name } = route.useSearch()
+function useLinks(teamId: number, active: SqlTab, output: OutputTab, open: ReturnType<typeof useSqlTabs>['open'], openEmpty: () => void) {
+  const { q, insight, dashboard, name, new: isNew } = route.useSearch()
   const isGone = useRef(false)
   useEffect(() => {
     isGone.current = false
@@ -447,9 +459,13 @@ function useLinks(teamId: number, active: SqlTab, output: OutputTab, open: Retur
     latest.current = show
   })
   useEffect(() => {
-    if (q === undefined && insight === undefined && dashboard === undefined) return
+    if (q === undefined && insight === undefined && dashboard === undefined) {
+      // The address is without it a moment later, so that the next link opens one again.
+      if (isNew) openEmpty()
+      return
+    }
     latest.current({ ...(q !== undefined && { q }), ...(insight !== undefined && { insight }) }, { ...(dashboard !== undefined && { dashboard }), ...(name !== undefined && { title: name }) })
-  }, [q, insight, dashboard, name])
+  }, [q, insight, dashboard, name, isNew, openEmpty])
 }
 
 interface SideProps {

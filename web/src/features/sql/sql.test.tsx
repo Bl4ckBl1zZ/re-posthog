@@ -87,6 +87,21 @@ test('tabs are there after a reload', async () => {
   await waitFor(() => expect(document.querySelector('.cm-content')?.textContent).toContain('ORDER BY total DESC'))
 })
 
+test('a link to a new query opens an empty tab, once', async () => {
+  renderApp(at(DEMO.top))
+  await screen.findByText('No result yet')
+  await waitFor(() => expect(JSON.stringify({ ...localStorage })).toContain('ORDER BY total DESC'))
+  cleanup()
+  const { router } = renderApp('/project/1/sql?new=true')
+  expect(await screen.findByRole('button', { name: 'Close Query 2' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Close Query 1' })).toBeTruthy()
+  await waitFor(() => expect(router.history.location.href).toBe('/project/1/sql'))
+  // The open one is empty already.
+  await router.navigate({ to: '/project/$teamId/sql', params: { teamId: 1 }, search: { new: true } })
+  await waitFor(() => expect(router.history.location.href).toBe('/project/1/sql'))
+  expect(screen.queryByRole('button', { name: 'Close Query 3' })).toBeNull()
+})
+
 /** Opens the menu with the variables, and the fields of one that the text uses. */
 async function openVariable({ user }: ReturnType<typeof renderApp>, name: string) {
   await user.click(await screen.findByRole('button', { name: /^Variables/ }))
@@ -268,6 +283,18 @@ test('changes of an insight are saved after a question, or thrown away', async (
   await waitFor(() => expect(screen.queryByText('Edited')).toBeNull())
 })
 
+test('a saved insight is among the recent things, and can be starred', async () => {
+  const { user, world } = renderApp('/project/1/sql?insight=abc', (world) => {
+    sqlData(world).insights.push(makeInsight(50, 'Top', TOP, { short_id: 'abc' }))
+  })
+  await user.click(await screen.findByRole('button', { name: 'Add to starred' }))
+  const thing = { type: 'insight', ref: 'abc', name: 'Top', href: 'insights/abc' }
+  await waitFor(() => expect(sent(world, 'POST', '/api/projects/1/starred/')).toEqual([thing]))
+  await waitFor(() => expect(sent(world, 'POST', '/api/projects/1/recent/')).toEqual([thing]))
+  await user.click(screen.getByRole('button', { name: 'Stop editing insight' }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: /starred$/ })).toBeNull())
+})
+
 test('an older version is compared and brought back', async () => {
   const { user } = renderApp('/project/1/sql?insight=abc', (world) => {
     const { insights, versions } = sqlData(world)
@@ -334,6 +361,14 @@ test('the page of the variables lists, finds and deletes them', async () => {
   await user.click(await screen.findByRole('button', { name: 'Delete Event name' }))
   await user.click(await screen.findByRole('button', { name: 'Delete' }))
   await waitFor(() => expect(sqlData(world).variables.some(({ code_name }) => code_name === 'event_name')).toBe(false))
+})
+
+test('a link opens the dialog for a new variable, which leaves the address when it is closed', async () => {
+  const { user, router } = renderApp('/project/1/data-management/variables?new=true')
+  await screen.findByRole('dialog', { name: 'New String variable' })
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(router.state.location.href).toBe('/project/1/data-management/variables'))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
 
 test('the page of one variable shows who uses it', async () => {

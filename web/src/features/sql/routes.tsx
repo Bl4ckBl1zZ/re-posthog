@@ -1,7 +1,7 @@
 import { createRoute, lazyRouteComponent } from '@tanstack/react-router'
 
 import { projectRoute } from '@/app/routes'
-import { searchNumber, searchText } from '@/lib/search'
+import { searchFlag, searchNumber, searchText } from '@/lib/search'
 
 /** What a link can open in a tab. The page itself keeps its state behind the `#`: see `address.ts`. */
 export interface SqlSearch {
@@ -12,6 +12,13 @@ export interface SqlSearch {
   dashboard?: number | undefined
   /** What the insight is called until somebody changes it. */
   name?: string | undefined
+  /** An empty tab. */
+  new?: boolean | undefined
+}
+
+export interface VariablesSearch {
+  /** Opens the dialog for a new variable. */
+  new?: boolean | undefined
 }
 
 const list = createRoute({
@@ -23,6 +30,7 @@ const list = createRoute({
     insight: searchText(search.insight) ?? searchText(search.open_insight),
     dashboard: searchNumber(search.dashboard),
     name: searchText(search.name),
+    new: searchFlag(search.new),
   }),
   component: lazyRouteComponent(() => import('./sql-page'), 'SqlPage'),
 })
@@ -30,6 +38,7 @@ const list = createRoute({
 const variables = createRoute({
   getParentRoute: () => projectRoute,
   path: 'data-management/variables',
+  validateSearch: (search: Record<string, unknown>): VariablesSearch => ({ new: searchFlag(search.new) }),
   component: lazyRouteComponent(() => import('./variables-page'), 'VariablesPage'),
 })
 

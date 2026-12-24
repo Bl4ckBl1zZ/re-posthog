@@ -146,6 +146,15 @@ export function useSqlTabs(teamId: number) {
         return { tabs: [...tabs, tab], active: tab.id }
       })
     }, []),
+    /** An empty tab, for a link that asks for one. If the open one is empty, it is used. */
+    openEmpty: useCallback(() => {
+      setState((before) => {
+        const current = before.tabs.find(({ id }) => id === before.active)
+        if (current && !current.insight && current.draft.sql.trim() === '') return before
+        const tab = newTab(before.tabs)
+        return { tabs: [...before.tabs, tab], active: tab.id }
+      })
+    }, []),
     close: useCallback((id: string) => {
       setState((before) => {
         const index = before.tabs.findIndex((tab) => tab.id === id)
