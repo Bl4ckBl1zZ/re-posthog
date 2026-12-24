@@ -26,8 +26,9 @@ const MIGRATION: &str = include_str!("../../../migrations/clickhouse/0015_sessio
 const CHECKED_DAYS: u32 = 3;
 
 /// Events whose sessions are made in one query. Half a million took 180 MB, and five million
-/// more than the 1 GB that a query may have.
-const EVENTS_AT_ONCE: u64 = if cfg!(test) { 1_000 } else { 1_000_000 };
+/// more than the 1 GB that a query may have. A million took 0.7 GB before there were counts, and
+/// each session now has four more sets, so this leaves room.
+const EVENTS_AT_ONCE: u64 = if cfg!(test) { 1_000 } else { 500_000 };
 
 /// How many parts the events that meet `condition` need.
 async fn parts<'a>(
