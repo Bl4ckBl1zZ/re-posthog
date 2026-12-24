@@ -67,20 +67,29 @@ test('filters go to the server, and a suggestion completes them', async () => {
 test('a single setting is found by its title', async () => {
   const { user, box, router } = await open()
   await user.type(box, 'time zone')
-  await user.click(await screen.findByRole('option', { name: /^Time zone/ }))
-  await waitFor(() => expect(router.state.location.href).toBe('/project/1/settings/project#time-zone'))
+  await user.click(await screen.findByRole('option', { name: /^Date & time/ }))
+  await waitFor(() => expect(router.state.location.href).toBe('/project/1/settings/project#date-and-time'))
 })
 
 test('everything new can be made from here, and one can log out', async () => {
   const { user, box } = await open()
   await user.type(box, 'new ')
   await waitFor(() => expect(options().some((text) => text?.startsWith('New funnel insight'))).toBe(true))
-  for (const name of ['New dashboard', 'New feature flag', 'New playlist', 'New annotation', 'New early access feature', 'New insight', 'New survey']) {
+  for (const name of ['New dashboard', 'New feature flag', 'New collection', 'New batch export', 'New annotation', 'New early access feature', 'New insight', 'New survey']) {
     expect(screen.getAllByRole('option', { name })).toHaveLength(1)
   }
   await user.clear(box)
   await user.type(box, 'log out')
   expect(await screen.findByRole('option', { name: 'Log out' })).toBeTruthy()
+})
+
+test('the open list keeps its filters when it is chosen again', async () => {
+  const { user, box, router } = await open('/project/1/cohorts?search=shop')
+  const visited: string[] = []
+  router.history.subscribe(() => visited.push(router.history.location.href))
+  await user.type(box, 'cohorts')
+  await user.click(await screen.findByRole('option', { name: 'Cohorts' }))
+  await waitFor(() => expect(visited).toEqual(['/project/1/cohorts', '/project/1/cohorts?search=shop']))
 })
 
 test('another project opens at the same page', async () => {

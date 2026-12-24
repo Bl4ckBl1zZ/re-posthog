@@ -6,6 +6,7 @@ import { isDialogOpen } from '@/components/dialog'
 import { ShortcutHelp } from '@/components/shortcut-help'
 import { environmentQuery } from '@/features/settings/api'
 import { setProjectCalendar } from '@/lib/date-range'
+import { reopen } from '@/lib/list-memory'
 import { useShortcut } from '@/lib/shortcuts'
 
 import { openAccountMenu } from './account-menu'
@@ -35,7 +36,12 @@ export function FrameKeys() {
   const { team } = useCurrentProject()
   const home = useHomeChoice()
   const panel = useScenePanel()
-  const go = (path: string) => () => router.history.push(inProject(team.id, path))
+  const go = (path: string) => () => {
+    const href = inProject(team.id, path)
+    // A list that is open already keeps its filters.
+    reopen(href)
+    router.history.push(href)
+  }
 
   useShortcut('mod+k', 'Search and commands', () => openInFrame('palette'), EVERYWHERE)
   useShortcut('mod+b', 'Close or open the sidebar', () => isCollapsed.set(!isCollapsed.get()), EVERYWHERE)
@@ -48,8 +54,7 @@ export function FrameKeys() {
 
   useShortcut('g then h', 'Home', go(home.path), GO)
   useShortcut('g then s', 'Settings', go('settings'), GO)
-  // "sql", of which the last letter is not needed.
-  useShortcut('s then q', 'SQL', go('sql'), GO)
+  useShortcut('s then q then l', 'SQL', go('sql'), GO)
 
   // Ctrl+K works while somebody types as well, and closes what it has opened.
   useEffect(() => {

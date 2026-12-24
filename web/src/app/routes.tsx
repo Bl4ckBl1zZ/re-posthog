@@ -8,7 +8,7 @@ import { environmentQuery } from '@/features/settings/api'
 
 import { inProject } from './place'
 import { homePath, readPrefs } from './prefs'
-import { findRedirect } from './redirects'
+import { findRedirect, withOldSearch } from './redirects'
 import { NotFound, NotFoundPage, RootLayout } from './root'
 import { adoptTheme } from './theme'
 
@@ -119,7 +119,7 @@ export const unknownPageRoute = createRoute({
   path: '/$',
   beforeLoad: ({ params: { teamId, _splat = '' }, location }) => {
     const target = findRedirect(_splat)
-    if (target !== undefined) throw redirect({ href: `/project/${teamId}/${target}${location.searchStr}`, replace: true })
+    if (target !== undefined) throw redirect({ href: `/project/${teamId}/${withOldSearch(target, location.searchStr)}`, replace: true })
   },
   component: NotFound,
 })

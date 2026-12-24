@@ -3,14 +3,14 @@ import { afterEach, expect, test } from 'vitest'
 import { madeAt } from './create-in'
 import { childrenOf, isFixed } from './files-tab'
 import { showFolder, openFolders, sidebarTab } from './files-state'
-import { FOLDER_KINDS, KINDS } from './kinds'
+import { FOLDER_KINDS, iconOf, kindOf, KINDS } from './kinds'
 import { local } from './local'
 import { belowProject, inProject, pageInOther } from './place'
 import { homePath, readPrefs } from './prefs'
 import { productOf } from './products'
-import { findRedirect } from './redirects'
+import { findRedirect, withOldSearch } from './redirects'
 import { onlyKind, readTyped, suggest, typedKind } from './search-filter'
-import { anchorOf } from './settings-index'
+import { anchorOf, SETTINGS } from './settings-index'
 
 afterEach(() => localStorage.clear())
 
@@ -80,8 +80,23 @@ test('every kind has an address of its own, and names that nobody else has', () 
   expect(new Set(names).size).toBe(names.length)
   for (const { path, list } of KINDS) {
     expect(path('1', 'x')).not.toMatch(/^\//)
-    expect(list('a b')).toMatch(/=a%20b$/)
+    expect(list('a b')).toMatch(/^[^?]+\?[^?]*=a%20b$/)
   }
+})
+
+test('kinds lead to their own pages', () => {
+  const pathOf = (type: string) => kindOf(type)?.path('7', 'paid')
+  expect(pathOf('event')).toBe('data-management/events/7')
+  expect(pathOf('property_definition')).toBe('data-management/properties/7')
+  expect(pathOf('batch_export')).toBe('batch_exports/7')
+  expect(pathOf('early_access_feature')).toBe('early_access_features/7')
+  expect(kindOf('batch_export')?.list('')).toBe('destinations?tab=exports')
+  expect(kindOf('batch_export')?.list('s3')).toBe('destinations?tab=exports&search=s3')
+  // The name that they had before still finds them.
+  expect(typedKind('playlists')).toBe('session_recording_playlist')
+  expect(typedKind('collections')).toBe('session_recording_playlist')
+  // What is only opened or starred has a picture of its own too.
+  for (const type of ['group', 'session', 'session_recording', 'person']) expect(iconOf(type)).not.toBe(iconOf('page'))
 })
 
 test('the home page of each person', () => {
@@ -96,7 +111,10 @@ test('the home page of each person', () => {
 test('a page belongs to the entry of the sidebar that fits best', () => {
   expect(productOf('dashboard/12?a=1')?.label).toBe('Dashboards')
   expect(productOf('replay/playlists/abc')?.label).toBe('Session replay')
-  expect(productOf('data-management/properties')?.label).toBe('Definitions')
+  expect(productOf('data-management/properties/7')?.label).toBe('Property definitions')
+  expect(productOf('activity/live')?.label).toBe('Activity')
+  expect(productOf('activity/sessions/abc')?.label).toBe('Activity')
+  expect(productOf('groups/0/acme')?.label).toBe('Persons')
   expect(productOf('data-management/variables/new')?.label).toBe('SQL variables')
   expect(productOf('nowhere')).toBeUndefined()
 })
@@ -106,6 +124,7 @@ test('what was made in a folder is known by the address that opens', () => {
   expect(madeAt('insights', 'insights/new')).toBeUndefined()
   expect(madeAt('insights/new', 'insights/new')).toBeUndefined()
   expect(madeAt('dashboard/1', 'insights/new')).toBeUndefined()
+  expect(madeAt('early_access_features/a-b', 'early_access_features/new')).toBe('a-b')
 })
 
 test('folders', () => {
@@ -142,7 +161,24 @@ test('an address that is written out wins over one with a star', () => {
   expect(findRedirect('settings/user-details')).toBe('settings/account')
 })
 
+test.each([
+  ['dashboard/1', '', 'dashboard/1'],
+  ['dashboard/1', '?a=1&b=%22x%22', 'dashboard/1?a=1&b=%22x%22'],
+  ['dashboard/1?tile=new', '', 'dashboard/1?tile=new'],
+  ['dashboard/1?tile=new', '?tileType=image', 'dashboard/1?tile=new&tileType=image'],
+  // What the new address says itself wins.
+  ['dashboard/1?tile=new', '?tile=3&tileType=image', 'dashboard/1?tile=new&tileType=image'],
+  ['settings/notifications#reminders', '?a=1', 'settings/notifications?a=1#reminders'],
+  ['settings/notifications?b=2#reminders', '?a=1', 'settings/notifications?b=2&a=1#reminders'],
+])('%s takes over the search "%s"', (target, old, expected) => {
+  expect(withOldSearch(target, old)).toBe(expected)
+})
+
 test('the address of a setting', () => {
-  expect(anchorOf('Time zone')).toBe('time-zone')
-  expect(anchorOf('Keep recordings for, in days')).toBe('keep-recordings-for-in-days')
+  expect(anchorOf('Failing destinations')).toBe('failing-destinations')
+  expect(anchorOf('Name & logo, of all')).toBe('name-logo-of-all')
+  const paths = SETTINGS.map(({ path }) => path)
+  expect(new Set(paths).size).toBe(paths.length)
+  expect(paths).toContain('settings/project#date-and-time')
+  expect(paths).toContain('settings/notifications#reminders')
 })

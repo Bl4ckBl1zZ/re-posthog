@@ -7,7 +7,7 @@ import { LEVELS } from '@/features/auth/api'
 import type { Reminder } from './api'
 
 /** Those that are always there. The browser tests load this file too, so it takes nothing from the app but types. */
-const KINDS = ['Actions', 'Cohorts', 'Dashboards', 'Destinations', 'Early access', 'Experiments', 'Feature flags', 'Insights', 'Playlists', 'Surveys']
+const KINDS = ['Actions', 'Cohorts', 'Collections', 'Dashboards', 'Destinations', 'Early access', 'Experiments', 'Feature flags', 'Insights', 'Surveys']
 
 const thing = (type: string, ref: string, name: string, folder: string, more: Partial<FolderEntry> = {}): FolderEntry => ({
   type,

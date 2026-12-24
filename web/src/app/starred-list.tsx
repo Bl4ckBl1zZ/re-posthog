@@ -155,13 +155,13 @@ function ReplayEntries() {
       items={[
         { label: 'All recordings', icon: <CirclePlay size={14} aria-hidden />, href: at('replay') },
         {
-          label: 'Playlists and saved filters',
+          label: 'Collections and saved filters',
           icon: <ListVideo size={14} aria-hidden />,
           items: [
             ...(data ?? []).slice(0, 20).map(({ short_id, name }) => ({ label: name || 'Untitled', href: at(`replay/playlists/${short_id}`) })),
             data?.length === 0 && { label: 'None yet', disabled: true },
             !data && { label: error ? 'They could not be loaded' : 'Loading…', disabled: true },
-            { label: 'All playlists', separator: true, href: at('replay/playlists') },
+            { label: 'All collections', separator: true, href: at('replay/playlists') },
           ],
         },
       ]}

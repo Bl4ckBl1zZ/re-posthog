@@ -1734,6 +1734,74 @@ async fn starred_and_recent_things() {
 }
 
 #[tokio::test]
+async fn deleted_surveys_and_exports_are_nowhere() {
+    let api = Api::start().await;
+    let mut kept = Vec::new();
+    for (kind, sql) in [
+        (
+            "survey",
+            "INSERT INTO surveys (id, team_id, name)
+             VALUES (gen_random_uuid(), $1, $2) RETURNING id::text",
+        ),
+        (
+            "batch_export",
+            "INSERT INTO batch_exports
+                 (team_id, name, interval, format, bucket, region, credentials, exported_until)
+             VALUES ($1, $2, 'day', 'parquet', 'b', 'r', '', now()) RETURNING id::text",
+        ),
+    ] {
+        for name in ["Why cart", "Old cart"] {
+            let id: String = sqlx::query_scalar(sql)
+                .bind(api.team.id)
+                .bind(name)
+                .fetch_one(&api.context.postgres)
+                .await
+                .unwrap();
+            let thing = thing(kind, &json!(id));
+            api.ok("POST", "starred/", thing.clone()).await;
+            api.ok("POST", "recent/", thing).await;
+            kept.push((kind, id));
+        }
+    }
+    let shown = async |path: &str| {
+        let list = api.ok("GET", path, Value::Null).await;
+        let rows = list["results"].as_array().unwrap().iter();
+        // The search has the name among other fields.
+        let name = |row: &Value| {
+            let name = row["name"].as_str();
+            name.or(row["extra_fields"]["name"].as_str()).map(str::to_owned)
+        };
+        let mut rows: Vec<String> = rows.filter_map(name).collect();
+        rows.sort();
+        rows
+    };
+    let folder = "folders/entries/?folder=Unfiled/Surveys";
+    for path in ["search/?q=cart", "starred/", "recent/"] {
+        let all = ["Old cart", "Old cart", "Why cart", "Why cart"];
+        assert_eq!(shown(path).await, all, "{path}");
+    }
+    // Exports are in no folder.
+    assert_eq!(shown(folder).await, ["Old cart", "Why cart"]);
+
+    for table in ["surveys", "batch_exports"] {
+        let sql = format!(
+            "UPDATE {table} SET deleted_at = now() WHERE team_id = $1 AND name = 'Old cart'"
+        );
+        let gone = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(api.team.id);
+        assert_eq!(gone.execute(&api.context.postgres).await.unwrap().rows_affected(), 1);
+    }
+    for path in ["search/?q=cart", "starred/", "recent/"] {
+        assert_eq!(shown(path).await, ["Why cart", "Why cart"], "{path}");
+    }
+    assert_eq!(shown(folder).await, ["Why cart"]);
+    // Nor can one be moved.
+    let (kind, id) = &kept[1];
+    let body = json!({"items": [{"type": kind, "ref": id}], "folder": "Growth"});
+    let moved = api.ok("POST", "folders/move/", body).await;
+    assert_eq!(moved["moved"], json!([]));
+}
+
+#[tokio::test]
 async fn folders_hold_things() {
     let api = Api::start().await;
     let insight = api.insight("Sign-ups").await;

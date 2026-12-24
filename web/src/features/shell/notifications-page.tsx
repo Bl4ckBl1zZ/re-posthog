@@ -57,16 +57,16 @@ function useNotifications() {
 }
 
 const PIPELINES = [
+  { value: 'none', label: 'None' },
   { value: 'own', label: 'Those that I have made' },
   { value: 'all', label: 'All of them' },
-  { value: 'none', label: 'None' },
 ] as const
 
 function Mails() {
   const { current, change } = useNotifications()
   const [failures, setFailures] = useState(String(current.pipeline_failures))
   return (
-    <Panel title="Mails" description="From all projects that you can open, unless one is switched off below.">
+    <Panel title="Mails" description="None of them come until you switch them on here. Then they come from all projects that you can open, unless one is switched off below.">
       <div className="flex flex-col gap-4">
         <Switch
           label="Errors assigned to you"
@@ -75,13 +75,9 @@ function Mails() {
           onChange={(issue_assigned) => change({ issue_assigned })}
         />
         <Field label="Failing destinations" hint="When one fails again and again, or was switched off for it.">
-          <Select
-            options={PIPELINES}
-            value={current.pipeline_failed === undefined ? 'own' : current.pipeline_failed ? 'all' : 'none'}
-            onChange={(next) => change({ pipeline_failed: next === 'own' ? undefined : next === 'all' })}
-          />
+          <Select options={PIPELINES} value={current.pipeline_failed} onChange={(pipeline_failed) => change({ pipeline_failed })} />
         </Field>
-        {current.pipeline_failed !== false && (
+        {current.pipeline_failed !== 'none' && (
           <div className="flex items-center gap-2">
             <label htmlFor="failures">After</label>
             <span className="w-20">

@@ -4,6 +4,7 @@ import { Check, type LucideIcon } from 'lucide-react'
 import { type MouseEvent, type ReactNode, useRef, useState } from 'react'
 
 import { POPUP_GROUP_LABEL, POPUP_ITEM } from '@/components/popup'
+import { reopen } from '@/lib/list-memory'
 
 export interface BoxItem {
   /** Unique in the whole list. */
@@ -73,7 +74,10 @@ export function SearchBox({ label, typed, onType, groups, text = typed, onRun, i
     }
     onRun()
     item.run?.()
-    if (item.href !== undefined) router.history.push(item.href)
+    if (item.href === undefined) return
+    // A list that is open already keeps its filters.
+    reopen(item.href)
+    router.history.push(item.href)
   }
   return (
     <Autocomplete.Root

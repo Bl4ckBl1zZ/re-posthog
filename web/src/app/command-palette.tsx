@@ -22,7 +22,7 @@ import { usePlaces } from './places'
 import { type BoxGroup, type BoxItem, fits, SearchBox } from './search-box'
 import { allows, onlyKind, readTyped, suggest } from './search-filter'
 import { useCurrentProject, useMe } from './session'
-import { anchorOf, SETTINGS } from './settings-index'
+import { SETTINGS } from './settings-index'
 import { useStars } from './star'
 import { setTheme } from './theme'
 
@@ -89,13 +89,13 @@ export function Palette({ onClose = () => undefined }: { onClose?: () => void })
       .map(({ label, icon, path, keywords }): BoxItem => ({ value: `new ${path} ${label}`, label, icon, keywords, href: at(path) })),
   ]
   const settings = SETTINGS.map(
-    ({ title, page, keywords }): BoxItem => ({
-      value: `setting ${page} ${title}`,
+    ({ title, section, path, keywords }): BoxItem => ({
+      value: `setting ${path}`,
       label: title,
       keywords: `settings ${keywords}`,
       icon: Settings,
-      hint: 'Setting',
-      href: at(`${page}#${anchorOf(title)}`),
+      hint: `Settings, ${section}`,
+      href: at(path),
     }),
   )
   const theme = (value: 'system' | 'light' | 'dark', label: string, icon: typeof Sun): BoxItem => ({

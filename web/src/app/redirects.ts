@@ -12,6 +12,22 @@ const ALL = Object.values(found)
   .flatMap(({ redirects }) => redirects)
   .sort((a, b) => Number(isOpen(a)) - Number(isOpen(b)))
 
+/**
+ * The new address with the search of the old one. What the new address says itself wins:
+ * `dashboard/1?tile=new` and `?tile=3&a=1` make `dashboard/1?tile=new&a=1`.
+ */
+export function withOldSearch(target: string, old: string): string {
+  const [, path = '', search = '', hash = ''] = /^([^?#]*)\??([^#]*)(.*)$/s.exec(target) ?? []
+  const own = new URLSearchParams(search)
+  // The rest stays as it was written, as pages read numbers and texts apart by it.
+  const kept = old
+    .replace(/^\?/, '')
+    .split('&')
+    .filter((part) => part !== '' && ![...new URLSearchParams(part).keys()].some((key) => own.has(key)))
+  const all = [search, ...kept].filter((part) => part !== '').join('&')
+  return `${path}${all === '' ? '' : `?${all}`}${hash}`
+}
+
 export function findRedirect(path: string, table = ALL): string | undefined {
   const parts = path.replace(/\/$/, '').split('/')
   for (const [from, to] of table) {

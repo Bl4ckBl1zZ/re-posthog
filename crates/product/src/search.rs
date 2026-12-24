@@ -109,7 +109,7 @@ pub async fn allowed<'a>(
     }
 }
 
-pub const ENTITIES: [Entity; 14] = [
+pub const ENTITIES: [Entity; 15] = [
     Entity {
         name: "insight",
         scope: "insight",
@@ -197,7 +197,7 @@ pub const ENTITIES: [Entity; 14] = [
         more: "description",
         extra: "'name', name, 'description', description",
         made: Some("created_by, created_at"),
-        folder: Some("Unfiled/Playlists"),
+        folder: Some("Unfiled/Collections"),
     },
     Entity {
         name: "experiment",
@@ -213,7 +213,7 @@ pub const ENTITIES: [Entity; 14] = [
     Entity {
         name: "survey",
         scope: "survey",
-        rows: "surveys WHERE team_id = $2 AND $1 > 0 AND $3 > 0",
+        rows: "surveys WHERE team_id = $2 AND deleted_at IS NULL AND $1 > 0 AND $3 > 0",
         id: "id::text",
         title: "name",
         more: "description",
@@ -242,6 +242,17 @@ pub const ENTITIES: [Entity; 14] = [
         extra: "'name', name, 'enabled', enabled",
         made: Some("created_by, created_at"),
         folder: Some("Unfiled/Destinations"),
+    },
+    Entity {
+        name: "batch_export",
+        scope: "batch_export",
+        rows: "batch_exports WHERE team_id = $2 AND deleted_at IS NULL AND $1 > 0 AND $3 > 0",
+        id: "id::text",
+        title: "name",
+        more: "NULL::text",
+        extra: "'name', name, 'enabled', enabled",
+        made: Some("created_by, created_at"),
+        folder: None,
     },
     Entity {
         name: "error_tracking_issue",

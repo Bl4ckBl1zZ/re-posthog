@@ -15,7 +15,7 @@ test('opens the project used last', async () => {
 
 test('a project without events starts with how to send them', async () => {
   const { router } = renderApp('/project/2')
-  await heading('Install and token')
+  await heading('Settings - General')
   expect(router.state.location.pathname).toBe('/project/2/settings/install')
 })
 

@@ -1,7 +1,10 @@
 import {
   Bug,
+  Building2,
   ChartLine,
+  CirclePlay,
   ClipboardList,
+  DatabaseBackup,
   File,
   FlaskConical,
   Folder,
@@ -13,6 +16,7 @@ import {
   Send,
   Tag,
   TestTubeDiagonal,
+  Timer,
   ToggleRight,
   UserRound,
   Users,
@@ -39,7 +43,7 @@ export interface Kind {
 }
 
 const withSearch = (path: string, key: string) => (search: string) =>
-  search === '' ? path : `${path}?${key}=${encodeURIComponent(search)}`
+  search === '' ? path : `${path}${path.includes('?') ? '&' : '?'}${key}=${encodeURIComponent(search)}`
 
 /** In the order of lists. To find a new kind everywhere, add it here and to `ENTITIES` on the server. */
 export const KINDS: Kind[] = [
@@ -48,16 +52,16 @@ export const KINDS: Kind[] = [
   { type: 'feature_flag', one: 'Feature flag', many: 'Feature flags', icon: ToggleRight, path: (id) => `feature_flags/${id}`, list: withSearch('feature_flags', 'search'), create: 'feature_flags/new', inFolders: true, aliases: ['flag'] },
   { type: 'cohort', one: 'Cohort', many: 'Cohorts', icon: Users, path: (id) => `cohorts/${id}`, list: withSearch('cohorts', 'search'), create: 'cohorts/new', inFolders: true },
   { type: 'action', one: 'Action', many: 'Actions', icon: MousePointerClick, path: (id) => `actions/${id}`, list: withSearch('actions', 'search'), create: 'actions/new', inFolders: true },
-  { type: 'session_recording_playlist', one: 'Playlist', many: 'Playlists', icon: ListVideo, path: (id) => `replay/playlists/${id}`, list: withSearch('replay/playlists', 'search'), create: 'replay/playlists?new=true', inFolders: true, aliases: ['playlist'] },
+  { type: 'session_recording_playlist', one: 'Collection', many: 'Collections', icon: ListVideo, path: (id) => `replay/playlists/${id}`, list: withSearch('replay/playlists', 'search'), create: 'replay/playlists?new=true', inFolders: true, aliases: ['collection', 'playlist', 'playlists'] },
   { type: 'experiment', one: 'Experiment', many: 'Experiments', icon: TestTubeDiagonal, path: (id) => `experiments/${id}`, list: withSearch('experiments', 'search'), create: 'experiments/new', inFolders: true },
   { type: 'survey', one: 'Survey', many: 'Surveys', icon: ClipboardList, path: (id) => `surveys/${id}`, list: withSearch('surveys', 'search'), create: 'surveys/new', inFolders: true },
-  { type: 'early_access_feature', one: 'Early access feature', many: 'Early access', icon: FlaskConical, path: (id) => `early_access_features?feature=${id}`, list: withSearch('early_access_features', 'search'), create: 'early_access_features?new=true', inFolders: true, aliases: ['early_access'] },
+  { type: 'early_access_feature', one: 'Early access feature', many: 'Early access', icon: FlaskConical, path: (id) => `early_access_features/${id}`, list: withSearch('early_access_features', 'search'), create: 'early_access_features/new', inFolders: true, aliases: ['early_access'] },
   { type: 'destination', one: 'Destination', many: 'Destinations', icon: Send, path: (id) => `destinations/${id}`, list: withSearch('destinations', 'search'), create: 'destinations/new', inFolders: true, aliases: ['hog_function', 'webhook'] },
+  { type: 'batch_export', one: 'Batch export', many: 'Batch exports', icon: DatabaseBackup, path: (id) => `batch_exports/${id}`, list: withSearch('destinations?tab=exports', 'search'), create: 'batch_exports/new', aliases: ['export'] },
   { type: 'error_tracking_issue', one: 'Error', many: 'Errors', icon: Bug, path: (id) => `error_tracking/${id}`, list: withSearch('error_tracking', 'search'), aliases: ['error', 'issue'] },
   { type: 'prompt', one: 'Prompt', many: 'Prompts', icon: MessageSquareText, path: (id) => `ai/prompts/${id}`, list: withSearch('ai/prompts', 'search'), create: 'ai/prompts/new' },
-  // They have no page of their own, so the list shows them.
-  { type: 'event_definition', one: 'Event', many: 'Events', icon: Zap, path: (_, name) => `data-management/events?q=${name}`, list: withSearch('data-management/events', 'q'), aliases: ['event'] },
-  { type: 'property_definition', one: 'Property', many: 'Properties', icon: Tag, path: (_, name) => `data-management/properties?q=${name}`, list: withSearch('data-management/properties', 'q'), aliases: ['property'] },
+  { type: 'event_definition', one: 'Event', many: 'Events', icon: Zap, path: (id) => `data-management/events/${id}`, list: withSearch('data-management/events', 'q'), aliases: ['event'] },
+  { type: 'property_definition', one: 'Property', many: 'Properties', icon: Tag, path: (id) => `data-management/properties/${id}`, list: withSearch('data-management/properties', 'q'), aliases: ['property'] },
 ]
 
 export const FOLDER_KINDS = KINDS.filter(({ inFolders }) => inFolders)
@@ -69,5 +73,13 @@ export const kindOf = (type: string): Kind | undefined => BY_NAME.get(type)
 /** The name that the server knows. Pages, persons and others stay as they are. */
 export const typeOf = (type: string): string => kindOf(type)?.type ?? type
 
-const OTHERS: Record<string, LucideIcon> = { folder: Folder, person: UserRound, page: File }
+/** What can be starred or opened, but is not searched like the kinds above. */
+const OTHERS: Record<string, LucideIcon> = {
+  folder: Folder,
+  group: Building2,
+  page: File,
+  person: UserRound,
+  session: Timer,
+  session_recording: CirclePlay,
+}
 export const iconOf = (type: string): LucideIcon => kindOf(type)?.icon ?? OTHERS[type] ?? File

@@ -26,7 +26,8 @@ test('go to another page and see where you are', async ({ page, checkPage }) => 
   await page.goto('/')
   await expect(heading(page, 'Home')).toBeVisible()
   await openNavigation(page)
-  const link = page.getByRole('link', { name: 'Persons' })
+  // The page of persons has tabs with this name too.
+  const link = page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Persons', exact: true })
   await expect(link).toBeVisible()
   await checkPage('navigation')
   await link.click()
@@ -161,10 +162,10 @@ test('command palette', async ({ page, checkPage }) => {
   await page.keyboard.press('ControlOrMeta+k')
   await expect(page.getByRole('option', { name: 'Persons' })).toBeVisible()
   await checkPage('palette')
-  await page.keyboard.type('sign-in and sessions')
-  await expect(page.getByRole('option')).toHaveCount(1)
-  await page.keyboard.press('Enter')
-  await expect(heading(page, 'Sign-in and sessions')).toBeVisible()
+  await page.keyboard.type('web sessions')
+  await page.getByRole('option', { name: /^Web sessions/ }).click()
+  await expect(page).toHaveURL(/\/settings\/account#login-sessions$/)
+  await expect(heading(page, 'Settings - Profile')).toBeVisible()
   await page.keyboard.press('ControlOrMeta+k')
   await expect(page.getByRole('combobox')).toBeFocused()
   await page.keyboard.type('zzz')
@@ -199,8 +200,10 @@ test('sign out', async ({ page }) => {
 
 test('a session that ends in the middle asks over the page, also over a dialog', async ({ page, world, checkPage }) => {
   await page.goto('/project/1/settings/api-keys')
-  await page.getByRole('button', { name: 'New key' }).click()
-  await page.getByLabel('Name').fill('Nightly import')
+  await page.getByRole('button', { name: 'Create personal API key' }).click()
+  await page.getByLabel('Label', { exact: true }).fill('Nightly import')
+  await page.getByRole('combobox', { name: 'Preset' }).click()
+  await page.getByRole('option', { name: 'Performing analytics queries' }).click()
   world.signedIn = false
   await page.getByRole('button', { name: 'Create key' }).click()
   const again = page.getByRole('dialog', { name: 'Sign in again' })
@@ -212,7 +215,7 @@ test('a session that ends in the middle asks over the page, also over a dialog',
   await expect(again).toHaveCount(0)
   await expect(page.getByText(/value_shown_once/)).toBeVisible()
   await page.getByRole('button', { name: 'I have copied it' }).click()
-  await expect(page.getByRole('cell', { name: 'Nightly import', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Nightly import', exact: true })).toBeVisible()
 })
 
 test('pointing at links writes nothing', async ({ page, world }) => {

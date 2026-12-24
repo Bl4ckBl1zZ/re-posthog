@@ -14,27 +14,41 @@ compiler and of the tests is that of the round.
 | 5, own sidebar | done | "Customise sidebar" at Home: home page, starred pages, star pages when they are first used. "All products" can be closed |
 | 6, close and widen | done | Ctrl+B, `[`, dragging the edge, arrows on it, double click. Closed it shows pictures and opens over the page for once |
 | 7, own home page | partly | Home, a search page, or a dashboard (the own one of `dashboards`, or that of the project). The start page itself belongs to `dashboards`; the box to ask the assistant is a product of its own |
-| 8, keys | partly | `mod+k`, `mod+b`, `[`, `]`, `?`, `g p`, `g o`, `g a`, `g t`, `g h`, `g s`, `s q` (PostHog: `s q l`; `lib/shortcuts.ts` can do two keys). Those of single pages belong to their lanes |
+| 8, keys | done | `mod+k`, `mod+b`, `[`, `]`, `?`, `g p`, `g o`, `g a`, `g t`, `g h`, `g s`, `s q l`. Those of single pages belong to their lanes. Clashes: see below |
 | 9, panel of a page | done | Place, width, memory, `]`, `#panel` in the address. What is in it comes from the pages |
 | 10, names in place | not here | `SceneHeader` of `parts` does it, and each lane uses it |
-| 11, menus in the sidebar | done | Dashboards: new, pinned. Replay: playlists. Insights: new by type. Folders: "New…". All: open in new tab, copy link |
+| 11, menus in the sidebar | done | Dashboards: new, pinned. Replay: collections. Insights: new by type. Folders: "New…". All: open in new tab, copy link |
 | 12, one menu | done | Project, organisation and account at the top left |
 | 13, invites to you | done | Dot at the menu; join or decline there |
-| 14, notifications | partly | Mails for errors assigned to you, failing destinations with a threshold, three weekly summaries, projects that send nothing, reminders. Not: mentions (comments are new in `settings`), and exposed keys (nothing here looks for them) |
+| 14, notifications | partly | Mails for errors assigned to you, failing destinations with a threshold, three weekly summaries, projects that send nothing, reminders. **All are off until a person switches them on.** Not: mentions (comments are new in `settings`), and exposed keys (nothing here looks for them) |
 | 15, help | partly | Install, keys, warnings, live events, instance, version. PostHog's documentation, status and changelog are its own; there is no page of exports |
 | 16, persons and groups | done | By name, address or id |
 | 17, filters | done | `is:`, `createdBy:`, `in:`, `name:`, `-`, quotes, suggestions, "See all", "View all" |
 | 18, new tab | done | Ctrl+Enter, Ctrl+click, middle button; also for projects |
-| 19, single settings | partly | The palette finds them by title and scrolls to them. The box above the menu of the settings belongs to `settings` |
+| 19, single settings | done | The palette finds them by title and scrolls to them. The list is that of `settings` (`sections.ts`), which also has the box above its menu |
 | 20, "Log out" and "New …" | done | Some need the page to open its dialog, see below |
 | 21, 22 | - | "Better here", nothing to do. Projects are still in the palette |
-| 43, Undo after deleting | partly | `toast.undo` of `parts` is all that a page needs. Insights, dashboards, annotations, playlists, cohorts, actions, destinations have it in their lanes now. The server can also restore flags and experiments. Surveys and early access features are really deleted by the server; both belong to other lanes, so nothing was changed there |
+| 43, Undo after deleting | partly | `toast.undo` of `parts` is all that a page needs. The lanes of the pages use it. Surveys stay in the database now (`errors`), and are left out here in search, recents, stars and folders. Early access features are really deleted by the server |
 | 46, private projects | done | "Who has access" in the menu: open to all or only to chosen people, with roles. `ProjectAccessPanel` is the same for the page of the settings |
 
-Of 24 entries 15 are done, 6 partly (7, 8, 14, 15, 19, 43), and 3 needed nothing here (10, 21, 22).
+Of 24 entries 17 are done, 4 partly (7, 14, 15, 43), and 3 needed nothing here (10, 21, 22).
 
 Added on request: `ShortcutHelp` is mounted, `setProjectCalendar` is called, no second button for the panel on large screens, `GET tags/`,
-and "SQL variables" in the sidebar below "Definitions" (PostHog has it in its group "Schema").
+and "SQL variables" in the sidebar below the definitions (PostHog has it in its group "Schema").
+
+Added at last, collected from all lanes: `s q l`; recent events and properties open their own pages; the kind `batch_export` in palette, search, recents and
+stars; pictures for `group`, `session` and `session_recording`; "Collections" instead of "Playlists", also as the folder `Unfiled/Collections` (`is:playlist` still
+works); early access features open their own pages; an old address keeps its search when it leads to a new one (`withOldSearch`); deleted surveys are nowhere;
+`reopen` before the palette and the keys go to a list.
+
+## Keys that clash
+
+All `ux/*` branches were searched for keys that begin `g …` or `s …`, in `useShortcut` and in listeners of their own.
+
+- **`replay`, a recording (`recording-view.tsx`): `s` takes a picture and `t` opens the list of recordings.** The player listens first and takes them. While one is open,
+  `s q l` saves a picture and does not go to SQL, and `g t` opens the list and leaves the theme alone. PostHog's player has `s` too, so nothing was changed. If it
+  disturbs, `useKeys` in `player/keys.ts` would have to leave out a key that goes on with a sequence.
+- No other page has a single `g` or `s`. `p`, `h` and `l` (`logs`, `ai`) are only later keys of a sequence, and the sequence wins there.
 
 ## Compared with PostHog's layout
 
@@ -50,37 +64,30 @@ and "SQL variables" in the sidebar below "Definitions" (PostHog has it in its gr
 ## Wanted from others
 
 **All lanes with a page for one thing**: call `useRecent(type, ref, name)`, put `StarButton` into the actions of `SceneHeader`, and `FolderOf` and
-"Move to…" (`MoveToFolder`) into the `ScenePanel`. The types are in `app/kinds.ts`. Without it, recents stay empty. At the last look only `data`, `ai` and `errors` did.
+"Move to…" (`MoveToFolder`) into the `ScenePanel`. The types are in `app/kinds.ts`. Without it, recents stay empty. At the last look all lanes with such pages did, but experiments have none, and events and properties have no star.
 
-**A new thing by `?new=true`**: open the dialog for a new one when the address has it, and take it out of the address. Until then the list opens without it.
-- `dashboards`: `dashboard?new=true`, `annotations?new=true`
-- `replay`: `replay/playlists?new=true`
-- `flags`: `early_access_features?new=true`
-- `sql`: `sql?new=true` opens an empty tab
+**A new thing by `?new=true`**: `dashboards` (also annotations), `replay` and `sql` open it now. Nothing is left to do.
 
 **Lists that take the search as `?search=`** ("View all …"): `dashboard`, `insights`, `feature_flags`, `cohorts`, `actions`, `replay/playlists`, `experiments`, `surveys`,
 `early_access_features`, `destinations`, `error_tracking`, `ai/prompts`. Those that have it by another name: change `list` in `app/kinds.ts`, or take both.
 
 **settings**
-- `sections.ts`: add `Notifications` (`/project/$teamId/settings/notifications`, group "You"). The route exists in `features/shell` and uses your layout.
-- `project-page.tsx`: `<ProjectAccessPanel />` of `app/project-access.tsx`.
-- A box above the menu that searches in `SETTINGS` of `app/settings-index.ts`. A setting that is renamed or added should be changed there too.
-- `mock.ts`, `PATCH /api/projects/:project/`: it sets the name to nothing when only `is_private` is sent.
+- The palette takes all settings from `ALL_SETTINGS` of `sections.ts`, and `section.to` with the id as the address. A new or renamed setting needs no change here. Please keep that export.
+- `Notifications` is a page of `features/shell`, in your menu and your layout already.
+- `mock.ts`, `PATCH /api/projects/:project/`: it set the name to nothing when only `is_private` was sent. Please look once more.
 - `auth/mock.ts`, `PATCH /api/users/@me/`: keep `settings`, and give them back.
-- Export `InviteDialog`, so that "Invite members" can open it at once. Now it leads to the page of the members.
-- **These tests break by the new menu**: `own.test.tsx` (`pick`) and `saving.test.tsx` (lines 84 to 92) look for `option`. "New project" and "New environment" are now
-  `menuitem` below the `menuitem` "Web shop" ("New environment" is below "Production" if there are several), and "New organisation" is below "Northwind". The button still has
-  "Change project" in its name.
+- Tests in `app/` that go through your pages were changed to fit your branch as of `36406f10`: `app`, `requests`, `session`, `switching`, `palette`, and `e2e/frame.spec.ts`. If you change
+  labels of keys, the profile or the web addresses after that, look there.
 
 **dashboards**
 - "Set as your homepage" in the menus of dashboards: `useHomeChoice()` of `app/home-choice.ts` keeps it by your `home/` and makes "Home" open it (entry 7).
 - `features/dashboards/search.ts` and `searchQuery` have no user any more.
 
-**Undo (43)**: `flags` for flags and experiments: PATCH `deleted: false` works already. `errors` for surveys and `flags` for early access features: the server needs a `deleted_at`.
+**Undo (43)**: `flags` for early access features: the server needs a `deleted_at`. Then `search.rs` has to leave them out too, as it does with surveys.
 
 **sql**: the command "SQL variables" in `nav.ts` can go. It is in the sidebar, and the palette leaves the second one out.
 
-**parts**: `components/search-list.tsx` has no user any more. Three keys one after the other in `lib/shortcuts.ts`, for `s q l`.
+**parts**: `components/search-list.tsx` has no user any more.
 
 **web/README.md**: its line about `app/` names the switcher; it is a menu now (`app/account-menu.tsx`).
 
@@ -92,30 +99,32 @@ All below `/api/projects/{id}/` unless written out:
 - `GET, POST, PATCH folders/`, `POST folders/delete/`, `GET folders/entries/`, `GET folders/of/`, `POST folders/move/`, `POST folders/shortcuts/`, `DELETE folders/shortcuts/{id}/`
 - `GET, POST reminders/`, `PATCH, DELETE reminders/{id}/`
 - `GET tags/`: a list of texts, at most 5000
-- `GET search/`: new `not_q`, `not_entities`, `created_by`, `not_created_by`, `folder`, `not_folder`, `name`, `not_name`, `limit`; the kind `destination`; every word has to be found, in any order
+- `GET search/`: new `not_q`, `not_entities`, `created_by`, `not_created_by`, `folder`, `not_folder`, `name`, `not_name`, `limit`; the kinds `destination` and `batch_export`; every word has to be found, in any order
 - `GET /api/users/@me/invites/`, `POST` and `DELETE /api/users/@me/invites/{invite}/`
-- `users.settings` has the new keys `sidebar` and `notifications`
+- `users.settings` has the new keys `sidebar` and `notifications`. In `notifications`, `issue_assigned` is `true` or not, and `pipeline_failed` is `none`, `own` or `all`; missing means no mail
 - Migrations 0053 and 0054. Jobs `notices.look` (every 5 minutes) and `notices.send`
 
 ## `docs/differences.md`
 
 - Goes: "sidebar folders" in the row with managed proxies and billing.
 - New: deleting a folder keeps what is in it. No mails for mentions and exposed keys. The palette also changes the project.
-- New: after the update, people get mails about errors assigned to them, and about failing destinations that they have made. Each can switch them off.
+- New: mails about assigned errors and failing destinations are off until somebody switches them on. PostHog sends them without asking. So nobody notices a change after the update.
 
 ## Likely to break in the round
 
 **Compiler**
-- `app/` imports `app-link`, `shortcut-help`, `lib/shortcuts`, `setProjectCalendar`, `toast.undo` and `MenuItems`/`MenuMore` from `ux/parts`; `own_dashboard` and `project_dashboard` from
-  `ux/dashboards`; and `features/shell/nav.ts` needs the route of `ux/sql`. Without these branches it does not compile.
+- `app/` imports `app-link`, `shortcut-help`, `lib/shortcuts`, `setProjectCalendar`, `toast.undo` and `MenuItems`/`MenuMore` from `ux/parts`; `reopen` too; `own_dashboard` and `project_dashboard` from
+  `ux/dashboards`; `ALL_SETTINGS` from `ux/settings`; and `features/shell/nav.ts` needs the route of `ux/sql`. Without these branches it does not compile.
 - `app/scene-panel.tsx` is used by `components/scene.tsx`, which other files of `app/` load again. Only inside of functions.
 - `SideLink` casts a text to `LinkProps`; the generics of Base UI in `search-box.tsx`; `exactOptionalPropertyTypes` in `side-row.tsx`.
+- `search.rs` needs `surveys.deleted_at` of migration 0070 (`ux/errors`). Without it, search, recents, stars, folders and the weekly digest all fail.
 - The SQL of `folders.rs`, `notices.rs`, `sidebar.rs`, `search.rs` and `tags.rs` has never run.
 
 **Merging**: `lib.rs` of `app-product` (also `dashboards`), and `accounts/mod.rs`, `me.rs`, `login.rs`, `tests/accounts/main.rs` and `endpoints.rs` with its number of endpoints (also `settings`).
 
 **Tests**
 - All that count buttons or links: the sidebar has a star and a menu at each page.
-- `features/settings` as above. `e2e/settings.spec.ts` and `e2e/back-button.spec.ts` were read and should still fit.
+- Those that look for a link "Persons" on the lists of persons, cohorts and groups find two: in the sidebar and in the tabs. "Activity" is one entry, and "Groups" only in the palette.
+- `e2e/settings.spec.ts` and `e2e/back-button.spec.ts` were read and should still fit.
 
 **Pictures:** every one with the frame is different and has to be taken anew.

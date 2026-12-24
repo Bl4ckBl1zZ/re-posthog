@@ -44,6 +44,26 @@ test('a star that cannot be saved goes away again', async () => {
   await waitFor(async () => expect((await main()).queryByRole('list', { name: 'Starred' })).toBeNull())
 })
 
+test('activity and persons have one entry each', async () => {
+  renderApp('/project/1/persons')
+  await screen.findByRole('heading', { level: 1, name: 'Persons' })
+  const sidebar = await main()
+  expect(sidebar.getAllByRole('link', { name: 'Activity' })).toHaveLength(1)
+  for (const name of ['Events', 'Live events', 'Sessions', 'Groups']) expect(sidebar.queryByRole('link', { name })).toBeNull()
+  // The page has tabs, of which one is called like the entry of the sidebar.
+  expect(screen.getAllByRole('link', { name: 'Persons' })).toHaveLength(2)
+  expect(sidebar.getByRole('link', { name: 'Persons' }).getAttribute('aria-current')).toBe('page')
+})
+
+test('three keys one after the other open SQL', async () => {
+  const { user, router } = renderApp(PAGE)
+  await main()
+  await user.keyboard('sq')
+  expect(router.state.location.pathname).toBe(PAGE)
+  await user.keyboard('l')
+  await waitFor(() => expect(router.state.location.pathname).toBe('/project/1/sql'))
+})
+
 test('starred things are put in another order with the keyboard', async () => {
   const { user, world } = renderApp(PAGE, withStars)
   await waitFor(async () => expect(linksOf(await starred())).toEqual(['SQL', 'Marketing', 'Dashboards']))

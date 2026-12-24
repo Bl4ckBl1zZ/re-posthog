@@ -146,7 +146,8 @@ async fn write(context: &Context, notice: Notice) -> Result<bool, ApiError> {
     Ok(id.is_some())
 }
 
-/// Errors that somebody else has assigned to a person in the last hour.
+/// Errors that somebody else has assigned to a person in the last hour. Only for those who have
+/// asked for these mails.
 async fn assigned(postgres: &PgPool) -> Result<Vec<Notice>, ApiError> {
     const FIND: &str = concat!(
         "SELECT u.id AS user_id, t.id AS team_id, 'assigned:' || a.id AS key,
@@ -162,12 +163,13 @@ async fn assigned(postgres: &PgPool) -> Result<Vec<Notice>, ApiError> {
          WHERE a.action = 'assigned' AND a.scope = 'ErrorTrackingIssue'
              AND a.created_at > now() - interval '1 hour'
              AND a.detail ->> 'assignee' = u.id::text AND a.user_id IS DISTINCT FROM u.id
-             AND coalesce(u.settings #>> '{notifications,issue_assigned}', 'true') <> 'false'"
+             AND u.settings #>> '{notifications,issue_assigned}' = 'true'"
     );
     Ok(sqlx::query_as(FIND).fetch_all(postgres).await?)
 }
 
-/// Destinations and exports that fail. Who has made one hears of it without asking.
+/// Destinations and exports that fail, for those who have asked to hear of all of them or of
+/// their own.
 async fn failing(postgres: &PgPool) -> Result<Vec<Notice>, ApiError> {
     const FIND: &str = concat!(
         "SELECT u.id AS user_id, t.id AS team_id,
@@ -191,8 +193,8 @@ async fn failing(postgres: &PgPool) -> Result<Vec<Notice>, ApiError> {
                  AND disabled_reason IS NOT NULL AND updated_at > now() - interval '1 day'
          ) d JOIN teams t ON t.id = d.team_id ",
         readers!(),
-        " WHERE coalesce(u.settings #>> '{notifications,pipeline_failed}',
-                 (u.id = d.created_by)::text) = 'true'
+        " WHERE CASE u.settings #>> '{notifications,pipeline_failed}'
+                 WHEN 'all' THEN true WHEN 'own' THEN u.id = d.created_by ELSE false END
              AND (NOT d.enabled OR d.failures >= CASE
                  WHEN u.settings #>> '{notifications,pipeline_failures}' ~ '^[0-9]{1,4}$'
                  THEN (u.settings #>> '{notifications,pipeline_failures}')::integer ELSE $1 END)"
@@ -666,10 +668,16 @@ mod tests {
         let context = app_core::testing::context();
         app_core::testing::seed(&context).await;
         let team = app_core::testing::new_team(&context).await;
-        let ann = reader(&context, json!({})).await;
-        let quiet = reader(&context, json!({ "issue_assigned": false })).await;
-        let muted = reader(&context, json!({ "muted_teams": [team.id] })).await;
-        for user in [ann, quiet, muted] {
+        let wants = json!({ "issue_assigned": true, "pipeline_failed": "own" });
+        let ann = reader(&context, wants).await;
+        // Who has chosen nothing gets nothing but their own reminders, also as the maker.
+        let quiet = reader(&context, json!({})).await;
+        let all = reader(&context, json!({ "pipeline_failed": "all" })).await;
+        let wants = json!({
+            "issue_assigned": true, "pipeline_failed": "all", "muted_teams": [team.id],
+        });
+        let muted = reader(&context, wants).await;
+        for user in [ann, quiet, all, muted] {
             sqlx::query(
                 "WITH issue AS (INSERT INTO error_issues (id, team_id, name, assignee_id)
                      VALUES (gen_random_uuid(), $1, 'TypeError', $2) RETURNING id)
@@ -694,15 +702,19 @@ mod tests {
             .await
             .unwrap();
         }
-        sqlx::query(
-            "INSERT INTO destinations (team_id, name, template_id, created_by, failures, failing_since)
-             VALUES ($1, 'Hook', 'webhook', $2, 9, now())",
-        )
-        .bind(team.id)
-        .bind(ann)
-        .execute(&context.postgres)
-        .await
-        .unwrap();
+        for (name, maker) in [("Hook", ann), ("Other", quiet)] {
+            sqlx::query(
+                "INSERT INTO destinations
+                     (team_id, name, template_id, created_by, failures, failing_since)
+                 VALUES ($1, $2, 'webhook', $3, 9, now())",
+            )
+            .bind(team.id)
+            .bind(name)
+            .bind(maker)
+            .execute(&context.postgres)
+            .await
+            .unwrap();
+        }
         look(&context).await.unwrap();
         look(&context).await.unwrap();
         assert_eq!(
@@ -710,6 +722,10 @@ mod tests {
             ["Assigned to you: TypeError", "Failing: Hook", "Reminder: Look at churn"]
         );
         assert_eq!(subjects(&context, quiet).await, ["Reminder: Look at churn"]);
+        assert_eq!(
+            subjects(&context, all).await,
+            ["Failing: Hook", "Failing: Other", "Reminder: Look at churn"]
+        );
         assert_eq!(subjects(&context, muted).await, [""; 0]);
         let next: DateTime<Utc> =
             sqlx::query_scalar("SELECT next_at FROM reminders WHERE user_id = $1")

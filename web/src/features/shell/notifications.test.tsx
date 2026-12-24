@@ -10,10 +10,10 @@ import { shell } from './mock'
 const PAGE = '/project/1/settings/notifications'
 const heading = () => screen.findByRole('heading', { level: 1, name: 'Notifications' })
 
-test('without a choice, somebody gets what is about them', () => {
+test('without a choice, nobody gets a mail', () => {
   expect(readNotifications({})).toEqual({
-    issue_assigned: true,
-    pipeline_failed: undefined,
+    issue_assigned: false,
+    pipeline_failed: 'none',
     pipeline_failures: 5,
     weekly_digest: false,
     weekly_errors: false,
@@ -28,9 +28,15 @@ test('mails are chosen one by one', async () => {
   expect(screen.getByRole('navigation', { name: 'Settings' })).toBeTruthy()
   await user.click(screen.getByRole('switch', { name: 'Weekly digest' }))
   const last = () => sent(world, 'PATCH', '/api/users/@me/').at(-1)
-  await waitFor(() => expect(last()).toMatchObject({ settings: { notifications: { weekly_digest: true, issue_assigned: true } } }))
-  // Nothing was chosen for destinations, so nothing is stored.
-  expect((last()?.settings as { notifications: object }).notifications).not.toHaveProperty('pipeline_failed')
+  await waitFor(() =>
+    expect(last()).toMatchObject({ settings: { notifications: { weekly_digest: true, issue_assigned: false, pipeline_failed: 'none' } } }),
+  )
+  // The number of failures only matters to those who want to hear of them.
+  expect(screen.queryByLabelText('After')).toBeNull()
+  await user.click(screen.getByRole('combobox', { name: 'Failing destinations' }))
+  await user.click(await screen.findByRole('option', { name: 'Those that I have made' }))
+  await waitFor(() => expect(last()).toMatchObject({ settings: { notifications: { pipeline_failed: 'own' } } }))
+  expect(await screen.findByLabelText('After')).toBeTruthy()
   await user.click(screen.getByRole('checkbox', { name: 'Mobile app' }))
   await waitFor(() => expect(last()).toMatchObject({ settings: { notifications: { weekly_digest: true, muted_teams: [2] } } }))
 })

@@ -60,7 +60,7 @@ test('signing in again asks for the second factor too', async () => {
   const { user, world } = renderApp('/project/1/settings/account', (start) => {
     start.totp = true
   })
-  await screen.findByLabelText('Name')
+  await user.type(await screen.findByLabelText('Name'), ' Jr')
   world.signedIn = false
   await user.click(screen.getByRole('button', { name: 'Save changes' }))
   await signInAgain(user)

@@ -32,8 +32,8 @@ export const deleteReminder = (teamId: number, id: number) => request<void>('DEL
 /** Which mails somebody gets. The names are those that the server reads, in `crates/product/src/notices.rs`. */
 export interface Notifications {
   issue_assigned: boolean
-  /** Without a choice only about destinations that this person has made. */
-  pipeline_failed: boolean | undefined
+  /** About no destinations, about those that this person has made, or about all. */
+  pipeline_failed: 'none' | 'own' | 'all'
   /** Failures in a row from which a mail is sent. */
   pipeline_failures: number
   weekly_digest: boolean
@@ -43,12 +43,13 @@ export interface Notifications {
   muted_teams: number[]
 }
 
+/** Whoever has chosen nothing gets no mails. */
 export function readNotifications(me: Pick<Me, 'settings'>): Notifications {
   const stored = (me.settings as { notifications?: Partial<Record<keyof Notifications, unknown>> } | undefined)?.notifications ?? {}
   const failures = Number(stored.pipeline_failures)
   return {
-    issue_assigned: stored.issue_assigned !== false,
-    pipeline_failed: typeof stored.pipeline_failed === 'boolean' ? stored.pipeline_failed : undefined,
+    issue_assigned: stored.issue_assigned === true,
+    pipeline_failed: stored.pipeline_failed === 'own' || stored.pipeline_failed === 'all' ? stored.pipeline_failed : 'none',
     pipeline_failures: Number.isInteger(failures) && failures > 0 ? failures : 5,
     weekly_digest: stored.weekly_digest === true,
     weekly_errors: stored.weekly_errors === true,
