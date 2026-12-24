@@ -1169,6 +1169,24 @@ fn laid_under(node: &Value, request: &QueryRequest) -> Result<Value, ApiError> {
     Ok(node)
 }
 
+fn not_supported(kind: &str) -> ApiError {
+    let products = [
+        ("MCP", "analytics of MCP servers"),
+        ("Marketing", "marketing analytics"),
+    ];
+    match products.iter().find(|(start, _)| kind.starts_with(start)) {
+        Some((_, product)) => ApiError::Invalid {
+            code: "product_not_available",
+            detail: format!("This server does not have {product}."),
+            attr: Some("query".into()),
+        },
+        None => ApiError::invalid(
+            "query",
+            format!("Queries of kind `{kind}` are not supported."),
+        ),
+    }
+}
+
 /// The query inside the nodes that only say how to show it.
 fn unwrap(mut query: &Value) -> &Value {
     for _ in 0..5 {
@@ -1399,10 +1417,7 @@ impl QueryEngine for Engine {
             kind if web::KINDS.contains(&kind) => {
                 web::run(&insight, &laid_over(node, &request)?).await
             }
-            _ => Err(ApiError::invalid(
-                "query",
-                format!("Queries of kind `{kind}` are not supported."),
-            )),
+            _ => Err(not_supported(kind)),
         }?;
         if !answer.is_cached {
             let actions = &target.environment.actions;

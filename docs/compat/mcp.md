@@ -9,10 +9,10 @@ the addresses in the source of our crates and with the translations in `crates/a
 
 | State | Tools | |
 |---|---|---|
-| works | 232 | Every address that the tool asks is in our API. Not all fields were compared |
-| fixed | 103 | At least one address is translated to ours |
+| works | 231 | Every address that the tool asks is in our API. Not all fields were compared |
+| fixed | 104 | At least one address is translated to ours |
 | no product | 1035 | We do not have the product. The answer is 404 with the code `product_not_available` and its name |
-| not here | 35 | We have the product, or nearly, but not this part of it, and the table says why. The answer is a 404 |
+| not here | 35 | We have the product, or nearly, but not this part of it, and the table says why. The answer is the same as for a missing product |
 
 473 of the tools are behind a feature flag of PostHog's own, marked with \*. Their server does not show them without it.
 315 tools have the same name in our `/mcp`.
@@ -1223,7 +1223,7 @@ the addresses in the source of our crates and with the translations in `crates/a
 
 | Tool | State | In `/mcp` | Asks |
 |---|---|---|---|
-| `query-session-recordings-list` | works | yes | `POST …/query/` |
+| `query-session-recordings-list` | fixed | yes | `POST …/query/` |
 | `session-recording-bulk-delete` | works | yes | `POST …/session_recordings/bulk_delete/` |
 | `session-recording-console-logs-list` \* | fixed | yes | `GET …/session_recordings/{id}/console_logs/` |
 | `session-recording-delete` | works | yes | `DELETE …/session_recordings/{id}/` |

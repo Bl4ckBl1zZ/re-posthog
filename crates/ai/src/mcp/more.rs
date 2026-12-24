@@ -813,11 +813,16 @@ pub(super) static MORE: &[Tool] = &[
     ),
     query(
         "query-web-vitals",
-        "WebVitalsQuery",
-        "Speed of pages as people felt it: LCP, INP, CLS and FCP over time.",
+        "WebVitalsPathBreakdownQuery",
+        "Speed of each page as people felt it, sorted into good, fair and poor.",
         &[
-            ("source", "object", "A TrendsQuery over $web_vitals"),
-            SERIES,
+            ("metric*", "string", "LCP, INP, CLS or FCP"),
+            ("percentile*", "string", "p75, p90 or p99. Usually p75"),
+            (
+                "thresholds*",
+                "array",
+                "Limits of good and poor. LCP [2500,4000], INP [200,500], CLS [0.1,0.25], FCP [1800,3000]",
+            ),
             DATES,
             ("properties*", "array", "Filters, or an empty list"),
             TEST,

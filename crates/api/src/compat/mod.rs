@@ -76,7 +76,13 @@ async fn answer(State(shared): State<Shared>, request: Request, next: Next) -> R
     };
     let is_known = plan(request.method(), &place).is_some();
     let product = place.product();
-    if !is_known && product.is_none() {
+    // Recordings are no query here. PostHog's server asks for them like that.
+    let size = HttpBody::size_hint(request.body()).upper();
+    let may_be_recordings = request.method() == Method::POST
+        && matches!(place.owner, Owner::Project(_))
+        && place.rest == ["query"]
+        && size.is_some_and(|size| size <= 64 * 1024);
+    if !is_known && product.is_none() && !may_be_recordings {
         return next.run(request).await;
     }
     let (head, body) = request.into_parts();
@@ -90,7 +96,10 @@ async fn answer(State(shared): State<Shared>, request: Request, next: Next) -> R
     let again = Request::from_parts(head.clone(), Body::from(body.clone()));
     let first = next.run(again).await;
     let is_missing = [StatusCode::NOT_FOUND, StatusCode::METHOD_NOT_ALLOWED];
-    if !is_missing.contains(&first.status()) {
+    let is_recordings = may_be_recordings
+        && first.status() == StatusCode::BAD_REQUEST
+        && read(&body)["query"]["kind"] == "RecordingsQuery";
+    if !is_missing.contains(&first.status()) && !is_recordings {
         return first;
     }
     // Small values take many times the memory of their text. Handlers weigh what they read, and
@@ -110,6 +119,12 @@ async fn answer(State(shared): State<Shared>, request: Request, next: Next) -> R
         query: query.map(|query| query.0).unwrap_or_default(),
         body: read(&body),
     };
+    if is_recordings && let Owner::Project(team) = place.owner {
+        return match query::recordings(&asked, team).await {
+            Ok(answer) => Json(answer).into_response(),
+            Err(response) => *response,
+        };
+    }
     let Some(plan) = plan(&asked.method, &place) else {
         return match product {
             Some(product) => not_here(&asked, product).await,
@@ -178,7 +193,7 @@ impl<'a> Place<'a> {
         let owner = match parts.next()? {
             "projects" | "environments" => Owner::Project(parts.next()?),
             "organizations" => Owner::Organization(parts.next()?),
-            "reminders" | "user_home_settings" => Owner::Caller,
+            "reminders" | "user_home_settings" | "billing" | "llm_analytics" => Owner::Caller,
             _ => return None,
         };
         if owner != Owner::Caller {
@@ -191,11 +206,7 @@ impl<'a> Place<'a> {
     }
 
     fn product(&self) -> Option<&'static str> {
-        match self.rest.as_slice() {
-            ["mcp_tools", "docs_search"] => Some("a search in PostHog's documentation"),
-            [first, ..] => missing::path(first),
-            [] => None,
-        }
+        missing::address(&self.rest)
     }
 }
 
