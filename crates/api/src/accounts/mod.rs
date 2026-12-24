@@ -13,6 +13,7 @@ use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::TeamId;
 use app_core::jobs::{JobError, JobHandler};
+use app_core::network::Network;
 use app_core::secrets::Secrets;
 use app_core::teams::{Team, TeamDirectory};
 use async_trait::async_trait;
@@ -35,6 +36,7 @@ mod keys;
 mod limits;
 mod login;
 mod me;
+mod oauth;
 mod organizations;
 mod projects;
 mod teams;
@@ -67,6 +69,8 @@ pub struct Accounts {
     /// Without one, links are shown to an admin.
     mailer: Option<Arc<dyn Mailer>>,
     secrets: Secrets,
+    /// For documents of apps.
+    network: Network,
     hasher: Hasher,
     /// For old API keys, so that they do not hold up logins.
     key_hasher: Hasher,
@@ -118,6 +122,7 @@ impl Accounts {
                 .build(),
             pool,
             secrets,
+            network: config.network(),
             mailer,
         })
     }
@@ -141,7 +146,7 @@ impl Accounts {
 /// How long the activity log is kept.
 const KEEP_ACTIVITY_DAYS: i32 = 365;
 
-/// Deletes sessions, links and invites that have ended, which do not work any more in
+/// Deletes sessions, links, invites and tokens that have ended, which do not work any more in
 /// any case, and old activity.
 struct DeleteExpired;
 
@@ -165,6 +170,13 @@ impl JobHandler for DeleteExpired {
             "DELETE FROM sessions WHERE expires_at < now()",
             "DELETE FROM one_time_tokens WHERE expires_at < now()",
             "DELETE FROM organization_invites WHERE expires_at < now() - interval '30 days'",
+            "DELETE FROM oauth_tokens WHERE expires_at < now()",
+            "DELETE FROM oauth_grants g WHERE created_at < now() - interval '1 day'
+                 AND NOT EXISTS (SELECT 1 FROM oauth_tokens t WHERE t.grant_id = g.id)",
+            // Those that registered and that nobody connected, or not for more than a year.
+            "DELETE FROM oauth_clients c
+             WHERE coalesce(used_at + interval '400 days', created_at + interval '2 days') < now()
+                 AND NOT EXISTS (SELECT 1 FROM oauth_grants g WHERE g.client_id = c.id)",
         ] {
             let done = sqlx::query(query).execute(&context.postgres).await;
             done.map_err(|error| JobError::Retry(error.to_string()))?;
@@ -306,8 +318,12 @@ pub fn routes() -> OpenApiRouter<Context> {
             keys::delete_personal
         ),
         routes!(keys::roll_personal),
+        routes!(oauth::consent::show, oauth::consent::decide),
+        routes!(oauth::consent::list),
+        routes!(oauth::consent::disconnect),
     ];
     let router = routes.into_iter().fold(OpenApiRouter::new(), add);
+    let router = oauth::routes(router);
     router.layer(map_response(no_store))
 }
 

@@ -1093,7 +1093,8 @@ pub struct ResetDone {
 }
 
 /// Sets a new password and ends all sessions of the user, and the invites and links for
-/// a new password that they made for others. The link works once. API keys
+/// a new password that they made for others. Connected apps are disconnected. The link works
+/// once. API keys
 /// and the second factor stay, unless the request or the admin who made the link says
 /// otherwise.
 #[utoipa::path(post, path = "/api/reset/complete/", operation_id = "completePasswordReset",
@@ -1180,6 +1181,7 @@ pub async fn complete_reset(
     // Whoever had the session may have made them, to come back later.
     for query in [
         "DELETE FROM organization_invites WHERE created_by = $1",
+        "DELETE FROM oauth_grants WHERE user_id = $1",
         "DELETE FROM one_time_tokens
          WHERE purpose = 'password_reset' AND (data->>'by')::bigint = $1",
     ] {

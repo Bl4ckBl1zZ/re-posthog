@@ -8,6 +8,7 @@ mod endpoints;
 mod faults;
 mod keys;
 mod login;
+mod oauth;
 mod organizations;
 mod own;
 mod recheck;

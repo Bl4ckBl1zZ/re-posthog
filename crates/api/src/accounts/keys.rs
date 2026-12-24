@@ -20,6 +20,7 @@ use super::change::{Hold, Own};
 use super::crypto::{key_hash, mask, random_token};
 use super::http::{Body, Ids, Service, nullable};
 use super::login::clean_name;
+use super::oauth;
 
 const PERSONAL_KEY_PREFIX: &str = "phx_";
 /// Of one user. PostHog allows 10.
@@ -138,6 +139,10 @@ pub struct PersonalKey {
     scoped_teams: Option<Vec<i64>>,
     /// Null: every organisation of the user.
     scoped_organizations: Option<Vec<Uuid>>,
+    /// Only of a connected app: the environment that it uses if it is told none.
+    #[sqlx(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_team: Option<i64>,
 }
 
 async fn personal_keys(
@@ -160,7 +165,7 @@ async fn personal_keys(
 impl Accounts {
     /// An empty list means no limit, as in PostHog's API. Stored as null: an empty
     /// list in the database allows nothing.
-    async fn check_limits(
+    pub(super) async fn check_limits(
         &self,
         caller: &Caller,
         teams: Option<Vec<i64>>,
@@ -263,6 +268,19 @@ pub async fn create_personal(
     Ok((StatusCode::CREATED, key))
 }
 
+/// What a person allowed a connected app, in the form of a key.
+async fn grant_as_key(accounts: &Accounts, id: &str) -> Result<PersonalKey, ApiError> {
+    let key = sqlx::query_as(
+        "SELECT $2::text || g.id::text AS id, c.name AS label, '' AS mask_value, g.created_at,
+             g.last_used_at, NULL::timestamptz AS expires_at, g.scopes, g.scoped_teams,
+             g.scoped_organizations, g.default_team
+         FROM oauth_grants g JOIN oauth_clients c ON c.id = g.client_id WHERE g.id = $1::text::uuid",
+    );
+    let key = key.bind(id).bind(oauth::GRANT);
+    let key = key.fetch_optional(&accounts.pool).await?;
+    key.ok_or(ApiError::NotFound)
+}
+
 /// `@current` is the key that the request is made with. Other ids need a session.
 #[utoipa::path(get, path = "/api/personal_api_keys/{id}/", operation_id = "getPersonalApiKey",
     tag = "api keys", params(("id" = String, Path, description = "Id, or `@current`")),
@@ -273,7 +291,14 @@ pub async fn get_personal(
     headers: HeaderMap,
 ) -> Result<Json<PersonalKey>, ApiError> {
     let (user_id, id) = if id == "@current" {
-        accounts.own_key(&headers).await?
+        let (user_id, id, scopes) = accounts.own_limits(&headers).await?;
+        if let Some(grant) = id.strip_prefix(oauth::GRANT) {
+            let mut key = grant_as_key(&accounts, grant).await?;
+            // A token can have less than the app.
+            key.scopes = scopes;
+            return Ok(Json(key));
+        }
+        (user_id, id)
     } else {
         (accounts.signed_in(&headers, false).await?.user_id, id)
     };

@@ -109,10 +109,23 @@ const BY_KEY: [&str; 4] = [
 const MCP: &str = "POST /mcp";
 
 /// Says nothing about anybody.
-const OPEN: [&str; 3] = [
+const OPEN: [&str; 6] = [
+    "GET /.well-known/oauth-authorization-server",
+    "GET /.well-known/oauth-protected-resource",
+    "GET /.well-known/oauth-protected-resource/mcp",
     "GET /api/openapi.json",
     "GET /external_surveys/page.js",
     "GET /external_surveys/page.css",
+];
+
+/// For apps that people connect. What they send is the permission: a code, a token, or the
+/// decision that a person makes later. See `accounts/oauth.rs`.
+const OAUTH: [&str; 5] = [
+    "POST /oauth/register",
+    "POST /oauth/token",
+    "POST /oauth/revoke",
+    "POST /oauth/introspect",
+    "GET /oauth/userinfo",
 ];
 
 /// Change nothing, so a key that may only read can use them.
@@ -667,7 +680,7 @@ async fn no_route_is_unknown() {
     let world = world().await;
     let paths = paths(&world.server);
     assert!(paths.len() > 200, "{} paths", paths.len());
-    let lists = [&HIDDEN[..], &BY_TOKEN, &BY_KEY, &[MCP], &OPEN].concat();
+    let lists = [&HIDDEN[..], &BY_TOKEN, &BY_KEY, &[MCP], &OPEN, &OAUTH].concat();
     let listed = lists.iter().map(|name| name.split_once(' ').unwrap().1);
     let listed: BTreeSet<String> = listed.map(plain).collect();
     let documented = routes().into_iter().map(|route| plain(&route.path));

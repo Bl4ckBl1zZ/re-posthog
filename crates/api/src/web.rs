@@ -22,7 +22,8 @@ pub fn has_page() -> bool {
 
 /// First path segments that belong to the API and the SDKs. An SDK must never
 /// get a page: it would take the 200 for a stored event.
-const RESERVED: [&str; 17] = [
+const RESERVED: [&str; 18] = [
+    ".well-known",
     "_health",
     "api",
     "array",
@@ -89,8 +90,14 @@ pub async fn serve(method: Method, uri: Uri, headers: HeaderMap) -> Response {
             ];
             let mut response = (headers, index.data).into_response();
             // Shared dashboards are made to be shown inside other pages.
-            if path.starts_with("embedded/") {
-                let policy = CONTENT_POLICY.replace("frame-ancestors 'self'", "frame-ancestors *");
+            // The page that connects an app must not be shown under something else.
+            let ancestors = match path.split('/').next() {
+                Some("embedded") => Some("frame-ancestors *"),
+                Some("oauth") => Some("frame-ancestors 'none'"),
+                _ => None,
+            };
+            if let Some(ancestors) = ancestors {
+                let policy = CONTENT_POLICY.replace("frame-ancestors 'self'", ancestors);
                 if let Ok(policy) = HeaderValue::from_str(&policy) {
                     let name = header::CONTENT_SECURITY_POLICY;
                     response.headers_mut().insert(name, policy);

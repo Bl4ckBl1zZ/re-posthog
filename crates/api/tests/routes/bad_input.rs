@@ -528,7 +528,7 @@ async fn bad_input_is_no_server_error_4() {
 /// The routes of SDKs and servers. They are not in the document, so their fields are here.
 #[tokio::test(flavor = "multi_thread")]
 async fn bad_input_of_sdks_is_no_server_error() {
-    let lists = [&BY_TOKEN[..], &BY_KEY, &[MCP], &OPEN].concat();
+    let lists = [&BY_TOKEN[..], &BY_KEY, &[MCP], &OPEN, &OAUTH].concat();
     let routes = lists.into_iter().map(|name| {
         let (method, path) = name.split_once(' ').unwrap();
         let names = path.split('{').skip(1);

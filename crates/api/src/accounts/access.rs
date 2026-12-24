@@ -19,7 +19,7 @@ use uuid::Uuid;
 use super::crypto::{key_hash, mask, sha256};
 use super::http::bearer;
 use super::login::{SESSION_DAYS, SESSION_IDLE_DAYS};
-use super::{Accounts, http};
+use super::{Accounts, http, oauth};
 use app_core::password::legacy_key_hash;
 
 pub const TEAM_KEY_PREFIX: &str = "phs_";
@@ -537,6 +537,37 @@ impl Accounts {
         })))
     }
 
+    /// An app that the user connected. Its token is like a key, with the limits that they
+    /// chose.
+    async fn app(&self, token: &str) -> Result<Caller, ApiError> {
+        let hash = key_hash(token);
+        let row: Option<KeyRow> = sqlx::query_as(caller_from!(
+            "g.id::text AS key_id, coalesce(t.scopes, g.scopes) AS scopes, g.scoped_teams,
+             g.scoped_organizations, g.last_used_at",
+            "oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id
+             JOIN users u ON u.id = g.user_id
+             WHERE t.token_hash = $1 AND NOT t.is_refresh AND t.expires_at > now()
+                 AND u.is_active"
+        ))
+        .bind(&hash)
+        .fetch_optional(&self.pool)
+        .await?;
+        let row = row.ok_or(ApiError::NotAuthenticated)?;
+        if is_stale(row.last_used_at, TimeDelta::hours(1)) {
+            sqlx::query("UPDATE oauth_grants SET last_used_at = now() WHERE id = $1::text::uuid")
+                .bind(&row.key_id)
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(row.user.into_caller(Credential::Key(KeyLimits {
+            id: format!("{}{}", oauth::GRANT, row.key_id),
+            secure_value: hash,
+            scopes: row.scopes,
+            teams: row.scoped_teams,
+            organizations: row.scoped_organizations,
+        })))
+    }
+
     async fn team_key(&self, key: &str) -> Result<Principal, ApiError> {
         let row: Option<TeamKeyRow> = sqlx::query_as(
             "SELECT k.id, k.team_id, k.scopes, k.last_used_at
@@ -563,6 +594,9 @@ impl Accounts {
     async fn principal(&self, headers: &HeaderMap, write: bool) -> Result<Principal, ApiError> {
         match bearer(headers) {
             Some(key) if key.starts_with(TEAM_KEY_PREFIX) => self.team_key(key).await,
+            Some(key) if key.starts_with(oauth::ACCESS_PREFIX) => {
+                self.app(key).await.map(Principal::User)
+            }
             Some(key) => self.personal_key(headers, key).await.map(Principal::User),
             None => self.session(headers, write).await.map(Principal::User),
         }
@@ -584,9 +618,18 @@ impl Accounts {
     /// User and id of the personal key that the request is made with. Needs no
     /// scope, since it only shows the key to itself.
     pub async fn own_key(&self, headers: &HeaderMap) -> Result<(i64, String), ApiError> {
+        let (user_id, id, _) = self.own_limits(headers).await?;
+        Ok((user_id, id))
+    }
+
+    /// As `own_key`, with its scopes.
+    pub async fn own_limits(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<(i64, String, Vec<String>), ApiError> {
         match self.principal(headers, false).await? {
             Principal::User(caller) => match caller.credential {
-                Credential::Key(key) => Ok((caller.user_id, key.id)),
+                Credential::Key(key) => Ok((caller.user_id, key.id, key.scopes)),
                 Credential::Session(_) => Err(ApiError::NotFound),
             },
             Principal::Team { .. } => Err(ApiError::Forbidden),
