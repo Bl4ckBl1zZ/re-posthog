@@ -40,7 +40,7 @@ pub async fn start_subscriptions(
         columns!(),
         ", (SELECT timezone FROM teams t WHERE t.id = team_id) AS timezone FROM subscriptions
          WHERE id = ANY($1::text[]::bigint[]) AND NOT enabled AND NOT deleted
-             AND (target_type <> 'slack' OR sealed_url IS NOT NULL) FOR UPDATE"
+             AND (target_type = 'email' OR sealed_url IS NOT NULL) FOR UPDATE"
     );
     let waiting: Vec<Waiting> = sqlx::query_as(FIND).bind(ids).fetch_all(&mut *db).await?;
     for Waiting { record, timezone } in &waiting {

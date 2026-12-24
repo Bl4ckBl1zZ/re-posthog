@@ -7,7 +7,9 @@ use serde_json::Value;
 const THRESHOLD: f64 = 0.95;
 const WINDOW: usize = 30;
 const MIN_WINDOW: u64 = 5;
-const MAX_WINDOW: u64 = 365;
+/// A week of quarters of an hour is 672.
+const MAX_WINDOW: u64 = 1000;
+const MAX_SMOOTHING: u64 = 30;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Kind {
@@ -24,6 +26,8 @@ pub struct Detector {
     window: usize,
     /// Looks at the change from one value to the next.
     differences: bool,
+    /// Averages of so many values are compared, 1 for the values themselves.
+    smoothing: usize,
 }
 
 impl Detector {
@@ -54,17 +58,23 @@ impl Detector {
         };
         let differences = config.pointer("/preprocessing/diffs_n");
         let differences = differences.and_then(Value::as_f64).unwrap_or(0.0) != 0.0;
+        let smoothing = config.pointer("/preprocessing/smooth_n");
+        let smoothing = match smoothing.and_then(Value::as_f64).unwrap_or(0.0) {
+            count if (0.0..=MAX_SMOOTHING as f64).contains(&count) => (count as usize).max(1),
+            _ => return Err(format!("smooth_n must be 0 to {MAX_SMOOTHING}.")),
+        };
         Ok(Self {
             kind,
             threshold,
             window,
             differences,
+            smoothing,
         })
     }
 
     /// Values needed to judge the last one.
     pub fn needs(&self) -> usize {
-        self.window + 1 + usize::from(self.differences)
+        self.window + self.smoothing + usize::from(self.differences)
     }
 
     pub fn is_unusual(&self, score: f64) -> bool {
@@ -74,6 +84,16 @@ impl Detector {
     /// Of the last value. `None` if there are not enough before it.
     pub fn score(&self, values: &[f64]) -> Option<f64> {
         let values = &values[values.len().checked_sub(self.needs())?..];
+        // As in PostHog: first smoothed, then the changes of that.
+        let smooth: Vec<f64>;
+        let values = if self.smoothing > 1 {
+            let averages = values.windows(self.smoothing);
+            let average = |part: &[f64]| part.iter().sum::<f64>() / part.len() as f64;
+            smooth = averages.map(average).collect();
+            &smooth
+        } else {
+            values
+        };
         let changes: Vec<f64>;
         let values = if self.differences {
             changes = values.windows(2).map(|pair| pair[1] - pair[0]).collect();
@@ -195,6 +215,22 @@ mod tests {
     }
 
     #[test]
+    fn smoothing_looks_past_a_small_peak() {
+        let read = |smooth: u64| {
+            let preprocessing = json!({"diffs_n": 1, "smooth_n": smooth});
+            Detector::read(&json!({"type": "zscore", "preprocessing": preprocessing})).unwrap()
+        };
+        let mut values = usual();
+        values.push(400.0);
+        assert!(read(3).is_unusual(read(3).score(&values).unwrap()));
+        // Up and down again by turns, with one step that is a bit larger.
+        let mut turns: Vec<f64> = (0..60).map(|n| f64::from(n % 2) * 10.0).collect();
+        turns.push(-1.0);
+        assert!(read(0).is_unusual(read(0).score(&turns).unwrap()));
+        assert_eq!(read(0).needs(), read(1).needs());
+    }
+
+    #[test]
     fn flat_and_short_series() {
         for kind in ["zscore", "mad", "iqr"] {
             let detector = Detector::read(&json!({"type": kind})).unwrap();
@@ -214,11 +250,16 @@ mod tests {
             json!({"type": "zscore", "threshold": "high"}),
             json!({"type": "mad", "window": 2}),
             json!({"type": "iqr", "multiplier": -1}),
+            json!({"type": "zscore", "window": 1001}),
+            json!({"type": "zscore", "preprocessing": {"smooth_n": 31}}),
         ] {
             assert!(Detector::read(&config).is_err(), "{config}");
         }
         let detector = Detector::read(&json!({"type": "zscore", "window": 90})).unwrap();
         assert_eq!(detector.needs(), 91);
+        let both = json!({"type": "zscore", "window": 90,
+            "preprocessing": {"diffs_n": 1, "smooth_n": 5}});
+        assert_eq!(Detector::read(&both).unwrap().needs(), 96);
     }
 
     #[test]

@@ -478,6 +478,16 @@ impl Plan {
         outcome
     }
 
+    /// How many values the first one that is judged needs before it.
+    pub fn lead(&self) -> usize {
+        self.detector
+            .map_or(0, |detector| detector.needs().saturating_sub(1))
+    }
+
+    pub fn has_breakdown(&self) -> bool {
+        self.has_breakdown
+    }
+
     /// Scores of all values, for a look at the settings before they are saved.
     pub fn scores(&self, answer: &QueryResponse) -> Result<Vec<Scored>, String> {
         let Some(detector) = self.detector else {
@@ -496,6 +506,7 @@ impl Plan {
             let unusual = scores.iter().enumerate();
             let unusual = unusual.filter(|(_, s)| s.is_some_and(|s| detector.is_unusual(s)));
             Scored {
+                label: cut(series.label, MAX_LABEL),
                 triggered: unusual.map(|(index, _)| index).collect(),
                 dates: series
                     .points
@@ -749,10 +760,24 @@ struct Series {
 }
 
 pub struct Scored {
+    pub label: String,
     pub values: Vec<f64>,
     pub dates: Vec<String>,
     pub scores: Vec<Option<f64>>,
     pub triggered: Vec<usize>,
+}
+
+impl Scored {
+    /// Without the first values.
+    pub fn after(mut self, count: usize) -> Self {
+        let count = count.min(self.values.len());
+        self.values.drain(..count);
+        self.dates.drain(..count);
+        self.scores.drain(..count);
+        let later = self.triggered.iter().filter_map(|at| at.checked_sub(count));
+        self.triggered = later.collect();
+        self
+    }
 }
 
 /// The alert fires if there are any breaches.

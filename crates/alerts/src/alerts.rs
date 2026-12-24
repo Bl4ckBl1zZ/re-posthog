@@ -17,7 +17,8 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::check::{self, Alert, columns};
-use crate::evaluate::{Plan, Problem, Settings};
+use crate::destinations::{self, NewAlertDestination};
+use crate::evaluate::{Plan, Problem, Scored, Settings};
 use crate::messages::{self, About};
 use crate::schedule;
 use crate::shared::{
@@ -63,12 +64,13 @@ pub struct AlertInput {
     condition: Option<Option<Value>>,
     /// `TrendsAlertConfig`, `HogQLAlertConfig` or `FunnelsAlertConfig`, by its `type`.
     /// With `"once": true` only the first check that fires sends messages, until the alert has
-    /// ended, and the next one not before `cooldown_minutes`.
+    /// ended, and the next one not before `cooldown_minutes`. With `"notify_on_end": true` one
+    /// more message comes when it has ended.
     #[serde(deserialize_with = "given")]
     #[schema(value_type = Option<Object>)]
     config: Option<Option<Value>>,
     /// Finds unusual values instead of comparing with limits: `{"type": "zscore" | "mad" |
-    /// "iqr", "threshold", "window", "preprocessing": {"diffs_n"}}`.
+    /// "iqr", "threshold", "window", "preprocessing": {"diffs_n", "smooth_n"}}`.
     #[serde(deserialize_with = "given")]
     #[schema(value_type = Option<Object>)]
     detector_config: Option<Option<Value>>,
@@ -90,6 +92,8 @@ pub struct AlertInput {
     #[serde(deserialize_with = "given")]
     #[schema(value_type = Option<String>)]
     snoozed_until: Option<Option<String>>,
+    /// Only for a new alert: chats and webhooks that it has from the start.
+    destinations: Option<Vec<NewAlertDestination>>,
 }
 
 /// An alert, in the format of PostHog's API.
@@ -550,8 +554,18 @@ pub struct ListQuery {
     /// Only alerts on the insight with this id.
     insight: Option<i64>,
     insight_id: Option<i64>,
+    /// Only alerts on the insights of the dashboard with this id.
+    dashboard: Option<i64>,
+    /// Name of the alert or of its insight.
     search: Option<String>,
+    /// UUID of the person who made it.
+    created_by: Option<Uuid>,
+    /// `name`, `last_checked_at`, `last_notified_at` or `created_at`, with `-` in front from
+    /// the last to the first. If absent, those that fire come first, then the newest.
+    order: Option<String>,
 }
+
+const ORDERS: [&str; 4] = ["name", "last_checked_at", "last_notified_at", "created_at"];
 
 #[utoipa::path(get, path = "/api/projects/{project_id}/alerts/", tag = TAG,
     operation_id = "listAlerts", params(("project_id" = i64, Path), ListQuery),
@@ -571,10 +585,19 @@ pub async fn list(
     if search.contains('\0') {
         return Err(ApiError::invalid("search", "Must not contain NUL."));
     }
+    let order = query.order.unwrap_or_default();
+    if !order.is_empty() && !ORDERS.contains(&order.strip_prefix('-').unwrap_or(&order)) {
+        let detail = format!("Must be one of {}.", ORDERS.join(", "));
+        return Err(ApiError::invalid("order", detail));
+    }
     macro_rules! matching {
         () => {
             "WHERE a.team_id = $1 AND ($2::bigint IS NULL OR a.insight_id = $2)
-                 AND ($3 = '' OR strpos(lower(a.name), $3) > 0 OR strpos(lower(i.name), $3) > 0)"
+                 AND ($3 = '' OR strpos(lower(a.name), $3) > 0 OR strpos(lower(i.name), $3) > 0)
+                 AND ($4::uuid IS NULL
+                     OR a.created_by = (SELECT id FROM users WHERE uuid = $4))
+                 AND ($5::bigint IS NULL OR a.insight_id IN
+                     (SELECT insight_id FROM dashboard_tiles WHERE dashboard_id = $5))"
         };
     }
     const COUNT: &str = concat!(
@@ -586,17 +609,30 @@ pub async fn list(
         .bind(access.team.id)
         .bind(insight)
         .bind(&search)
+        .bind(query.created_by)
+        .bind(query.dashboard)
         .fetch_one(&context.postgres)
         .await?;
     const LIST: &str = concat!(
         select!(""),
         matching!(),
-        " ORDER BY a.created_at DESC, a.id LIMIT $4 OFFSET $5"
+        " ORDER BY CASE WHEN $6 = '' THEN a.enabled AND a.state = 'Firing' END DESC,
+              CASE $6 WHEN 'name' THEN lower(a.name) END,
+              CASE $6 WHEN '-name' THEN lower(a.name) END DESC,
+              CASE $6 WHEN 'last_checked_at' THEN a.last_checked_at
+                  WHEN 'last_notified_at' THEN a.last_notified_at
+                  WHEN 'created_at' THEN a.created_at END NULLS LAST,
+              CASE $6 WHEN '-last_checked_at' THEN a.last_checked_at
+                  WHEN '-last_notified_at' THEN a.last_notified_at END DESC NULLS LAST,
+              a.created_at DESC, a.id LIMIT $7 OFFSET $8"
     );
     let results = sqlx::query_as(LIST)
         .bind(access.team.id)
         .bind(insight)
         .bind(&search)
+        .bind(query.created_by)
+        .bind(query.dashboard)
+        .bind(&order)
         .bind(range.limit)
         .bind(range.offset)
         .fetch_all(&context.postgres)
@@ -671,6 +707,9 @@ pub async fn create(
         .await?;
     store(&mut db, &alert).await?;
     subscribe(&mut db, pool, access.team.id, alert.id, users).await?;
+    for new in input.destinations.iter().flatten() {
+        destinations::add(&mut db, &context, &access, alert.id, new).await?;
+    }
     // Otherwise the first check would come up to a minute later.
     if alert.enabled && alert.next_check_at <= now {
         context
@@ -725,6 +764,10 @@ pub async fn update(
     Input(input): Input<AlertInput>,
 ) -> Result<Json<AlertConfiguration>, ApiError> {
     let access = access(&context, &headers, team, Scope::write("alert")).await?;
+    if input.destinations.is_some() {
+        let detail = "Add and remove them one by one below the path of the alert.";
+        return Err(ApiError::invalid("destinations", detail));
+    }
     let pool = &context.postgres;
     let mut db = pool.begin().await?;
     let mut alert = lock(&mut db, access.team.id, id).await?;
@@ -891,7 +934,9 @@ pub struct Simulation {
     detector_config: Value,
     #[serde(default)]
     series_index: u32,
-    /// Such as `-90d`. If absent, twice the time that the settings need.
+    /// How far back to look, such as `-90d`. Values that are only needed to judge the first ones
+    /// are loaded as well, and are not in the result. If absent, twice the time that the
+    /// settings need.
     date_from: Option<String>,
 }
 
@@ -906,6 +951,39 @@ pub struct SimulationResult {
     interval: Option<String>,
     total_points: usize,
     anomaly_count: usize,
+    /// Each value by itself, if the insight has a breakdown. The fields above are the first.
+    breakdown_results: Option<Vec<SimulatedSeries>>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SimulatedSeries {
+    label: String,
+    data: Vec<f64>,
+    dates: Vec<String>,
+    scores: Vec<Option<f64>>,
+    triggered_indices: Vec<usize>,
+    triggered_dates: Vec<String>,
+    total_points: usize,
+    anomaly_count: usize,
+}
+
+/// So many values of a breakdown are shown.
+const MAX_SIMULATED: usize = 25;
+
+impl From<Scored> for SimulatedSeries {
+    fn from(scored: Scored) -> Self {
+        let date = |index: &usize| scored.dates.get(*index).cloned();
+        Self {
+            triggered_dates: scored.triggered.iter().filter_map(date).collect(),
+            total_points: scored.values.len(),
+            anomaly_count: scored.triggered.len(),
+            label: scored.label,
+            data: scored.values,
+            dates: scored.dates,
+            scores: scored.scores,
+            triggered_indices: scored.triggered,
+        }
+    }
 }
 
 /// Which values of an insight these settings find unusual. Saves nothing.
@@ -935,11 +1013,22 @@ pub async fn simulate(
         delay: 0,
     });
     let plan = plan.map_err(problem)?;
+    let interval = crate::evaluate::source(&insight.query)["interval"].as_str();
     let mut filters = plan.filters.clone();
-    if let (Some(filters), Some(from)) = (&mut filters, &input.date_from) {
-        filters["date_from"] = json!(from);
-    } else if let Some(filters) = &mut filters {
-        filters["date_from"] = json!(double(filters["date_from"].as_str().unwrap_or("-60d")));
+    // The first values of the time are judged with those before it.
+    let mut hidden = 0;
+    if let Some(filters) = &mut filters {
+        let needed = filters["date_from"].as_str().unwrap_or("-60d").to_owned();
+        filters["date_from"] = match &input.date_from {
+            None => json!(double(&needed)),
+            Some(from) => {
+                let longer = lead(from, interval.unwrap_or("day"), plan.lead());
+                let detail = "Must be a length such as -30d.";
+                let longer = longer.ok_or(ApiError::invalid("date_from", detail))?;
+                hidden = longer.1;
+                json!(longer.0)
+            }
+        };
     }
     let request = QueryRequest {
         query: insight.query.clone(),
@@ -950,21 +1039,53 @@ pub async fn simulate(
     let answer = context.query.run(access.team.id, request).await?;
     let scored = plan.scores(&answer);
     let scored = scored.map_err(|detail| ApiError::invalid("insight", detail))?;
-    let first = scored.into_iter().next();
+    let all: Vec<SimulatedSeries> = scored
+        .into_iter()
+        .take(MAX_SIMULATED)
+        .map(|series| series.after(hidden).into())
+        .collect();
+    let first = all.first();
     let first = first.ok_or(ApiError::invalid("insight", "The insight has no values."))?;
-    let date = |index: &usize| first.dates.get(*index).cloned();
     Ok(Json(SimulationResult {
-        triggered_dates: first.triggered.iter().filter_map(date).collect(),
-        total_points: first.values.len(),
-        anomaly_count: first.triggered.len(),
-        interval: crate::evaluate::source(&insight.query)["interval"]
-            .as_str()
-            .map(str::to_owned),
-        data: first.values,
-        dates: first.dates,
-        scores: first.scores,
-        triggered_indices: first.triggered,
+        data: first.data.clone(),
+        dates: first.dates.clone(),
+        scores: first.scores.clone(),
+        triggered_indices: first.triggered_indices.clone(),
+        triggered_dates: first.triggered_dates.clone(),
+        total_points: first.total_points,
+        anomaly_count: first.anomaly_count,
+        interval: interval.map(str::to_owned),
+        breakdown_results: plan.has_breakdown().then_some(all),
     }))
+}
+
+/// A time longer by `extra` values of the insight, and how many of the first values that adds.
+fn lead(from: &str, interval: &str, extra: usize) -> Option<(String, usize)> {
+    let text = from.strip_prefix('-')?;
+    let (count, unit) = text.split_at_checked(text.len().checked_sub(1)?)?;
+    let count: usize = count.parse().ok().filter(|count| *count <= 10_000)?;
+    let hours = |unit: &str| match unit {
+        "h" => Some(1),
+        "d" => Some(24),
+        "w" => Some(7 * 24),
+        "m" => Some(31 * 24),
+        "q" => Some(92 * 24),
+        "y" => Some(366 * 24),
+        _ => None,
+    };
+    let (own, for_one) = match interval {
+        "minute" | "second" => ("h", 60),
+        "hour" => ("h", 1),
+        "week" => ("w", 1),
+        "month" => ("m", 1),
+        "quarter" => ("q", 1),
+        "year" => ("y", 1),
+        _ => ("d", 1),
+    };
+    // Whole periods of the insight, as many as are needed at least.
+    let periods = (count * hours(unit)?).div_ceil(hours(own)?);
+    let extra = extra.div_ceil(for_one);
+    Some((format!("-{}{own}", periods + extra), extra * for_one))
 }
 
 /// `-30d` becomes `-60d`.
@@ -994,5 +1115,13 @@ mod tests {
             assert_eq!(relative(bad, true), None, "{bad}");
         }
         assert_eq!(double("-31d"), "-62d");
+        let longer = |text: &str, extra| Some((text.to_owned(), extra));
+        assert_eq!(lead("-30d", "day", 91), longer("-121d", 91));
+        assert_eq!(lead("-7d", "hour", 10), longer("-178h", 10));
+        assert_eq!(lead("-12w", "week", 2), longer("-14w", 2));
+        assert_eq!(lead("-1h", "minute", 61), longer("-3h", 120));
+        for bad in ["", "-", "30d", "-xd", "2026-01-01", "-3é"] {
+            assert_eq!(lead(bad, "day", 1), None, "{bad}");
+        }
     }
 }

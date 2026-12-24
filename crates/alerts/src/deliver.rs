@@ -290,6 +290,9 @@ async fn deliver(context: &Context, id: Uuid) -> Result<(), JobError> {
         .as_deref()
         .filter(|title| !title.is_empty());
     let mut lines = vec![];
+    if let Some(message) = &subscription.message {
+        lines.push(message.clone());
+    }
     if title.is_some() {
         lines.push(format!("{}: {}", content.kind, content.name));
     }

@@ -11,6 +11,9 @@ const CHAT: usize = 19_000;
 pub struct Table {
     pub headers: Vec<String>,
     pub rows: Vec<Vec<String>>,
+    /// How long the bar in a cell is, from 0 to 1. Without one, or for a row without one, there
+    /// are only the numbers.
+    pub bars: Vec<Vec<Option<f64>>>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -19,6 +22,8 @@ pub struct Section {
     pub link: String,
     /// Why the numbers can be wrong.
     pub warning: Option<String>,
+    /// A small chart of letters for each series, for chats and mails without HTML.
+    pub lines: Vec<String>,
     pub table: Option<Table>,
     pub note: Option<String>,
 }
@@ -34,6 +39,21 @@ pub struct Notice {
     pub footer: Option<(String, String)>,
     /// What a webhook gets.
     pub data: Value,
+}
+
+/// A line of letters from low to high.
+pub fn sparkline(values: &[f64]) -> String {
+    const STEPS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let high = values.iter().copied().fold(0.0, f64::max);
+    let low = values.iter().copied().fold(0.0, f64::min);
+    let step = |value: &f64| {
+        let part = match high > low {
+            true => (value - low) / (high - low),
+            false => 0.0,
+        };
+        STEPS[((part * 7.0).round() as usize).min(7)]
+    };
+    values.iter().map(step).collect()
 }
 
 fn html(text: &str) -> String {
@@ -91,7 +111,23 @@ impl Table {
                 .map(|cell| format!("<{tag} style=\"{CELL}\">{}</{tag}>", html(cell)));
             format!("<tr>{}</tr>", cells.collect::<String>())
         };
-        let rows: String = self.rows.iter().map(|cells| row("td", cells)).collect();
+        // Most mail programs show no pictures at first and no SVG, but a box with a colour.
+        let bar = |part: f64| {
+            let width = (part.clamp(0.0, 1.0) * 100.0).round();
+            format!(
+                "<div style=\"height:4px;margin-top:2px;width:{width}%;background:#4a7dff\"></div>"
+            )
+        };
+        let with_bars = |(index, cells): (usize, &Vec<String>)| {
+            let parts = self.bars.get(index);
+            let cells = cells.iter().enumerate().map(|(column, cell)| {
+                let part = parts.and_then(|parts| parts.get(column).copied().flatten());
+                let bar = part.map(bar).unwrap_or_default();
+                format!("<td style=\"{CELL}\">{}{bar}</td>", html(cell))
+            });
+            format!("<tr>{}</tr>", cells.collect::<String>())
+        };
+        let rows: String = self.rows.iter().enumerate().map(with_bars).collect();
         format!(
             "<table style=\"border-collapse:collapse;font-size:13px\">{}{rows}</table>",
             row("th", &self.headers)
@@ -106,6 +142,9 @@ impl Notice {
             text += &format!("\n\n{}\n{}\n", section.title, section.link);
             if let Some(warning) = &section.warning {
                 text += &format!("{warning}\n");
+            }
+            for line in &section.lines {
+                text += &format!("\n{line}");
             }
             if let Some(table) = &section.table {
                 text += &format!("\n{}\n", table.text());
@@ -171,11 +210,15 @@ impl Notice {
                 part += &format!("\n\n{}", escape(note));
             }
             if let Some(table) = &section.table {
+                let mut table = table.text();
+                if !section.lines.is_empty() {
+                    let lines = section.lines.join("\n").replace('`', " ");
+                    table = format!("{lines}\n\n{table}");
+                }
                 // Slack reads its three characters in code as well.
-                let table = match bold {
-                    "*" => slack_escape(&table.text()),
-                    _ => table.text(),
-                };
+                if bold == "*" {
+                    table = slack_escape(&table);
+                }
                 part += &format!("\n```\n{table}\n```");
             }
             // A table that is cut in the middle would not close.
@@ -226,6 +269,7 @@ mod tests {
                 vec!["<b>Chrome</b>".into(), "12".into()],
                 vec!["X".into(), "3".into()],
             ],
+            bars: vec![vec![None, Some(1.0)], vec![None, Some(0.25)]],
         };
         Notice {
             subject: "Views & more <!channel>".into(),
@@ -234,8 +278,7 @@ mod tests {
                 title: "Views".into(),
                 link: "https://a.example/1?a=1&b=2".into(),
                 table: Some(table),
-                note: None,
-                warning: None,
+                ..Section::default()
             }],
             link: ("Open".into(), "https://a.example".into()),
             footer: Some(("Unsubscribe".into(), "https://a.example/u".into())),
@@ -249,6 +292,7 @@ mod tests {
         let html = mail["html"].as_str().unwrap();
         assert!(html.contains("&lt;b&gt;Chrome&lt;/b&gt;") && !html.contains("<b>Chrome"));
         assert!(html.contains("href=\"https://a.example/1?a=1&amp;b=2\""));
+        assert!(html.contains("3<div style=\"height:4px;margin-top:2px;width:25%"));
         let text = mail["text"].as_str().unwrap();
         assert!(text.contains("Browser        Views\n<b>Chrome</b>  12\nX              3"));
         assert!(text.contains("Unsubscribe: https://a.example/u"));
