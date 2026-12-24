@@ -13,15 +13,16 @@ interface PopoverProps {
   open?: boolean
   onOpenChange?: (open: boolean) => void
   align?: 'start' | 'center' | 'end'
+  side?: 'top' | 'bottom' | 'left' | 'right'
 }
 
 /** Controls in a small floating panel. For a list of actions use `Menu`. */
-export function Popover({ trigger, label, children, open, onOpenChange, align = 'start' }: PopoverProps) {
+export function Popover({ trigger, label, children, open, onOpenChange, align = 'start', side = 'bottom' }: PopoverProps) {
   return (
     <Base.Root {...(open !== undefined && { open })} {...(onOpenChange && { onOpenChange })}>
       <Base.Trigger render={trigger} />
       <Base.Portal>
-        <Base.Positioner align={align} sideOffset={4} collisionPadding={8} className="z-50">
+        <Base.Positioner align={align} side={side} sideOffset={4} collisionPadding={8} className="z-50">
           <Base.Popup
             aria-label={label}
             className={cx(POPUP, 'max-h-(--available-height) max-w-(--available-width) overflow-y-auto')}

@@ -9,7 +9,7 @@ export function Badge({ tone, children }: { tone?: Tone; children: ReactNode }) 
   return (
     <span
       className={cx(
-        'inline-flex h-5 items-center rounded-sm px-1.5 text-xs font-medium whitespace-nowrap',
+        'inline-flex h-5 items-center rounded-sm px-1 text-[0.6875rem] font-medium whitespace-nowrap',
         tone ? TONES[tone] : 'bg-sunken text-muted',
       )}
     >

@@ -13,7 +13,8 @@ import { TextField } from './field'
 const BACKDROP =
   'fixed inset-0 z-40 bg-black/40 transition-opacity data-ending-style:opacity-0 data-starting-style:opacity-0'
 const PANEL =
-  'fixed top-1/2 left-1/2 z-40 flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-line bg-raised shadow-popup outline-none transition-opacity data-ending-style:opacity-0 data-starting-style:opacity-0'
+  // Near the top, so that it does not jump when its content grows. News at the bottom keep some room.
+  'fixed top-4 left-1/2 z-40 flex max-h-[calc(100dvh-5.75rem)] w-[calc(100vw-2rem)] -translate-x-1/2 flex-col rounded-lg border border-line bg-raised shadow-popup outline-none transition-[opacity,scale] data-ending-style:scale-85 data-ending-style:opacity-0 data-starting-style:scale-85 data-starting-style:opacity-0'
 
 interface DialogProps {
   open: boolean
@@ -28,7 +29,7 @@ interface DialogProps {
   closable?: boolean
 }
 
-const SIZES = { sm: 'max-w-sm', md: 'max-w-lg', lg: 'max-w-3xl' }
+const SIZES = { sm: 'max-w-md', md: 'max-w-lg', lg: 'max-w-3xl' }
 
 /** Is a dialog open that asks for an answer first? Shortcuts of the app wait for it. */
 export const isDialogOpen = () => document.querySelector('[data-dialog]') !== null
@@ -61,23 +62,23 @@ export function Dialog({
         <Base.Backdrop className={BACKDROP} />
         <Base.Popup data-dialog className={cx(PANEL, SIZES[size])}>
           {open && sticky && <StayHere />}
-          <div className="flex items-start gap-4 px-5 pt-4 pb-3">
+          <div className="mx-4 mt-4 flex items-start gap-4 border-b border-line pb-4">
             <div className="min-w-0 flex-1">
               <Base.Title className="text-lg font-semibold">{title}</Base.Title>
               {description && <Base.Description className="mt-1 text-muted">{description}</Base.Description>}
             </div>
             {closable && <Base.Close render={<IconButton label="Close" icon={<X size={16} aria-hidden />} />} />}
           </div>
-          <div className="min-h-0 overflow-y-auto px-5 pt-1 pb-5">{children}</div>
+          <div className="min-h-0 overflow-y-auto overscroll-contain p-4">{children}</div>
         </Base.Popup>
       </Base.Portal>
     </Base.Root>
   )
 }
 
-/** The buttons at the end of a dialog, main action last. */
+/** The buttons at the end of a dialog, below a line, main action last. */
 export function DialogActions({ children }: { children: ReactNode }) {
-  return <div className="mt-1 flex flex-wrap justify-end gap-2">{children}</div>
+  return <div className="mt-1 flex flex-wrap items-center justify-end gap-2 border-t border-line pt-4">{children}</div>
 }
 
 interface ConfirmDialogProps {
@@ -121,7 +122,7 @@ export function ConfirmDialog({
     >
       <AlertDialog.Portal>
         <AlertDialog.Backdrop className={BACKDROP} />
-        <AlertDialog.Popup data-dialog className={cx(PANEL, SIZES.sm, 'p-5')}>
+        <AlertDialog.Popup data-dialog className={cx(PANEL, SIZES.sm, 'p-4')}>
           <form
             onSubmit={(event) => {
               event.preventDefault()

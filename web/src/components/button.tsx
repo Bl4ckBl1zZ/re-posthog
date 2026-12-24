@@ -20,8 +20,8 @@ const VARIANTS: Record<ButtonVariant, string> = {
 function buttonClass(variant: ButtonVariant, size: ButtonSize, square = false) {
   return cx(
     'inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap transition-colors select-none disabled:opacity-50 aria-disabled:opacity-50',
-    size === 'sm' ? 'h-7 text-xs' : 'h-8 text-sm',
-    square ? (size === 'sm' ? 'w-7' : 'w-8') : size === 'sm' ? 'px-2' : 'px-3',
+    size === 'sm' ? 'h-6.5 text-xs' : 'h-8 text-sm',
+    square ? (size === 'sm' ? 'w-6.5' : 'w-8') : size === 'sm' ? 'px-2' : 'px-3',
     VARIANTS[variant],
   )
 }

@@ -87,7 +87,7 @@ function Bar({ teamId, groups, filters, onChange, match = 'AND', onMatch, eventN
         groups={groups}
         {...(eventNames && { eventNames })}
         trigger={
-          <Button size="sm" icon={<Plus size={14} aria-hidden />}>
+          <Button icon={<Plus size={14} aria-hidden />}>
             Filter
           </Button>
         }

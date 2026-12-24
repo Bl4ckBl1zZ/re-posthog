@@ -378,7 +378,7 @@ export function DataTable<Row>({
     onSortChange ??
     ((next: Sort) => {
       // Up, down, and then as it was. On a phone the order has a button of its own.
-      const isThird = ownSort?.column === next.column && ownSort.descending && !next.descending && !isPhone
+      const isThird = ownSort?.column === next.column && ownSort.descending && !next.descending && !isPhone && defaultSort?.column !== next.column
       setOwnSort(isThird ? defaultSort : next)
     })
 
