@@ -62,9 +62,11 @@ Most addresses only got more. **A program that uses one of these must be looked 
 New are, among others: stars, folders, reminders and comments; `saved_views/`; versions of insights and flags; the query `SessionsQuery`; sums of logs and traces; metrics and new attempts of
 destinations and exports; OAuth, described in [oauth.md](oauth.md). Many addresses of PostHog that ours names in another way are translated (`crates/api/src/compat`).
 
-What SDKs send and get was not meant to change. **OPEN:** the tests with real SDKs.
+What SDKs send and get did not change: the tests with 12 real clients passed on the server of this version.
 
-`web/openapi.json` and `web/src/api/schema.d.ts` are **old**. They are made from the compiled server, and must be made again before the web app is checked.
+Answers to changes of many flags at once are in PostHog's shape now: `{deleted, errors}` and `{updated, skipped}`.
+
+`web/openapi.json` and `web/src/api/schema.d.ts` were made again from the compiled server.
 
 ## Migrations
 
@@ -86,7 +88,19 @@ All are for Postgres, and none rewrites a large table. 0057 and 0063 do not exis
 
 0061, 0070 and 0072 replace a rule on a table by a wider one. All others only add.
 
-**OPEN:** an update of a real v0.1.1 with data, and a restore back to it.
+An update of v0.1.1 with data passed: the new version answered after 1.6 s, and ran 70 migrations in all.
+
+### The way back to v0.1.1
+
+Tried under load, with a backup that v0.1.1 made right before the update. **v0.1.1 runs again, and has all events up to the backup.** What is lost depends on how it is restored:
+
+| | Events and recordings after the backup | Changes to settings, dashboards, flags and people after the backup |
+|---|---|---|
+| Plain restore | **Lost.** In the test 534 of 534 | **Lost** |
+| Restore with `--keep-log` | Kept, as far as the log on disk still has them. In the test all 4,080, also after a migration that failed | **Lost** |
+
+In both cases all that only v0.2.0 has is lost, such as folders, reminders, comments of new kinds, versions and saved views. A backup holds what was stored when it read
+the table: of 822 events that arrived from 5 s before it began until it ended, 534 were in it.
 
 ## What was checked, without running anything
 

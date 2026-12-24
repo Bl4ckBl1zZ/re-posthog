@@ -3,7 +3,7 @@
 All 1405 tools of PostHog's own MCP server at commit `91bf421c3992`, against our API, and whether our own
 `/mcp` has a tool of the same name. How our server works is in [ai.md](../ai.md).
 
-**Nothing here was run yet.** The table comes from comparing each address in the source of the tools with
+The table comes from comparing each address in the source of the tools with
 the addresses in the source of our crates and with the translations in `crates/api/src/compat`.
 `tools/test/posthog-mcp.ts` calls the tools that only read, and its report counts more than this table.
 

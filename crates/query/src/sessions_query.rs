@@ -54,7 +54,8 @@ pub(crate) struct Plan {
     /// Places in the row, and what belongs there.
     later: Vec<(usize, &'static str)>,
     /// If the rows come in no order, since what they are sorted by comes later: the place of it in
-    /// the row, and whether the largest is first.
+    /// the row, and whether the largest is first. The number of the session is after it, which is
+    /// the order of sessions with the same value.
     pub sorted_by: Option<(usize, bool)>,
 }
 
@@ -77,6 +78,11 @@ fn from_events(expr: &Expr) -> Result<Option<Expr>> {
         Ok(())
     })?;
     Ok((is_known && !has_others).then_some(expr))
+}
+
+/// A session as a number. Millions of ids as text would need most of the memory of a query.
+fn number_of(id: &'static str) -> Expr {
+    call("cityHash64", [field([id])])
 }
 
 /// For sorting: numbers, or text.
@@ -205,14 +211,14 @@ impl SessionsQuery {
             after.into_iter().chain([before])
         };
         if !of_events.is_empty() {
-            let mut with = crate::hogql::build::select([field(["$session_id"])])
+            let mut with = crate::hogql::build::select([number_of("$session_id")])
                 .distinct()
                 .from("events");
             for condition in within("timestamp").chain(of_events) {
                 with = with.filter(condition);
             }
             let with = Expr::from(with.build());
-            filters.push(compare(CompareOp::In, field(["session_id"]), with));
+            filters.push(compare(CompareOp::In, number_of("session_id"), with));
         }
         filters.extend(within("$start_timestamp"));
 
@@ -235,34 +241,34 @@ impl SessionsQuery {
             .partition(|filter| !has_aggregate(filter));
         // Sessions that start later have no event before.
         let by_events = || {
-            let query = crate::hogql::build::select([field(["$session_id"])]).from("events");
+            let query = crate::hogql::build::select([number_of("$session_id")]).from("events");
             let query = since("timestamp")
                 .into_iter()
                 .fold(query, |query, since| query.filter(since));
-            query.group_by([field(["$session_id"])])
+            query.group_by([number_of("$session_id")])
         };
         for condition in &mut conditions {
             if let Some(of_events) = from_events(condition)? {
                 let found = Expr::from(by_events().having(of_events).build());
-                *condition = compare(CompareOp::In, field(["session_id"]), found);
+                *condition = compare(CompareOp::In, number_of("session_id"), found);
             }
         }
         let mut offset = self.offset.unwrap_or(0);
         if let Some((_, code, descending)) = ranked {
-            let mut among = crate::hogql::build::select([field(["session_id"])]).from("sessions");
+            let mut among = crate::hogql::build::select([number_of("session_id")]).from("sessions");
             for condition in conditions {
                 among = among.filter(condition);
             }
             let among = Expr::from(among.build());
             let order = if descending { Order::Desc } else { Order::Asc };
             let first = by_events()
-                .filter(compare(CompareOp::In, field(["$session_id"]), among))
+                .filter(compare(CompareOp::In, number_of("$session_id"), among))
                 .order_by(unplaced(parse_expr(code)?)?, order)
-                .order_by(field(["$session_id"]), order)
+                .order_by(number_of("$session_id"), order)
                 .limit(limit + 1)
                 .offset(offset);
             let first = Expr::from(first.build());
-            conditions = vec![compare(CompareOp::In, field(["session_id"]), first)];
+            conditions = vec![compare(CompareOp::In, number_of("session_id"), first)];
             conditions.extend(within("$start_timestamp"));
             order_by.clear();
             offset = 0;
@@ -278,6 +284,7 @@ impl SessionsQuery {
                 sorted_by = Some((select.len(), descending));
                 later.push((select.len(), name));
                 select.push(null());
+                select.push(number_of("session_id"));
             }
         }
         let mut query =
@@ -362,8 +369,11 @@ impl Plan {
         }
         if let Some((place, descending)) = self.sorted_by {
             rows.sort_by(|a, b| {
-                let order =
-                    order_of(&a[place], &b[place]).then_with(|| order_of(&a[width], &b[width]));
+                let number = |row: &[Value]| match row.get(place + 1) {
+                    Some(Value::String(text)) => text.parse().ok(),
+                    number => number.and_then(Value::as_u64),
+                };
+                let order = order_of(&a[place], &b[place]).then_with(|| number(a).cmp(&number(b)));
                 if descending { order.reverse() } else { order }
             });
         }
@@ -426,10 +436,23 @@ mod tests {
             later: vec![(4, "$pageview_count")],
             sorted_by: Some((4, descending)),
         };
-        let row = |id: &str| vec![json!(id), json!(id), json!("x"), json!("y"), Value::Null];
+        let row = |id: &str, number: Value| {
+            vec![
+                json!(id),
+                json!(id),
+                json!("x"),
+                json!("y"),
+                Value::Null,
+                number,
+            ]
+        };
         let found = || [("a", 3), ("b", 12), ("c", 3)].map(|(id, n)| vec![json!(id), json!(n)]);
         for (descending, expected) in [(true, ["b", "c", "a"]), (false, ["a", "c", "b"])] {
-            let mut rows = vec![row("a"), row("b"), row("c")];
+            let numbers = [json!(9), json!("7"), json!("10")];
+            let mut rows = vec![];
+            for (id, number) in ["a", "b", "c"].into_iter().zip(numbers) {
+                rows.push(row(id, number));
+            }
             plan(descending).fill(&mut rows, found().to_vec());
             assert_eq!(rows, expected.map(|id| [json!(id)]));
         }
