@@ -69,7 +69,9 @@ RUN find crates -type f -exec touch {} + \
     && mkdir -p /out/data /out/etc/ssl/certs \
     && cp "target/$(xx-cargo --print-target-triple)/release/analytics" /out/ \
     && cp /etc/ssl/certs/ca-certificates.crt /out/etc/ssl/certs/ \
-    && chown 65532:65532 /out/data
+    && chown 65532:65532 /out/data \
+    # Or the cache of GitHub gets it with each build, and has no room for what is used again.
+    && rm -rf target
 
 FROM scratch
 COPY --from=build /out /
