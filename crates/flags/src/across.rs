@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use app_core::auth::Scope;
 use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::TeamId;
@@ -190,4 +191,43 @@ pub async fn dependents(
     Record::find(&context.postgres, access.team.id, id).await?;
     let mut found = dependents_of(&context, access.team.id, &[id]).await?;
     Ok(Json(found.remove(&id).unwrap_or_default()))
+}
+
+/// An insight that filters by a flag, or shows its results side by side.
+#[derive(Debug, Serialize, sqlx::FromRow, ToSchema)]
+pub struct RelatedInsight {
+    short_id: String,
+    name: String,
+    description: String,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+/// The newest five saved insights that use this flag. Needs access to insights as well.
+#[utoipa::path(get, path = "/api/projects/{team_id}/feature_flags/{id}/related_insights",
+    operation_id = "listInsightsOfFeatureFlag", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = i64, Path)),
+    responses((status = 200, body = Vec<RelatedInsight>)))]
+pub async fn related_insights(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, i64)>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<RelatedInsight>>, ApiError> {
+    let access = access(&context, &headers, team, false).await?;
+    let insights = Scope::read("insight");
+    context.auth.team(&headers, TeamId(team), insights).await?;
+    let flag = Record::find(&context.postgres, access.team.id, id).await?;
+    // As a text of JSON, with its quotes: `a` is not in `ab`.
+    let property = serde_json::to_string(&format!("$feature/{}", flag.key));
+    let property = property.map_err(ApiError::internal)?;
+    let found = sqlx::query_as(
+        "SELECT short_id, name, description, created_at, updated_at FROM insights \
+         WHERE team_id = $1 AND deleted_at IS NULL AND saved \
+         AND strpos(query::text, $2) > 0 ORDER BY created_at DESC, id DESC LIMIT 5",
+    )
+    .bind(access.team.id)
+    .bind(property)
+    .fetch_all(&context.postgres)
+    .await?;
+    Ok(Json(found))
 }

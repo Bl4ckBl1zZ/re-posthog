@@ -421,6 +421,7 @@ async fn access() {
         ("POST", api.path(&format!("{one}/copy")), true),
         ("POST", api.path(&format!("{one}/restore_version")), true),
         ("GET", api.path(&format!("{one}/dependent_flags")), false),
+        ("GET", api.path(&format!("{one}/related_insights")), false),
         ("GET", api.path("/matching_ids"), false),
         ("GET", api.path("/across_projects?keys=%5B%22a%22%5D"), false),
         ("POST", api.path("/bulk_update_tags"), true),
@@ -460,6 +461,7 @@ async fn access() {
         ("PATCH", ""),
         ("GET", "/activity"),
         ("GET", "/dependent_flags"),
+        ("GET", "/related_insights"),
         ("POST", "/restore_version"),
         ("POST", "/copy"),
         ("POST", "/test_evaluation"),
@@ -1705,10 +1707,37 @@ async fn early_access_features() {
     assert_eq!(call("DELETE", &path, Value::Null).await.0, 204);
     assert_eq!(call("GET", &path, Value::Null).await.0, 404);
     assert_eq!(sdk("&stage=general-availability").await, json!([]));
+
+    // It can come back, as long as its flag is there.
+    let back = format!("{path}/restore/");
+    let (status, _) = api
+        .send(Some(&api.auth()), "POST", &format!("{foreign}/restore/"), "")
+        .await;
+    assert_eq!(status, 404);
+    let (status, restored) = call("POST", &back, Value::Null).await;
+    assert_eq!((status, &restored["id"]), (200, &json!(id)), "{restored}");
+    assert_eq!(restored["payload"], json!({"b": 2}));
+    assert_eq!(call("POST", &back, Value::Null).await.0, 404);
+    assert_eq!(call("DELETE", &path, Value::Null).await.0, 204);
     assert_eq!(
         api.patch(&flag, json!({"deleted": true})).await["deleted"],
         true
     );
+    let (status, answer) = call("POST", &back, Value::Null).await;
+    assert_eq!(status, 400, "{answer}");
+
+    // Those who joined lose it and get it back.
+    let (_, feature) = call("POST", "/", json!({"name": "Short cart", "stage": "beta"})).await;
+    let path = format!("/{}", feature["id"].as_str().unwrap());
+    api.person("early", json!({"$feature_enrollment/short-cart": true}))
+        .await;
+    let has = async || api.evaluate(&api.team, "early").await["short-cart"]["enabled"] == true;
+    assert!(has().await);
+    assert_eq!(call("DELETE", &path, Value::Null).await.0, 204);
+    assert!(!has().await);
+    let (status, _) = call("POST", &format!("{path}/restore/"), Value::Null).await;
+    assert_eq!(status, 200);
+    assert!(has().await);
 }
 
 #[tokio::test]
@@ -2012,4 +2041,34 @@ async fn a_test_in_the_past() {
     for time in [now - day * 5, now + day] {
         api.refused("POST", &test, at(time)).await;
     }
+}
+
+#[tokio::test]
+async fn insights_that_use_a_flag() {
+    let api = Api::start().await;
+    let flag = api
+        .create(json!({"key": "a", "filters": everybody()}))
+        .await;
+    for (short_id, property, saved) in [
+        ("uses", "$feature/a", true),
+        ("other", "$feature/ab", true),
+        ("once", "$feature/a", false),
+    ] {
+        let query = json!({"kind": "TrendsQuery", "breakdownFilter": {"breakdown": property}});
+        sqlx::query(
+            "INSERT INTO insights (team_id, short_id, name, query, saved) \
+             VALUES ($1, $2, $2, $3, $4)",
+        )
+        .bind(api.team.id)
+        .bind(short_id)
+        .bind(query)
+        .bind(saved)
+        .execute(&api.context.postgres)
+        .await
+        .unwrap();
+    }
+    let path = format!("/{}/related_insights", flag["id"]);
+    let found = api.get(&path).await;
+    assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
+    assert_eq!(found[0]["short_id"], "uses");
 }

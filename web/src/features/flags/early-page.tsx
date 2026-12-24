@@ -1,91 +1,77 @@
-import { useQueryClient } from '@tanstack/react-query'
-import { getRouteApi, Link, linkOptions } from '@tanstack/react-router'
-import { Plus, Rocket, Trash2 } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
+import { getRouteApi, Link, linkOptions, useNavigate } from '@tanstack/react-router'
+import { Plus, Rocket } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
-import { useMutation } from '@/api/mutation'
 import { usePages } from '@/api/pages'
 import { useTeamId } from '@/app/session'
-import { Badge } from '@/components/badge'
-import { Button } from '@/components/button'
-import { CodeBlock } from '@/components/code-block'
-import { Combobox } from '@/components/combobox'
-import { ConfirmDialog, Dialog, DialogActions } from '@/components/dialog'
-import { Field, Input, TextArea, TextField } from '@/components/field'
-import { Form } from '@/components/form'
-import { PageHeader, Panel } from '@/components/page'
-import { useFlagChoices } from '@/components/property-filter/api'
-import { Select } from '@/components/select'
-import { SidePanel } from '@/components/side-panel'
+import { LinkButton } from '@/components/button'
+import { Input } from '@/components/field'
+import { Panel } from '@/components/page'
+import { SceneHeader } from '@/components/scene'
 import { EmptyState } from '@/components/states'
-import { Checkbox } from '@/components/switch'
 import { DataTable } from '@/components/table'
 import { TimeAgo } from '@/components/time'
-import { toast } from '@/components/toast'
+import { Tooltip } from '@/components/tooltip'
+import { countsQuery } from '@/features/surveys/api'
+import { formatNumber } from '@/lib/format'
+import { useListMemory } from '@/lib/list-memory'
+import { useShortcut } from '@/lib/shortcuts'
 import { useSettled } from '@/lib/use-settled'
 
-import {
-  createEarly,
-  deleteEarly,
-  type EarlyAccessFeature,
-  type EarlyAccessInput,
-  earlyKey,
-  earlyPath,
-  flagsKey,
-  type Stage,
-  updateEarly,
-} from './api'
+import { type EarlyAccessFeature, earlyKey, earlyPath, type Stage } from './api'
+import { AssigneeSelect } from './assignee'
+import { StageTag, useEarlyChange } from './early-parts'
 
 const route = getRouteApi('/signed-in/project/$teamId/early_access_features')
 
-const STAGES: { value: Stage; label: string; description: string }[] = [
-  { value: 'draft', label: 'Draft', description: 'Nobody sees it yet' },
-  { value: 'concept', label: 'Concept', description: 'People can show interest, but do not get it' },
-  { value: 'alpha', label: 'Alpha', description: 'People who join get it' },
-  { value: 'beta', label: 'Beta', description: 'People who join get it' },
-  { value: 'general-availability', label: 'Released', description: 'People who joined keep it' },
-  { value: 'archived', label: 'Archived', description: 'Nobody gets it by joining any more' },
-]
-const labelOf = (stage: Stage) => STAGES.find(({ value }) => value === stage)?.label ?? stage
+const ORDER: Record<Stage, number> = { draft: 0, concept: 1, alpha: 2, beta: 3, 'general-availability': 4, archived: 5 }
 
-const SNIPPET = `// What people can join
-posthog.getEarlyAccessFeatures((features) => {
-  // name, description, flagKey, documentationUrl
-}, true, ['concept', 'beta'])
-
-// Join or leave
-posthog.updateEarlyAccessFeatureEnrollment('flag-key', true)`
+/** The survey that collects who waits for the feature, as the payload names it. */
+const waitlistOf = ({ payload }: EarlyAccessFeature): string | null => (typeof payload['survey_id'] === 'string' ? payload['survey_id'] : null)
 
 export function EarlyAccessPage() {
   const teamId = useTeamId()
   const search = route.useSearch()
   const navigate = route.useNavigate()
-  const [creating, setCreating] = useState(false)
+  const goto = useNavigate()
   const [text, setText] = useState(search.search ?? '')
   const settled = useSettled(text.trim())
   useEffect(() => {
     void navigate({ search: (before) => ({ ...before, search: settled === '' ? undefined : settled }), replace: true })
   }, [settled, navigate])
+  useListMemory({ key: 'early-access', search, navigate, keep: ['search'] })
+  useShortcut('mod+n', 'New early access feature', () => void goto({ to: '/project/$teamId/early_access_features/new', params: { teamId } }), {
+    group: 'Early access features',
+  })
   const query = { search: search.search }
   const features = usePages<EarlyAccessFeature>([...earlyKey(teamId), query], earlyPath(teamId), query)
-  const open = features.rows?.find(({ id }) => id === search.feature)
-  const close = () => void navigate({ search: (before) => ({ ...before, feature: undefined }) })
+  const hasWaitlists = (features.rows ?? []).some((feature) => waitlistOf(feature) !== null)
+  const counts = useQuery({ ...countsQuery(teamId), enabled: hasWaitlists })
+  const assign = useEarlyChange('Assignee changed')
+  const create = (
+    <LinkButton variant="primary" icon={<Plus size={14} aria-hidden />} to="/project/$teamId/early_access_features/new" params={{ teamId }}>
+      New feature
+    </LinkButton>
+  )
   return (
     <>
-      <PageHeader
-        title="Early access"
-        description="Let people try features before everybody has them. They join and leave by themselves."
-        actions={
-          <Button variant="primary" icon={<Plus size={14} aria-hidden />} onClick={() => setCreating(true)}>
-            New feature
-          </Button>
-        }
+      <SceneHeader
+        name="Early access features"
+        description="Allow your users to individually enable or disable features that are in public beta."
+        actions={create}
       />
-      <div className="flex flex-col gap-5">
+      <div className="flex flex-col gap-3">
+        <div role="search" className="w-full max-w-72">
+          <Input
+            type="search"
+            aria-label="Search early access features"
+            placeholder="Search early access features..."
+            value={text}
+            onValueChange={setText}
+          />
+        </div>
         <Panel flush>
-          <div className="border-b border-line p-3" role="search">
-            <Input type="search" aria-label="Search features" placeholder="Search by name" value={text} onValueChange={setText} />
-          </div>
           <DataTable
             label="Early access features"
             rows={features.rows}
@@ -93,224 +79,92 @@ export function EarlyAccessPage() {
             error={features.error}
             onRetry={features.refetch}
             more={features.more}
-            selectedKey={search.feature ?? null}
             rowLink={({ id }) =>
-              linkOptions({
-                to: '/project/$teamId/early_access_features',
-                params: { teamId },
-                search: { ...search, feature: id },
-              })
+              linkOptions({ to: '/project/$teamId/early_access_features/$featureId', params: { teamId, featureId: id }, search: {} })
             }
             empty={
-              <EmptyState icon={<Rocket size={20} aria-hidden />} title={search.search ? 'No feature fits' : 'No early access features yet'}>
-                {!search.search && 'Make one, and show people in your app what they can join.'}
-              </EmptyState>
+              search.search ? (
+                <p className="px-4 py-6 text-muted">No early access features match your search</p>
+              ) : (
+                <EmptyState icon={<Rocket size={20} aria-hidden />} title="Create your first early access feature" action={create}>
+                  Let people try features before everybody has them. They join and leave by themselves.
+                </EmptyState>
+              )
             }
             columns={[
-              { id: 'name', header: 'Feature', cell: ({ name }) => <span className="font-medium">{name}</span> },
               {
-                id: 'stage',
-                header: 'Stage',
-                cell: ({ stage }) => (
-                  <Badge {...(stage === 'alpha' || stage === 'beta' ? { tone: 'info' as const } : stage === 'general-availability' && { tone: 'success' as const })}>
-                    {labelOf(stage)}
-                  </Badge>
+                id: 'name',
+                header: 'Name',
+                sortValue: ({ name }) => name.toLowerCase(),
+                cell: ({ name, description }) => (
+                  <span className="flex flex-col">
+                    <span className="font-medium">{name}</span>
+                    {description && <span className="line-clamp-2 text-xs font-normal text-muted">{description}</span>}
+                  </span>
+                ),
+              },
+              { id: 'stage', header: 'Stage', sortValue: ({ stage }) => ORDER[stage], cell: ({ stage }) => <StageTag stage={stage} /> },
+              {
+                id: 'waitlist',
+                header: 'Waitlist',
+                belowOnPhone: true,
+                sortValue: (feature) => {
+                  const survey = waitlistOf(feature)
+                  return survey === null ? -1 : (counts.data?.[survey] ?? 0)
+                },
+                cell: (feature) => {
+                  const survey = waitlistOf(feature)
+                  if (survey === null || !counts.data) {
+                    return (
+                      <Tooltip content={survey === null ? 'No survey collects a waitlist for this feature' : 'The sign-ups are loading'}>
+                        <span tabIndex={0} className="text-muted">
+                          –
+                        </span>
+                      </Tooltip>
+                    )
+                  }
+                  const count = counts.data[survey] ?? 0
+                  return (
+                    <Link
+                      className="relative z-1 text-accent underline"
+                      to="/project/$teamId/surveys/$surveyId"
+                      params={{ teamId, surveyId: survey }}
+                      search={{}}
+                      aria-label={`${count} waitlist signups for ${feature.name}`}
+                    >
+                      {formatNumber(count)}
+                    </Link>
+                  )
+                },
+              },
+              {
+                id: 'assignee',
+                header: 'Assignee',
+                belowOnPhone: true,
+                cell: (feature) => (
+                  // Above the link of the row.
+                  <span className="relative z-1 inline-block">
+                    <AssigneeSelect
+                      inline
+                      label={`Assignee of ${feature.name}`}
+                      value={feature.assignee?.id ?? null}
+                      disabled={assign.isPending}
+                      onChange={(id) => assign.mutate({ id: feature.id, change: { assignee: id === null ? null : { type: 'user', id } } })}
+                    />
+                  </span>
                 ),
               },
               {
-                id: 'flag',
-                header: 'Flag',
+                id: 'created',
+                header: 'Created',
                 belowOnPhone: true,
-                cell: ({ feature_flag: flag }) => (flag ? <FlagLink teamId={teamId} flag={flag} /> : '–'),
+                sortValue: (feature) => feature.created_at,
+                cell: (feature) => <TimeAgo value={feature.created_at} />,
               },
-              { id: 'created', header: 'Created', belowOnPhone: true, cell: (feature) => <TimeAgo value={feature.created_at} /> },
             ]}
           />
         </Panel>
-        <Panel title="In your app" description="The JavaScript SDK lists the features and remembers who joined.">
-          <CodeBlock code={SNIPPET} label="JavaScript code" />
-        </Panel>
       </div>
-      <SidePanel open={open !== undefined} onClose={close} title={open?.name ?? ''} contentKey={open?.id ?? ''}>
-        {open && <FeatureDetails feature={open} onDeleted={close} />}
-      </SidePanel>
-      {creating && <NewFeature onClose={() => setCreating(false)} />}
     </>
-  )
-}
-
-function FlagLink({ teamId, flag }: { teamId: number; flag: { id: number; key: string } }) {
-  return (
-    <Link
-      className="font-mono text-xs text-accent underline wrap-anywhere"
-      to="/project/$teamId/feature_flags/$flagId"
-      params={{ teamId, flagId: String(flag.id) }}
-      search={{}}
-    >
-      {flag.key}
-    </Link>
-  )
-}
-
-/** Features and flags show each other. */
-function useRefresh() {
-  const teamId = useTeamId()
-  const queryClient = useQueryClient()
-  return () =>
-    Promise.all([
-      queryClient.invalidateQueries({ queryKey: earlyKey(teamId) }),
-      queryClient.invalidateQueries({ queryKey: flagsKey(teamId) }),
-    ])
-}
-
-type Texts = Required<Pick<EarlyAccessFeature, 'name' | 'description' | 'documentation_url' | 'image_url'>>
-
-function TextFields({ feature }: { feature?: EarlyAccessFeature }) {
-  return (
-    <>
-      <TextField label="Name" name="name" required maxLength={200} autoComplete="off" defaultValue={feature?.name ?? ''} />
-      <Field label="Description" name="description" hint="People see it when they decide whether to join.">
-        <TextArea rows={3} defaultValue={feature?.description ?? ''} />
-      </Field>
-      <TextField label="Documentation" name="documentation_url" type="url" placeholder="https://" defaultValue={feature?.documentation_url ?? ''} />
-      <TextField label="Picture" name="image_url" type="url" placeholder="https://" defaultValue={feature?.image_url ?? ''} />
-    </>
-  )
-}
-
-function NewFeature({ onClose }: { onClose: () => void }) {
-  const teamId = useTeamId()
-  const refresh = useRefresh()
-  const [stage, setStage] = useState<Stage>('draft')
-  const [flag, setFlag] = useState<string | null>(null)
-  const [search, setSearch] = useState('')
-  const flags = useFlagChoices(teamId, useSettled(search.trim()))
-  const create = useMutation({
-    mutationFn: (body: EarlyAccessInput) => createEarly(teamId, body),
-    onSuccess: async () => {
-      await refresh()
-      toast.success('Feature created')
-      onClose()
-    },
-  })
-  return (
-    <Dialog open onOpenChange={(open) => !open && onClose()} title="New early access feature">
-      <Form<Texts>
-        error={create.error}
-        onSubmit={({ name, description, documentation_url, image_url }) =>
-          create.mutate({
-            name,
-            description,
-            documentation_url,
-            image_url,
-            stage,
-            ...(flag !== null && { feature_flag_id: Number(flag) }),
-          })
-        }
-      >
-        <TextFields />
-        <Field label="Stage">
-          <Select options={STAGES} value={stage} onChange={setStage} />
-        </Field>
-        <Field label="Feature flag" hint="Without one, a new flag is made with a key from the name.">
-          <Combobox
-            aria-label="Feature flag"
-            placeholder="Make a new flag"
-            options={(flags.data ?? []).map(({ id, key }) => ({ value: String(id), label: key }))}
-            value={flag}
-            onChange={setFlag}
-            onSearch={setSearch}
-            loading={flags.isPending}
-          />
-        </Field>
-        {flag !== null && (
-          <div>
-            <Button size="sm" variant="ghost" onClick={() => setFlag(null)}>
-              Make a new flag instead
-            </Button>
-          </div>
-        )}
-        <DialogActions>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary" loading={create.isPending}>
-            Create feature
-          </Button>
-        </DialogActions>
-      </Form>
-    </Dialog>
-  )
-}
-
-function FeatureDetails({ feature, onDeleted }: { feature: EarlyAccessFeature; onDeleted: () => void }) {
-  const teamId = useTeamId()
-  const refresh = useRefresh()
-  const [stage, setStage] = useState(feature.stage)
-  const [toAll, setToAll] = useState(false)
-  const [deleting, setDeleting] = useState(false)
-  const isRelease = stage === 'general-availability' && feature.stage !== stage
-  const save = useMutation({
-    mutationFn: (body: EarlyAccessInput) => updateEarly(teamId, feature.id, body),
-    onSuccess: async () => {
-      await refresh()
-      toast.success('Feature saved')
-    },
-  })
-  const remove = useMutation({
-    mutationFn: () => deleteEarly(teamId, feature.id),
-    onSuccess: async () => {
-      setDeleting(false)
-      onDeleted()
-      await refresh()
-      toast.success('Feature deleted')
-    },
-  })
-  return (
-    <div className="flex flex-col gap-4">
-      {feature.feature_flag && (
-        <p>
-          Flag: <FlagLink teamId={teamId} flag={feature.feature_flag} />
-          {!feature.feature_flag.active && ' (off, so nobody gets the feature)'}
-        </p>
-      )}
-      <Form<Texts>
-        error={save.error}
-        onSubmit={({ name, description, documentation_url, image_url }) =>
-          save.mutate({
-            name,
-            description,
-            documentation_url,
-            image_url,
-            ...(stage !== feature.stage && { stage, rollout_to_all: isRelease && toAll }),
-          })
-        }
-      >
-        <TextFields feature={feature} />
-        <Field label="Stage">
-          <Select options={STAGES} value={stage} onChange={setStage} />
-        </Field>
-        {isRelease && (
-          <Checkbox label="Release it to everybody" hint="Replaces the conditions of the flag." checked={toAll} onChange={setToAll} />
-        )}
-        <DialogActions>
-          <Button variant="danger" icon={<Trash2 size={14} aria-hidden />} onClick={() => setDeleting(true)}>
-            Delete
-          </Button>
-          <Button type="submit" variant="primary" loading={save.isPending}>
-            Save
-          </Button>
-        </DialogActions>
-      </Form>
-      <ConfirmDialog
-        open={deleting}
-        onOpenChange={setDeleting}
-        title={`Delete ${feature.name}?`}
-        confirmLabel="Delete feature"
-        pending={remove.isPending}
-        error={remove.error}
-        onConfirm={() => remove.mutate()}
-      >
-        People who joined lose the feature, unless a condition of the flag fits them. The flag itself stays.
-      </ConfirmDialog>
-    </div>
   )
 }

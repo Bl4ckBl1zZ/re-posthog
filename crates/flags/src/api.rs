@@ -55,6 +55,7 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(copy),
         routes!(versions::restore),
         routes!(across::dependents),
+        routes!(across::related_insights),
         routes!(activity),
         routes!(all_activity),
         routes!(people::user_blast_radius),
@@ -64,6 +65,7 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(schedule::get, schedule::update, schedule::delete),
         routes!(early::list, early::create),
         routes!(early::get, early::update, early::delete),
+        routes!(early::restore),
     ] {
         router = with_slash(router, endpoints);
     }

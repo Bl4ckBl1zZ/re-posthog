@@ -12,3 +12,16 @@ CREATE TABLE feature_flag_versions (
 -- Who looks after an early access feature.
 ALTER TABLE early_access_features
     ADD COLUMN assignee_id bigint REFERENCES users ON DELETE SET NULL;
+
+-- Deleted early access features, so that a deletion can be undone. Apart from the others, so
+-- that nothing that reads those has to know about it.
+CREATE TABLE early_access_features_deleted (
+    id uuid PRIMARY KEY,
+    team_id bigint NOT NULL REFERENCES teams ON DELETE CASCADE,
+    -- The whole row.
+    feature jsonb NOT NULL,
+    -- Whether the flag was on for those who joined.
+    enrolled boolean NOT NULL,
+    deleted_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX early_access_features_deleted_team ON early_access_features_deleted (team_id);

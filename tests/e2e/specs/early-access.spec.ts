@@ -37,15 +37,14 @@ test("people join a feature, leave it, and get it when it is released", async ({
   };
 
   await page.goto(`/project/${data.team.id}/early_access_features`);
-  await page.getByRole("button", { name: "New feature" }).click();
-  const dialog = page.getByRole("dialog", { name: "New early access feature" });
-  await dialog.getByLabel("Name", { exact: true }).fill("Dark mode");
-  await dialog.getByLabel("Description").fill("Easier on the eyes.");
-  await dialog.getByLabel("Stage").click();
-  await page.getByRole("option", { name: /^Beta/ }).click();
-  await dialog.getByRole("button", { name: "Create feature" }).click();
-  await expect(dialog).toBeHidden();
-  await expect(page.getByRole("table", { name: "Early access features" }).getByRole("link", { name: "dark-mode", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "New feature" }).click();
+  await page.getByLabel("Name", { exact: true }).fill("Dark mode");
+  await page.getByLabel("Description").fill("Easier on the eyes.");
+  await page.getByRole("button", { name: "Save as draft" }).click();
+  await expect(page.getByRole("link", { name: "dark-mode", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Release" }).click();
+  await page.getByRole("menuitem", { name: /^Beta/ }).click();
+  await expect(page.getByText(/enabled for wider testing/)).toBeVisible();
 
   const [ann, bob] = [await enter(contexts[0], "ann"), await enter(contexts[1], "bob")];
   await expect.poll(() => features(ann), SOON).toMatchObject([{ name: "Dark mode", flagKey: "dark-mode", stage: "beta" }]);
@@ -59,14 +58,17 @@ test("people join a feature, leave it, and get it when it is released", async ({
   await join(ann, false);
   await expect.poll(() => has("ann"), SOON).toBe(false);
 
-  await page.getByRole("link", { name: "Dark mode", exact: true }).click();
-  const panel = page.getByRole("dialog", { name: "Dark mode" });
-  await panel.getByLabel("Stage").click();
-  await page.getByRole("option", { name: /^Released/ }).click();
-  await panel.getByRole("checkbox", { name: /Release it to everybody/ }).check();
+  await page.reload();
+  await expect(page.getByRole("tab", { name: "Opted-Out Users (1)" })).toBeVisible(SOON);
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByRole("combobox", { name: "Stage of the feature" }).click();
+  await page.getByRole("option", { name: "General availability" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  const question = page.getByRole("dialog", { name: "Promote to general availability?" });
+  await question.getByRole("checkbox", { name: /Roll out to all users/ }).check();
   await shot("early-access");
-  await panel.getByRole("button", { name: "Save" }).click();
-  await expect(page.getByText("Feature saved")).toBeVisible();
+  await question.getByRole("button", { name: "Promote to GA" }).click();
+  await expect(page.getByText(/can no longer be edited/)).toBeVisible();
   await expect.poll(() => has("bob"), SOON).toBe(true);
   await expect.poll(() => features(bob), SOON).toEqual([]);
   await Promise.all(contexts.map((context) => context.close()));

@@ -510,7 +510,7 @@ pub async fn update(
     Ok(Json(after))
 }
 
-/// Deletes an early access feature. Its flag stays, without those who joined.
+/// Deletes an early access feature. Its flag stays, without those who joined. It can be restored.
 #[utoipa::path(delete, path = "/api/projects/{team_id}/early_access_feature/{id}",
     operation_id = "deleteEarlyAccessFeature", tag = TAG,
     params(("team_id" = i64, Path), ("id" = Uuid, Path)),
@@ -530,6 +530,13 @@ pub async fn delete(
     let mut transaction = context.postgres.begin().await?;
     let db = &mut *transaction;
     let feature = find(db, team.id, id).await?;
+    let kept = "INSERT INTO early_access_features_deleted (id, team_id, feature, enrolled) \
+                SELECT e.id, e.team_id, to_jsonb(e), \
+                    coalesce(f.filters->'feature_enrollment' = 'true'::jsonb, false) \
+                FROM early_access_features e LEFT JOIN feature_flags f ON f.id = e.flag_id \
+                WHERE e.team_id = $1 AND e.id = $2";
+    let kept = sqlx::query(kept).bind(team.id).bind(id);
+    kept.execute(&mut *db).await?;
     let deleted = "DELETE FROM early_access_features WHERE team_id = $1 AND id = $2";
     let deleted = sqlx::query(deleted).bind(team.id).bind(id);
     deleted.execute(&mut *db).await?;
@@ -540,6 +547,69 @@ pub async fn delete(
     transaction.commit().await?;
     store().changed(team.id);
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Brings back a deleted early access feature, and lets those who joined have it again.
+#[utoipa::path(post, path = "/api/projects/{team_id}/early_access_feature/{id}/restore",
+    operation_id = "restoreEarlyAccessFeature", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = Uuid, Path)),
+    responses((status = 200, body = EarlyAccessFeature)))]
+pub async fn restore(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Json<EarlyAccessFeature>, ApiError> {
+    let auth = &context.auth;
+    let access = auth
+        .team(&headers, TeamId(team), Scope::write(SCOPE))
+        .await?;
+    auth.team(&headers, TeamId(team), Scope::write(FLAG_SCOPE))
+        .await?;
+    let (team, user) = (&access.team, access.user_id);
+    let mut transaction = context.postgres.begin().await?;
+    let db = &mut *transaction;
+    let kept: Option<(Value, bool)> = sqlx::query_as(
+        "DELETE FROM early_access_features_deleted WHERE team_id = $1 AND id = $2 \
+         RETURNING feature, enrolled",
+    )
+    .bind(team.id)
+    .bind(id)
+    .fetch_optional(&mut *db)
+    .await?;
+    let (feature, enrolled) = kept.ok_or(ApiError::NotFound)?;
+    let flag = feature["flag_id"].as_i64();
+    if let Some(flag) = flag {
+        let refused = |detail: &str| Err(ApiError::invalid("feature_flag_id", detail));
+        match edit::lock_flag(db, team, flag).await {
+            Ok(flag) if flag.deleted => {
+                return refused("The feature flag of this feature is deleted. Restore it first.");
+            }
+            Ok(flag) if !flag.features.is_empty() => {
+                return refused("Its feature flag belongs to another early access feature now.");
+            }
+            Ok(_) => {}
+            Err(ApiError::NotFound) => return refused("Its feature flag is gone."),
+            Err(error) => return Err(error),
+        }
+    }
+    // Whoever made it or looked after it may be gone by now.
+    sqlx::query(
+        "INSERT INTO early_access_features SELECT f.* FROM jsonb_populate_record( \
+         NULL::early_access_features, $1 || jsonb_build_object( \
+         'created_by', (SELECT id FROM users WHERE id = ($1->>'created_by')::bigint), \
+         'assignee_id', (SELECT id FROM users WHERE id = ($1->>'assignee_id')::bigint))) f",
+    )
+    .bind(&feature)
+    .execute(&mut *db)
+    .await?;
+    if let Some(flag) = flag.filter(|_| enrolled) {
+        edit::update(db, &context, team, user, flag, enrollment(Some(true))).await?;
+    }
+    let restored = find(db, team.id, id).await?;
+    log(db, team, user, "restored", id, &restored.name).await?;
+    transaction.commit().await?;
+    store().changed(team.id);
+    Ok(Json(restored))
 }
 
 /// What SDKs show to those who can join.

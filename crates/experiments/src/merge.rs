@@ -166,6 +166,7 @@ pub fn merge(
         archived "archived" "archived",
         deleted "deleted" "deleted",
         tags "tags" "tags",
+        notify_user_ids "notify_user_ids" "notify_user_ids",
     );
     let known_flag = original["feature_flag"]["version"].as_i64();
     if change.feature_flag.is_some() && known_flag != Some(i64::from(flag_version)) {
