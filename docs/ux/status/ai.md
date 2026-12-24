@@ -59,6 +59,11 @@ second reader that `AGENTS.md` asks for. The first run of the compiler and of th
   `useSearchText`. All but the last are in lists with `useListMemory`; the list of AI now remembers its tab and search too, so the menu opens
   the tab that was open last. Invocations are a tab of one destination and are not remembered. The search in the gallery of kinds, in a trace
   and in choices of events is not in the address, so it stays as it was.
+- **mcp** (8e316799): "Connect an assistant" says that the address is enough. It has the address with a copy button, switches for this project,
+  read only and all tools, `features=` as a hint, steps for Claude, Claude Code, Cursor, Codex and ChatGPT, a link to "Connected apps", and
+  the API key as the second way. The steps are those of `mcp.md`, which nobody has tried in the clients. In commands the address has quotes,
+  as a shell reads `?` and `&` itself. The page is only true together with `ux/mcp`: without it there is no signing in, and "Connected
+  apps" leads nowhere.
 
 ## Pages compared with PostHog
 
@@ -119,6 +124,7 @@ back. The clean-up then removes them.
 ## Likely to break in the round
 
 **Compiler**
+- `ai/mcp-page.tsx` needs no code of `ux/mcp`, as its link is plain text. The branches have to be merged together all the same.
 - Everything from other lanes: `components/scene`, `back-link`, `bulk-bar`, `filter-bar`, `app-link`, `taxonomic-picker`, `lib/labels`,
   `lib/shortcuts`, `lib/list-memory`, `lib/search-text`, `lib/stored`, `SidePanel` with `xl` (parts, from ec14ddfe on), `app/star`, `app/folders` (shell), `features/persons/person-card` (people),
   `features/discussion` (settings), `features/insights/links`, `add-to-dashboard` (insights). This branch does not compile without them.

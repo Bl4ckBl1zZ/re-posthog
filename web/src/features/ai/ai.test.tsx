@@ -8,6 +8,7 @@ import type { TraceEvent } from './api'
 import { diffLines } from './diff'
 import { formatCost, formatSeconds } from './format'
 import { quoted, toolTrend, trend } from './insights'
+import { mcpAddress } from './mcp-page'
 import { withoutPictures } from './message-view'
 import { readMessages } from './messages'
 import { MISSING } from './missing'
@@ -314,8 +315,19 @@ test('creates a prompt', async () => {
 })
 
 test('tells how to connect an assistant', async () => {
-  renderApp('/project/1/ai/mcp')
+  const { user } = renderApp('/project/1/ai/mcp')
   expect((await screen.findAllByText(/\/mcp$/)).length).toBeGreaterThan(0)
+  await user.click(screen.getByRole('switch', { name: 'Start with this project' }))
+  await user.click(screen.getByRole('switch', { name: 'Read only' }))
+  await user.click(screen.getByRole('tab', { name: 'Codex' }))
+  const { origin } = window.location
+  expect((await screen.findByRole('region', { name: 'Command for Codex' })).textContent).toBe(
+    `codex mcp add analytics --url "${origin}/mcp?project_id=1&readonly=true"`,
+  )
+  expect(screen.getByRole('link', { name: 'Connected apps' }).getAttribute('href')).toBe('/project/1/settings/connected-apps')
+  // The key is the second way, with the same address.
+  expect(screen.getByRole('region', { name: 'Configuration file' }).textContent).toContain('project_id=1&readonly=true')
+  expect(mcpAddress('https://a.example', { project: null, readOnly: false, allTools: true })).toBe('https://a.example/mcp?tools=all')
 })
 
 test('leaves out test users if the project says so, until somebody wants to see them', async () => {
