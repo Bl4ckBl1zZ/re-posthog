@@ -13,8 +13,8 @@ An assistant that knows only the address `/mcp` lets its user sign in here and c
 
 ## Rules
 - **Who asks:** the address of a document with the metadata of the client (CIMD), or an id from `/oauth/register`.
-  Clients have no secret. A document is read only for someone who is signed in, never from a private network, without
-  redirects, up to 16 KB, and again after a day.
+  Clients have no secret. A document is read only for someone who is signed in, never from a private network (also not
+  with `ALLOW_PRIVATE_NETWORK`), without redirects, up to 16 KB, and again after a day.
 - **Where the answer goes:** exactly to a registered address. Only a program on the same computer may have another port.
   Allowed are `https://`, `http://` of this computer, schemes with a dot, and those in `APP_SCHEMES`.
 - **The page** shows the exact address and host, since a name can be made up. It is never shown in a frame, preselects

@@ -4,18 +4,18 @@ All 1405 tools of PostHog's own MCP server at commit `91bf421c3992`, against our
 `/mcp` has a tool of the same name. How our server works is in [ai.md](../ai.md).
 
 **Nothing here was run yet.** The table comes from comparing each address in the source of the tools with
-`web/openapi.json` and with the translations in `crates/api/src/compat`. `tools/test/posthog-mcp.ts` calls the tools
-that only read, and its report counts more than this table.
+the addresses in the source of our crates and with the translations in `crates/api/src/compat`.
+`tools/test/posthog-mcp.ts` calls the tools that only read, and its report counts more than this table.
 
 | State | Tools | |
 |---|---|---|
-| works | 217 | Every address that the tool asks was in our API before. Not all fields were compared |
-| fixed | 66 | At least one address is new, or is translated to ours |
-| no product | 1024 | We do not have the product. The answer is 404 with the code `product_not_available` and its name |
-| not here | 98 | We have the product, or nearly, but not this part of it. The answer is a plain 404 |
+| works | 232 | Every address that the tool asks is in our API. Not all fields were compared |
+| fixed | 103 | At least one address is translated to ours |
+| no product | 1035 | We do not have the product. The answer is 404 with the code `product_not_available` and its name |
+| not here | 35 | We have the product, or nearly, but not this part of it, and the table says why. The answer is a 404 |
 
 473 of the tools are behind a feature flag of PostHog's own, marked with \*. Their server does not show them without it.
-256 tools have the same name in our `/mcp`.
+315 tools have the same name in our `/mcp`.
 
 ## access control
 
@@ -132,7 +132,7 @@ that only read, and its report counts more than this table.
 | `annotation-retrieve` | works | yes | `GET …/annotations/{id}/` |
 | `annotations-list` | works | yes | `GET …/annotations/` |
 | `annotations-partial-update` | works | yes | `PATCH …/annotations/{id}/` |
-| `change-feed-list` | not here |  | `GET …/change_feed/` |
+| `change-feed-list` | fixed | yes | `GET …/change_feed/` |
 
 ## autoresearch
 
@@ -325,9 +325,9 @@ that only read, and its report counts more than this table.
 | Tool | State | In `/mcp` | Asks |
 |---|---|---|---|
 | `domains-list` | fixed |  | `GET …/domains/` |
-| `file-system-list` | not here |  | `GET …/file_system/` |
-| `file-system-most-viewed-list` | not here |  | `GET …/file_system/most_viewed/` |
-| `file-system-move` | not here |  | `POST …/file_system/{id}/move/` |
+| `file-system-list` | fixed | yes | `GET …/file_system/` |
+| `file-system-most-viewed-list` | fixed | yes | `GET …/file_system/most_viewed/` |
+| `file-system-move` | fixed | yes | `POST …/file_system/{id}/move/` |
 | `identity-provider-configs-create-execute` | no product: sign-in with an identity provider |  | `POST …/identity_provider_configs/` |
 | `identity-provider-configs-create-prepare` | no product: sign-in with an identity provider |  | by its own code |
 | `identity-provider-configs-destroy-execute` | no product: sign-in with an identity provider |  | `DELETE …/identity_provider_configs/{id}/` |
@@ -342,7 +342,7 @@ that only read, and its report counts more than this table.
 | `media-image-upload-start` | no product: uploaded images |  | `POST …/uploaded_media/start_upload/` |
 | `media-images-list` | no product: uploaded images |  | `GET …/uploaded_media/` |
 | `oauth-applications-list` | no product: apps of an organization that use OAuth |  | `GET …/oauth_applications/` |
-| `products-enable` | not here |  | `POST …/product_enablement/` |
+| `products-enable` | fixed | yes | `POST …/product_enablement/` |
 | `project-create` | works | yes | `POST …/projects/` |
 | `project-get` | fixed | yes | `GET …/projects/{id}/` |
 | `project-settings-update` | fixed | yes | `PATCH …/projects/{id}/` |
@@ -611,11 +611,11 @@ that only read, and its report counts more than this table.
 | `error-tracking-alerts-partial-update` | fixed |  | `PATCH …/hog_functions/{id}/` |
 | `error-tracking-assignment-rules-create` | fixed | yes | `POST …/error_tracking/assignment_rules/` |
 | `error-tracking-assignment-rules-list` | fixed | yes | `GET …/error_tracking/assignment_rules/` |
-| `error-tracking-bypass-rules-create` | not here |  | `POST …/error_tracking/bypass_rules/` |
-| `error-tracking-bypass-rules-list` | not here |  | `GET …/error_tracking/bypass_rules/` |
-| `error-tracking-bypass-rules-update` | not here |  | `PUT …/error_tracking/bypass_rules/{id}/` |
-| `error-tracking-external-references-create` | not here |  | `POST …/error_tracking/external_references/` |
-| `error-tracking-external-references-link` | not here |  | `POST …/error_tracking/external_references/link_issue/` |
+| `error-tracking-bypass-rules-create` | not here: Errors have no rate limit here that a rule could pass by |  | `POST …/error_tracking/bypass_rules/` |
+| `error-tracking-bypass-rules-list` | not here: Errors have no rate limit here that a rule could pass by |  | `GET …/error_tracking/bypass_rules/` |
+| `error-tracking-bypass-rules-update` | not here: Errors have no rate limit here that a rule could pass by |  | `PUT …/error_tracking/bypass_rules/{id}/` |
+| `error-tracking-external-references-create` | not here: We have no connection to trackers; an issue takes links to tickets instead |  | `POST …/error_tracking/external_references/` |
+| `error-tracking-external-references-link` | not here: We have no connection to trackers; an issue takes links to tickets instead |  | `POST …/error_tracking/external_references/link_issue/` |
 | `error-tracking-grouping-rules-create` | fixed | yes | `POST …/error_tracking/grouping_rules/` |
 | `error-tracking-grouping-rules-list` | fixed | yes | `GET …/error_tracking/grouping_rules/` |
 | `error-tracking-grouping-rules-update` | fixed | yes | `PUT …/error_tracking/grouping_rules/{id}/` |
@@ -623,8 +623,8 @@ that only read, and its report counts more than this table.
 | `error-tracking-issues-merge-create` | works | yes | `POST …/error_tracking/issues/{id}/merge/` |
 | `error-tracking-issues-partial-update` | works | yes | `PATCH …/error_tracking/issues/{id}/` |
 | `error-tracking-issues-split-create` | works | yes | `POST …/error_tracking/issues/{id}/split/` |
-| `error-tracking-issues-tag-definitions-retrieve` \* | fixed |  | `GET …/error_tracking/issues/tag_definitions/` |
-| `error-tracking-issues-tag-partial-update` \* | not here |  | `PATCH …/error_tracking/issues/{id}/tag/` |
+| `error-tracking-issues-tag-definitions-retrieve` \* | fixed | yes | `GET …/error_tracking/issues/tag_definitions/` |
+| `error-tracking-issues-tag-partial-update` \* | fixed | yes | `PATCH …/error_tracking/issues/{id}/tag/` |
 | `error-tracking-platform-alerts-create` \* | no product: alerts of the platform |  | `POST …/platform_alerts/` |
 | `error-tracking-platform-alerts-delete` \* | no product: alerts of the platform |  | `DELETE …/platform_alerts/{id}/` |
 | `error-tracking-platform-alerts-destinations-create` \* | no product: alerts of the platform |  | `POST …/platform_alerts/{id}/destinations/` |
@@ -633,7 +633,7 @@ that only read, and its report counts more than this table.
 | `error-tracking-platform-alerts-list` \* | no product: alerts of the platform |  | `GET …/platform_alerts/` |
 | `error-tracking-platform-alerts-partial-update` \* | no product: alerts of the platform |  | `PATCH …/platform_alerts/{id}/` |
 | `error-tracking-platform-alerts-retrieve` \* | no product: alerts of the platform |  | `GET …/platform_alerts/{id}/` |
-| `error-tracking-recommendations-list` | not here |  | `GET …/error_tracking/recommendations/` |
+| `error-tracking-recommendations-list` | not here: It is advice on setting up PostHog itself |  | `GET …/error_tracking/recommendations/` |
 | `error-tracking-releases-list` | works | yes | `GET …/error_tracking/releases/` |
 | `error-tracking-releases-retrieve` | fixed | yes | `GET …/error_tracking/releases/{id}/` |
 | `error-tracking-settings-get` | fixed | yes | `GET …/error_tracking/settings/retrieve_settings/` |
@@ -659,7 +659,7 @@ that only read, and its report counts more than this table.
 
 | Tool | State | In `/mcp` | Asks |
 |---|---|---|---|
-| `event-definition-create` | fixed | yes | `POST …/event_definitions/` |
+| `event-definition-create` | works | yes | `POST …/event_definitions/` |
 | `event-definition-get` | works | yes | by its own code |
 | `event-definition-update` | works | yes | `PATCH …/event_definitions/{id}/` |
 | `property-definition-update` | works | yes | by its own code |
@@ -671,10 +671,10 @@ that only read, and its report counts more than this table.
 | `experiment-activity` | works | yes | `GET …/experiments/{id}/activity/` |
 | `experiment-archive` | works | yes | `POST …/experiments/{id}/archive/` |
 | `experiment-calculate-running-time` | works | yes | `POST …/experiments/calculate_running_time/` |
-| `experiment-cleanup-task` | not here |  | `GET …/experiments/{id}/flag_cleanup_task/` |
+| `experiment-cleanup-task` | not here: It is a task for a coding agent |  | `GET …/experiments/{id}/flag_cleanup_task/` |
 | `experiment-copy-to-project` | works | yes | `POST …/experiments/{id}/copy_to_project/` |
 | `experiment-create` | works | yes | `POST …/experiments/` |
-| `experiment-create-from-prompt` | not here |  | `POST …/experiments/create_from_prompt/` |
+| `experiment-create-from-prompt` | fixed | yes | `POST …/experiments/create_from_prompt/` |
 | `experiment-delete` | works | yes | `PATCH …/experiments/{id}/` |
 | `experiment-duplicate` | works | yes | `POST …/experiments/{id}/duplicate/` |
 | `experiment-end` | works | yes | `POST …/experiments/{id}/end/` |
@@ -689,12 +689,12 @@ that only read, and its report counts more than this table.
 | `experiment-holdouts-retrieve` | works | yes | `GET …/experiment_holdouts/{id}/` |
 | `experiment-launch` | works | yes | `POST …/experiments/{id}/launch/` |
 | `experiment-list` | works | yes | `GET …/experiments/` |
-| `experiment-metrics-recalculation-create` | not here |  | `POST …/experiments/{id}/metrics_recalculation/` |
-| `experiment-metrics-recalculation-latest-retrieve` | not here |  | `GET …/experiments/{id}/metrics_recalculation/latest/` |
-| `experiment-metrics-recalculation-retrieve` | not here |  | `GET …/experiments/{id}/metrics_recalculation/{recalculation_id}/` |
-| `experiment-migrate` | not here |  | `POST …/experiments/{id}/migrate/` |
+| `experiment-metrics-recalculation-create` | fixed | yes | `POST …/experiments/{id}/metrics_recalculation/` |
+| `experiment-metrics-recalculation-latest-retrieve` | fixed | yes | `GET …/experiments/{id}/metrics_recalculation/latest/` |
+| `experiment-metrics-recalculation-retrieve` | fixed |  | `GET …/experiments/{id}/metrics_recalculation/{recalculation_id}/` |
+| `experiment-migrate` | not here: Metrics of the old kind are kept but not calculated, and nothing turns them into new ones |  | `POST …/experiments/{id}/migrate/` |
 | `experiment-pause` | works | yes | `POST …/experiments/{id}/pause/` |
-| `experiment-prompt-templates` | not here |  | `GET …/experiments/prompt_templates/` |
+| `experiment-prompt-templates` | fixed | yes | `GET …/experiments/prompt_templates/` |
 | `experiment-reset` | works | yes | `POST …/experiments/{id}/reset/` |
 | `experiment-results-get` | works | yes | `GET …/experiments/{id}/`, `GET …/experiments/{id}/health/`, `POST …/query/` |
 | `experiment-resume` | works | yes | `POST …/experiments/{id}/resume/` |
@@ -703,7 +703,7 @@ that only read, and its report counts more than this table.
 | `experiment-saved-metrics-list` | works | yes | `GET …/experiment_saved_metrics/` |
 | `experiment-saved-metrics-partial-update` | works | yes | `PATCH …/experiment_saved_metrics/{id}/` |
 | `experiment-saved-metrics-retrieve` | works | yes | `GET …/experiment_saved_metrics/{id}/` |
-| `experiment-setup-context` \* | not here |  | `POST …/experiments/setup_context/` |
+| `experiment-setup-context` \* | fixed | yes | `POST …/experiments/setup_context/` |
 | `experiment-ship-variant` | works | yes | `POST …/experiments/{id}/ship_variant/` |
 | `experiment-stats` | works | yes | `GET …/experiments/stats/` |
 | `experiment-timeseries-results` | works | yes | `GET …/experiments/{id}/timeseries_results/` |
@@ -711,7 +711,7 @@ that only read, and its report counts more than this table.
 | `experiment-unfreeze-exposure` | works | yes | `POST …/experiments/{id}/unfreeze_exposure/` |
 | `experiment-update` | works | yes | `PATCH …/experiments/{id}/` |
 | `experiments-bulk-update-tags-create` | works | yes | `POST …/experiments/bulk_update_tags/` |
-| `experiments-session-event-deltas-create` \* | not here |  | `POST …/experiments/{id}/session_event_deltas/` |
+| `experiments-session-event-deltas-create` \* | works | yes | `POST …/experiments/{id}/session_event_deltas/` |
 
 ## feedback
 
@@ -734,26 +734,26 @@ that only read, and its report counts more than this table.
 | `create-feature-flag` | works | yes | `POST …/feature_flags/` |
 | `delete-feature-flag` | works | yes | `PATCH …/feature_flags/{id}/` |
 | `feature-flag-archive` | fixed | yes | `POST …/feature_flags/{id}/archive/` |
-| `feature-flag-delete-in-projects` \* | not here |  | `POST …/feature_flags/delete_in_projects/` |
+| `feature-flag-delete-in-projects` \* | fixed | yes | `POST …/feature_flags/delete_in_projects/` |
 | `feature-flag-disable` | fixed | yes | `POST …/feature_flags/{id}/disable/` |
 | `feature-flag-enable` | fixed | yes | `POST …/feature_flags/{id}/enable/` |
 | `feature-flag-get-all` | works | yes | `GET …/feature_flags/` |
 | `feature-flag-get-definition` | works | yes | `GET …/feature_flags/{id}/` |
 | `feature-flag-get-definition-by-key` | works | yes | by its own code |
-| `feature-flag-get-version` | not here |  | `GET …/feature_flags/{id}/versions/{version_number}/` |
+| `feature-flag-get-version` | fixed | yes | `GET …/feature_flags/{id}/versions/{version_number}/` |
 | `feature-flag-restore` | works | yes | `PATCH …/feature_flags/{id}/` |
-| `feature-flag-restore-version` \* | not here |  | `POST …/feature_flags/{id}/versions/{version_number}/restore/` |
+| `feature-flag-restore-version` \* | fixed | yes | `POST …/feature_flags/{id}/versions/{version_number}/restore/` |
 | `feature-flag-roll-out-to-everyone` | fixed | yes | `POST …/feature_flags/{id}/roll_out_to_everyone/` |
-| `feature-flag-rules-update` \* | works |  | `PATCH …/feature_flags/{id}/` |
+| `feature-flag-rules-update` \* | not here: A flag has conditions here, and no rules |  | `PATCH …/feature_flags/{id}/` |
 | `feature-flag-set-release-condition-rollout` | fixed | yes | `POST …/feature_flags/{id}/set_release_condition_rollout/` |
 | `feature-flag-unarchive` | fixed | yes | `POST …/feature_flags/{id}/unarchive/` |
 | `feature-flags-activity-retrieve` | works | yes | `GET …/feature_flags/{id}/activity/` |
-| `feature-flags-bulk-delete-create` | fixed | yes | `POST …/feature_flags/bulk_delete/` |
+| `feature-flags-bulk-delete-create` | works | yes | `POST …/feature_flags/bulk_delete/` |
 | `feature-flags-bulk-keys-retrieve` | fixed | yes | `POST …/feature_flags/bulk_keys/` |
-| `feature-flags-bulk-update-tags-create` | fixed | yes | `POST …/feature_flags/bulk_update_tags/` |
-| `feature-flags-copy-dependencies-check` | not here |  | `POST …/feature_flags/copy_flags/dependency_requirements/` |
+| `feature-flags-bulk-update-tags-create` | works | yes | `POST …/feature_flags/bulk_update_tags/` |
+| `feature-flags-copy-dependencies-check` | fixed | yes | `POST …/feature_flags/copy_flags/dependency_requirements/` |
 | `feature-flags-copy-flags-create` | fixed | yes | `POST …/feature_flags/copy_flags/` |
-| `feature-flags-dependent-flags-retrieve` | fixed | yes | `GET …/feature_flags/{id}/dependent_flags/` |
+| `feature-flags-dependent-flags-retrieve` | works | yes | `GET …/feature_flags/{id}/dependent_flags/` |
 | `feature-flags-evaluation-reasons-retrieve` | works | yes | `GET …/feature_flags/evaluation_reasons/` |
 | `feature-flags-my-flags-retrieve` | fixed |  | `GET …/feature_flags/my_flags/` |
 | `feature-flags-status-retrieve` | fixed | yes | `GET …/feature_flags/{id}/status/` |
@@ -770,7 +770,7 @@ that only read, and its report counts more than this table.
 
 | Tool | State | In `/mcp` | Asks |
 |---|---|---|---|
-| `groups-create` | not here |  | `POST …/groups/` |
+| `groups-create` | works | yes | `POST …/groups/` |
 | `groups-delete-property` | works | yes | `POST …/groups/delete_property/` |
 | `groups-find` | works | yes | `GET …/groups/find/` |
 | `groups-list` | works | yes | `GET …/groups/` |
@@ -798,17 +798,17 @@ that only read, and its report counts more than this table.
 |---|---|---|---|
 | `cdp-functions-create` | fixed | yes | `POST …/hog_functions/` |
 | `cdp-functions-delete` | fixed | yes | `PATCH …/hog_functions/{id}/` |
-| `cdp-functions-discard-draft` | not here |  | `POST …/hog_functions/{id}/discard_draft/` |
-| `cdp-functions-get-revision` | not here |  | `GET …/hog_functions/{id}/revisions/{version}/` |
-| `cdp-functions-invocations-create` | not here |  | `POST …/hog_functions/{id}/invocations/` |
+| `cdp-functions-discard-draft` | not here: Destinations have no code of their own, so no versions, drafts or order |  | `POST …/hog_functions/{id}/discard_draft/` |
+| `cdp-functions-get-revision` | not here: Destinations have no code of their own, so no versions, drafts or order |  | `GET …/hog_functions/{id}/revisions/{version}/` |
+| `cdp-functions-invocations-create` | fixed | yes | `POST …/hog_functions/{id}/invocations/` |
 | `cdp-functions-list` | fixed | yes | `GET …/hog_functions/` |
-| `cdp-functions-list-revisions` | not here |  | `GET …/hog_functions/{id}/revisions/` |
+| `cdp-functions-list-revisions` | not here: Destinations have no code of their own, so no versions, drafts or order |  | `GET …/hog_functions/{id}/revisions/` |
 | `cdp-functions-logs-retrieve` | fixed | yes | `GET …/hog_functions/{id}/logs/` |
 | `cdp-functions-metrics-retrieve` | fixed | yes | `GET …/hog_functions/{id}/metrics/` |
 | `cdp-functions-partial-update` | fixed | yes | `PATCH …/hog_functions/{id}/` |
-| `cdp-functions-publish` | not here |  | `POST …/hog_functions/{id}/publish/` |
-| `cdp-functions-rearrange-partial-update` | not here |  | `PATCH …/hog_functions/rearrange/` |
-| `cdp-functions-restore-revision` | not here |  | `POST …/hog_functions/{id}/revisions/{version}/restore/` |
+| `cdp-functions-publish` | not here: Destinations have no code of their own, so no versions, drafts or order |  | `POST …/hog_functions/{id}/publish/` |
+| `cdp-functions-rearrange-partial-update` | not here: Destinations have no code of their own, so no versions, drafts or order |  | `PATCH …/hog_functions/rearrange/` |
+| `cdp-functions-restore-revision` | not here: Destinations have no code of their own, so no versions, drafts or order |  | `POST …/hog_functions/{id}/revisions/{version}/restore/` |
 | `cdp-functions-retrieve` | fixed | yes | `GET …/hog_functions/{id}/` |
 
 ## insights
@@ -816,7 +816,7 @@ that only read, and its report counts more than this table.
 | Tool | State | In `/mcp` | Asks |
 |---|---|---|---|
 | `explain-chart` \* | works |  | `GET …/insights/{id}/`, `POST …/query/` |
-| `explain-chart-save` \* | not here |  | `GET …/insights/{id}/`, `POST …/query/`, `POST …/insights/{insight_id}/explanations/`, `PUT …/insights/{insight_id}/explanations/{id}/` |
+| `explain-chart-save` \* | not here: Explanations of charts are not stored |  | `GET …/insights/{id}/`, `POST …/query/`, `POST …/insights/{insight_id}/explanations/`, `PUT …/insights/{insight_id}/explanations/{id}/` |
 | `insight-query` | works | yes | `POST …/query/` |
 | `query-funnel` | works | yes | `POST …/query/` |
 | `query-funnel-actors` | works | yes | `POST …/query/` |
@@ -857,7 +857,7 @@ that only read, and its report counts more than this table.
 
 | Tool | State | In `/mcp` | Asks |
 |---|---|---|---|
-| `generate-app-url` | not here |  | by its own code |
+| `generate-app-url` | works |  | by its own code |
 
 ## llm analytics
 
@@ -975,28 +975,28 @@ that only read, and its report counts more than this table.
 
 | Tool | State | In `/mcp` | Asks |
 |---|---|---|---|
-| `logs-alerts-create` | not here |  | `POST …/logs/alerts/` |
-| `logs-alerts-destinations-create` | not here |  | `POST …/logs/alerts/{id}/destinations/` |
-| `logs-alerts-destinations-delete-create` | not here |  | `POST …/logs/alerts/{id}/destinations/delete/` |
-| `logs-alerts-destroy` | not here |  | `DELETE …/logs/alerts/{id}/` |
-| `logs-alerts-events-list` | not here |  | `GET …/logs/alerts/{id}/events/` |
-| `logs-alerts-list` | not here |  | `GET …/logs/alerts/` |
-| `logs-alerts-partial-update` | not here |  | `PATCH …/logs/alerts/{id}/` |
-| `logs-alerts-retrieve` | not here |  | `GET …/logs/alerts/{id}/` |
-| `logs-alerts-simulate-create` | not here |  | `POST …/logs/alerts/simulate/` |
-| `logs-anomalies-scan` \* | not here |  | `POST …/logs/anomalies/scan/` |
-| `logs-anomalies-series-bands` \* | not here |  | `POST …/logs/anomalies/series_bands/` |
+| `logs-alerts-create` | fixed | yes | `POST …/logs/alerts/` |
+| `logs-alerts-destinations-create` | fixed | yes | `POST …/logs/alerts/{id}/destinations/` |
+| `logs-alerts-destinations-delete-create` | fixed | yes | `POST …/logs/alerts/{id}/destinations/delete/` |
+| `logs-alerts-destroy` | fixed | yes | `DELETE …/logs/alerts/{id}/` |
+| `logs-alerts-events-list` | fixed | yes | `GET …/logs/alerts/{id}/events/` |
+| `logs-alerts-list` | fixed | yes | `GET …/logs/alerts/` |
+| `logs-alerts-partial-update` | fixed | yes | `PATCH …/logs/alerts/{id}/` |
+| `logs-alerts-retrieve` | fixed | yes | `GET …/logs/alerts/{id}/` |
+| `logs-alerts-simulate-create` | fixed | yes | `POST …/logs/alerts/simulate/` |
+| `logs-anomalies-scan` \* | works | yes | `POST …/logs/anomalies/scan/` |
+| `logs-anomalies-series-bands` \* | works | yes | `POST …/logs/anomalies/series_bands/` |
 | `logs-attribute-values-list` | works | yes | `GET …/logs/values/` |
 | `logs-attributes-list` | works | yes | `GET …/logs/attributes/` |
-| `logs-context` \* | not here |  | `POST …/logs/context/` |
+| `logs-context` \* | works | yes | `POST …/logs/context/` |
 | `logs-count` | works | yes | `POST …/logs/count/` |
-| `logs-count-ranges` | not here |  | `POST …/logs/count-ranges/` |
+| `logs-count-ranges` | works | yes | `POST …/logs/count-ranges/` |
 | `logs-facet-values-create` | works | yes | `POST …/logs/facet_values/` |
-| `logs-group-by` | not here |  | `POST …/logs/group-by/` |
-| `logs-impact` | not here |  | `POST …/logs/impact/` |
+| `logs-group-by` | works | yes | `POST …/logs/group-by/` |
+| `logs-impact` | works | yes | `POST …/logs/impact/` |
 | `logs-patterns` | works | yes | `POST …/logs/patterns/` |
-| `logs-patterns-diff` | not here |  | `POST …/logs/patterns_diff/` |
-| `logs-services-create` | not here |  | `POST …/logs/services/` |
+| `logs-patterns-diff` | works | yes | `POST …/logs/patterns_diff/` |
+| `logs-services-create` | works | yes | `POST …/logs/services/` |
 | `logs-sparkline-query` | works | yes | `POST …/logs/sparkline/` |
 | `query-logs` | works | yes | `POST …/logs/query/` |
 
@@ -1024,7 +1024,7 @@ that only read, and its report counts more than this table.
 | `marketing-analytics-suggest-utm-mappings` \* | no product: marketing analytics |  | `GET …/marketing_analytics/suggest_utm_mappings/` |
 | `marketing-analytics-update-conversion-goal` \* | no product: marketing analytics |  | `PATCH …/marketing_analytics/conversion_goals/{conversion_goal_id}/update/` |
 | `marketing-analytics-utm-audit` \* | no product: marketing analytics |  | `GET …/marketing_analytics/utm_audit/` |
-| `query-marketing-recommendations` | works |  | `POST …/query/` |
+| `query-marketing-recommendations` | no product: marketing analytics |  | `POST …/query/` |
 
 ## mcp analytics
 
@@ -1036,16 +1036,16 @@ that only read, and its report counts more than this table.
 | `mcp-analytics-sessions-list` | no product: analytics of MCP servers |  | `GET …/mcp_analytics/sessions/` |
 | `mcp-analytics-sessions-tool-calls` | no product: analytics of MCP servers |  | `GET …/mcp_analytics/sessions/{id}/tool_calls/` |
 | `mcp-missing-capability-report` | no product: a store of MCP servers |  | `POST …/mcp_analytics/missing_capabilities/` |
-| `query-mcp-harness-breakdown` | works |  | `POST …/query/` |
-| `query-mcp-missing-capabilities` | works |  | `POST …/query/` |
-| `query-mcp-tool-daily-stats` | works |  | `POST …/query/` |
-| `query-mcp-tool-descriptions` | works |  | `POST …/query/` |
-| `query-mcp-tool-failure-occurrences` | works |  | `POST …/query/` |
-| `query-mcp-tool-failures` | works |  | `POST …/query/` |
-| `query-mcp-tool-neighbors` | works |  | `POST …/query/` |
-| `query-mcp-tool-sample-intents` | works |  | `POST …/query/` |
-| `query-mcp-tool-stats` | works |  | `POST …/query/` |
-| `query-mcp-tool-top-users` | works |  | `POST …/query/` |
+| `query-mcp-harness-breakdown` | no product: analytics of MCP servers |  | `POST …/query/` |
+| `query-mcp-missing-capabilities` | no product: analytics of MCP servers |  | `POST …/query/` |
+| `query-mcp-tool-daily-stats` | no product: analytics of MCP servers |  | `POST …/query/` |
+| `query-mcp-tool-descriptions` | no product: analytics of MCP servers |  | `POST …/query/` |
+| `query-mcp-tool-failure-occurrences` | no product: analytics of MCP servers |  | `POST …/query/` |
+| `query-mcp-tool-failures` | no product: analytics of MCP servers |  | `POST …/query/` |
+| `query-mcp-tool-neighbors` | no product: analytics of MCP servers |  | `POST …/query/` |
+| `query-mcp-tool-sample-intents` | no product: analytics of MCP servers |  | `POST …/query/` |
+| `query-mcp-tool-stats` | no product: analytics of MCP servers |  | `POST …/query/` |
+| `query-mcp-tool-top-users` | no product: analytics of MCP servers |  | `POST …/query/` |
 
 ## mcp store
 
@@ -1133,7 +1133,7 @@ that only read, and its report counts more than this table.
 
 | Tool | State | In `/mcp` | Asks |
 |---|---|---|---|
-| `advanced-activity-logs-filters` | not here |  | `GET …/advanced_activity_logs/available_filters/` |
+| `advanced-activity-logs-filters` | fixed | yes | `GET …/advanced_activity_logs/available_filters/` |
 | `advanced-activity-logs-list` | fixed | yes | `GET …/advanced_activity_logs/` |
 | `approval-policies-list` | no product: approvals of changes |  | `GET …/approval_policies/` |
 | `approval-policy-get` | no product: approvals of changes |  | `GET …/approval_policies/{id}/` |
@@ -1143,29 +1143,29 @@ that only read, and its report counts more than this table.
 | `change-requests-list` | no product: approvals of changes |  | `GET …/change_requests/` |
 | `change-requests-reject-execute` | no product: approvals of changes |  | `POST …/change_requests/{id}/reject/` |
 | `change-requests-reject-prepare` | no product: approvals of changes |  | by its own code |
-| `comment-count` | not here |  | `GET …/comments/count/` |
-| `comment-get` | not here |  | `GET …/comments/{id}/` |
-| `comment-thread` | not here |  | `GET …/comments/{id}/thread/` |
-| `comments-create` | not here |  | `POST …/comments/` |
-| `comments-link-slack-thread-execute` \* | not here |  | `POST …/comments/link_slack_thread/` |
-| `comments-link-slack-thread-prepare` \* | not here |  | by its own code |
-| `comments-list` | not here |  | `GET …/comments/` |
-| `comments-send-to-slack-execute` \* | not here |  | `POST …/comments/{id}/send_to_slack/` |
-| `comments-send-to-slack-prepare` \* | not here |  | by its own code |
-| `comments-unlink-slack-thread-execute` \* | not here |  | `POST …/comments/{id}/unlink_slack_thread/` |
-| `comments-unlink-slack-thread-prepare` \* | not here |  | by its own code |
+| `comment-count` | works | yes | `GET …/comments/count/` |
+| `comment-get` | works | yes | `GET …/comments/{id}/` |
+| `comment-thread` | fixed | yes | `GET …/comments/{id}/thread/` |
+| `comments-create` | works | yes | `POST …/comments/` |
+| `comments-link-slack-thread-execute` \* | not here: We have no Slack app, only incoming webhooks |  | `POST …/comments/link_slack_thread/` |
+| `comments-link-slack-thread-prepare` \* | not here: We have no Slack app, only incoming webhooks |  | by its own code |
+| `comments-list` | works | yes | `GET …/comments/` |
+| `comments-send-to-slack-execute` \* | not here: We have no Slack app, only incoming webhooks |  | `POST …/comments/{id}/send_to_slack/` |
+| `comments-send-to-slack-prepare` \* | not here: We have no Slack app, only incoming webhooks |  | by its own code |
+| `comments-unlink-slack-thread-execute` \* | not here: We have no Slack app, only incoming webhooks |  | `POST …/comments/{id}/unlink_slack_thread/` |
+| `comments-unlink-slack-thread-prepare` \* | not here: We have no Slack app, only incoming webhooks |  | by its own code |
 | `org-member-get-github-login` | fixed |  | `GET …/members/{user__uuid}/github_login/` |
 | `org-members-list` | works | yes | `GET …/members/` |
 | `organization-create` | works |  | `POST /api/organizations/` |
 | `organization-enforce-2fa-execute` | works |  | `PATCH …/` |
-| `organization-enforce-2fa-prepare` | not here |  | by its own code |
+| `organization-enforce-2fa-prepare` | works |  | by its own code |
 | `organization-get` | works | yes | `GET …/` |
 | `organizations-list` | works | yes | `GET /api/organizations/` |
 | `role-get` | no product: roles |  | `GET …/roles/{id}/` |
 | `role-members-list` | no product: roles |  | `GET …/roles/{role_id}/role_memberships/` |
 | `roles-list` | no product: roles |  | `GET …/roles/` |
-| `user-home-settings-get` | not here |  | `GET /api/user_home_settings/{uuid}/` |
-| `user-home-settings-update` | not here |  | `PATCH /api/user_home_settings/{uuid}/` |
+| `user-home-settings-get` | fixed | yes | `GET /api/user_home_settings/{uuid}/` |
+| `user-home-settings-update` | fixed | yes | `PATCH /api/user_home_settings/{uuid}/` |
 
 ## posthog ai
 
@@ -1179,23 +1179,23 @@ that only read, and its report counts more than this table.
 | Tool | State | In `/mcp` | Asks |
 |---|---|---|---|
 | `elements-stats-retrieve` | fixed | yes | `GET …/elements/stats/` |
-| `events-retention-deletion-count` | not here |  | `GET …/events_retention/deletion_count/` |
-| `events-retention-get` | not here |  | `GET …/events_retention/` |
-| `events-retention-update-execute` | not here |  | `POST …/events_retention/` |
-| `events-retention-update-prepare` | not here |  | by its own code |
+| `events-retention-deletion-count` | fixed | yes | `GET …/events_retention/deletion_count/` |
+| `events-retention-get` | fixed | yes | `GET …/events_retention/` |
+| `events-retention-update-execute` | fixed | yes | `POST …/events_retention/` |
+| `events-retention-update-prepare` | works |  | by its own code |
 | `insight-create` | works | yes | `POST …/insights/` |
 | `insight-delete` | works | yes | `PATCH …/insights/{id}/` |
 | `insight-get` | works | yes | `GET …/insights/{id}/` |
-| `insight-trust-check` \* | not here |  | `GET …/insights/{id}/data_checks/`, `POST …/insights/data_checks/` |
+| `insight-trust-check` \* | fixed | yes | `GET …/insights/{id}/data_checks/`, `POST …/insights/data_checks/` |
 | `insight-update` | works | yes | `PATCH …/insights/{id}/` |
 | `insights-activity-retrieve` | works | yes | `GET …/insights/{id}/activity/` |
 | `insights-all-activity-retrieve` | works | yes | `GET …/insights/activity/` |
 | `insights-list` | works | yes | `GET …/insights/` |
-| `insights-trending-retrieve` | not here |  | `GET …/insights/trending/` |
-| `organization-events-retention-deletion-count` | not here |  | `GET …/events_retention_setting/deletion_count/` |
-| `organization-events-retention-get` | not here |  | `GET …/events_retention_setting/` |
-| `organization-events-retention-update-execute` | not here |  | `POST …/events_retention_setting/` |
-| `organization-events-retention-update-prepare` | not here |  | by its own code |
+| `insights-trending-retrieve` | fixed | yes | `GET …/insights/trending/` |
+| `organization-events-retention-deletion-count` | not here: Each project has its own time to keep events, and the organization has none |  | `GET …/events_retention_setting/deletion_count/` |
+| `organization-events-retention-get` | not here: Each project has its own time to keep events, and the organization has none |  | `GET …/events_retention_setting/` |
+| `organization-events-retention-update-execute` | not here: Each project has its own time to keep events, and the organization has none |  | `POST …/events_retention_setting/` |
+| `organization-events-retention-update-prepare` | not here: Each project has its own time to keep events, and the organization has none |  | by its own code |
 
 ## release
 
@@ -1213,11 +1213,11 @@ that only read, and its report counts more than this table.
 
 | Tool | State | In `/mcp` | Asks |
 |---|---|---|---|
-| `reminder-create` | not here |  | `POST /api/reminders/` |
-| `reminder-delete` | not here |  | `PATCH /api/reminders/{id}/` |
-| `reminder-get` | not here |  | `GET /api/reminders/{id}/` |
-| `reminder-update` | not here |  | `PATCH /api/reminders/{id}/` |
-| `reminders-list` | not here |  | `GET /api/reminders/` |
+| `reminder-create` | fixed | yes | `POST /api/reminders/` |
+| `reminder-delete` | fixed | yes | `PATCH /api/reminders/{id}/` |
+| `reminder-get` | fixed |  | `GET /api/reminders/{id}/` |
+| `reminder-update` | fixed | yes | `PATCH /api/reminders/{id}/` |
+| `reminders-list` | fixed | yes | `GET /api/reminders/` |
 
 ## replay
 
@@ -1493,7 +1493,7 @@ that only read, and its report counts more than this table.
 | `subscriptions-list` | works | yes | `GET …/subscriptions/` |
 | `subscriptions-partial-update` | works | yes | `PATCH …/subscriptions/{id}/` |
 | `subscriptions-retrieve` | works | yes | `GET …/subscriptions/{id}/` |
-| `subscriptions-summaries-list` \* | not here |  | `GET …/subscriptions/summaries/` |
+| `subscriptions-summaries-list` \* | not here: A model of the server writes these texts, and ours calls none |  | `GET …/subscriptions/summaries/` |
 | `subscriptions-test-delivery-create` | works | yes | `POST …/subscriptions/{id}/test-delivery/` |
 
 ## surveys
@@ -1510,7 +1510,7 @@ that only read, and its report counts more than this table.
 | `surveys-get-all` | works | yes | `GET …/surveys/` |
 | `surveys-global-stats` | works | yes | `GET …/surveys/stats/` |
 | `surveys-responses-list` | works | yes | `GET …/surveys/{id}/responses/` |
-| `surveys-summarize-responses-create` | not here |  | `POST …/surveys/{id}/summarize_responses/` |
+| `surveys-summarize-responses-create` | not here: A model of the server writes these texts, and ours calls none |  | `POST …/surveys/{id}/summarize_responses/` |
 
 ## tasks
 
@@ -1565,17 +1565,17 @@ that only read, and its report counts more than this table.
 
 | Tool | State | In `/mcp` | Asks |
 |---|---|---|---|
-| `apm-attribute-breakdown` \* | not here |  | `POST …/tracing/spans/attribute-breakdown/` |
+| `apm-attribute-breakdown` \* | works | yes | `POST …/tracing/spans/attribute-breakdown/` |
 | `apm-attribute-values-list` \* | works | yes | `GET …/tracing/spans/values/` |
 | `apm-attributes-list` \* | works | yes | `GET …/tracing/spans/attributes/` |
-| `apm-service-health` \* | not here |  | `POST …/tracing/spans/service_health/` |
+| `apm-service-health` \* | works | yes | `POST …/tracing/spans/service_health/` |
 | `apm-services-list` \* | works | yes | `GET …/tracing/spans/service-names/` |
-| `apm-spans-aggregate` \* | not here |  | `POST …/tracing/spans/aggregate/` |
+| `apm-spans-aggregate` \* | works | yes | `POST …/tracing/spans/aggregate/` |
 | `apm-spans-count` \* | works | yes | `POST …/tracing/spans/count/` |
 | `apm-spans-duration-histogram` \* | works | yes | `POST …/tracing/spans/duration-histogram/` |
-| `apm-spans-latency-heatmap` \* | not here |  | `POST …/tracing/spans/latency-heatmap/` |
+| `apm-spans-latency-heatmap` \* | works | yes | `POST …/tracing/spans/latency-heatmap/` |
 | `apm-spans-sparkline` \* | works | yes | `POST …/tracing/spans/sparkline/` |
-| `apm-spans-tree` \* | not here |  | `POST …/tracing/spans/tree/` |
+| `apm-spans-tree` \* | works | yes | `POST …/tracing/spans/tree/` |
 | `apm-trace-get` \* | works | yes | `POST …/tracing/spans/trace/{trace_id}/` |
 | `query-apm-spans` \* | works | yes | `POST …/tracing/spans/query/` |
 
@@ -1700,23 +1700,23 @@ that only read, and its report counts more than this table.
 
 | Tool | State | In `/mcp` | Asks |
 |---|---|---|---|
-| `heatmaps-events` | not here |  | `GET …/heatmaps/events/` |
-| `heatmaps-list` | not here |  | `GET …/heatmaps/` |
+| `heatmaps-events` | not here: We have no page of heatmaps |  | `GET …/heatmaps/events/` |
+| `heatmaps-list` | not here: We have no page of heatmaps |  | `GET …/heatmaps/` |
 | `heatmaps-saved-create` | no product: saved heatmaps |  | `POST …/saved/` |
 | `heatmaps-saved-get` | no product: saved heatmaps |  | `GET …/saved/{short_id}/` |
 | `heatmaps-saved-list` | no product: saved heatmaps |  | `GET …/saved/` |
 | `heatmaps-saved-regenerate` | no product: saved heatmaps |  | `POST …/saved/{short_id}/regenerate/` |
 | `heatmaps-saved-update` | no product: saved heatmaps |  | `PATCH …/saved/{short_id}/` |
-| `path-cleaning-rules-update` | not here |  | by its own code |
+| `path-cleaning-rules-update` | works |  | by its own code |
 | `query-web-overview` | works | yes | `POST …/query/` |
 | `query-web-stats` | works | yes | `POST …/query/` |
 | `query-web-vitals` | works | yes | `POST …/query/` |
-| `web-analytics-bot-rules-create` | not here |  | `POST …/web_analytics_bot_rules/` |
-| `web-analytics-bot-rules-destroy` | not here |  | `DELETE …/web_analytics_bot_rules/{id}/` |
-| `web-analytics-bot-rules-list` | not here |  | `GET …/web_analytics_bot_rules/` |
-| `web-analytics-path-cleaning-suggestions-apply` \* | not here |  | `POST …/web_analytics_path_cleaning_suggestions/{id}/apply/` |
-| `web-analytics-path-cleaning-suggestions-generate` \* | not here |  | `POST …/web_analytics_path_cleaning_suggestions/generate/` |
-| `web-analytics-weekly-digest` | not here |  | `GET …/web_analytics/weekly_digest/` |
+| `web-analytics-bot-rules-create` | not here: The list of bots is part of the server |  | `POST …/web_analytics_bot_rules/` |
+| `web-analytics-bot-rules-destroy` | not here: The list of bots is part of the server |  | `DELETE …/web_analytics_bot_rules/{id}/` |
+| `web-analytics-bot-rules-list` | not here: The list of bots is part of the server |  | `GET …/web_analytics_bot_rules/` |
+| `web-analytics-path-cleaning-suggestions-apply` \* | not here: A model of the server writes the suggestions, and ours calls none; `path-cleaning-rules-update` works |  | `POST …/web_analytics_path_cleaning_suggestions/{id}/apply/` |
+| `web-analytics-path-cleaning-suggestions-generate` \* | not here: A model of the server writes the suggestions, and ours calls none; `path-cleaning-rules-update` works |  | `POST …/web_analytics_path_cleaning_suggestions/generate/` |
+| `web-analytics-weekly-digest` | fixed | yes | `GET …/web_analytics/weekly_digest/` |
 
 ## wizard
 

@@ -28,9 +28,12 @@ use crate::filters::{Filter, Params, Range, Table, like, range, strings};
 use crate::settings::{self, ChangeLogsSettings, LogsSettings};
 use app_core::auth::{Level, Scope, TeamAccess};
 
+mod anomalies;
+mod around;
 mod logs;
 mod rules;
 mod simulate;
+mod summaries;
 mod traces;
 mod views;
 
@@ -69,13 +72,25 @@ pub fn routes() -> OpenApiRouter<Context> {
         .routes(routes!(traces::attributes))
         .routes(routes!(traces::values))
         .routes(routes!(traces::has_spans))
+        .routes(routes!(summaries::log_services))
+        .routes(routes!(summaries::count_ranges))
+        .routes(routes!(summaries::group_logs))
+        .routes(routes!(summaries::impact))
+        .routes(routes!(summaries::patterns_diff))
+        .routes(routes!(around::context))
+        .routes(routes!(anomalies::scan))
+        .routes(routes!(anomalies::series_bands))
+        .routes(routes!(summaries::service_health))
+        .routes(routes!(summaries::aggregate))
+        .routes(routes!(summaries::attribute_breakdown))
+        .routes(routes!(summaries::tree))
         .routes(routes!(views::list_tracing, views::create_tracing))
         .routes(routes!(
             views::read_tracing,
             views::change_tracing,
             views::delete_tracing
         ));
-    let slashes: [(&str, MethodRouter<Context>); 30] = [
+    let slashes: [(&str, MethodRouter<Context>); 42] = [
         ("logs/query/", post(logs::query)),
         ("logs/sparkline/", post(logs::sparkline)),
         ("logs/count/", post(logs::count)),
@@ -121,6 +136,27 @@ pub fn routes() -> OpenApiRouter<Context> {
         ("tracing/spans/attributes/", get(traces::attributes)),
         ("tracing/spans/values/", get(traces::values)),
         ("tracing/spans/has_spans/", get(traces::has_spans)),
+        ("logs/services/", post(summaries::log_services)),
+        ("logs/count-ranges/", post(summaries::count_ranges)),
+        ("logs/group-by/", post(summaries::group_logs)),
+        ("logs/impact/", post(summaries::impact)),
+        ("logs/patterns_diff/", post(summaries::patterns_diff)),
+        ("logs/context/", post(around::context)),
+        ("logs/anomalies/scan/", post(anomalies::scan)),
+        (
+            "logs/anomalies/series_bands/",
+            post(anomalies::series_bands),
+        ),
+        (
+            "tracing/spans/service_health/",
+            post(summaries::service_health),
+        ),
+        ("tracing/spans/aggregate/", post(summaries::aggregate)),
+        (
+            "tracing/spans/attribute-breakdown/",
+            post(summaries::attribute_breakdown),
+        ),
+        ("tracing/spans/tree/", post(summaries::tree)),
         (
             "tracing/views/",
             get(views::list_tracing).post(views::create_tracing),

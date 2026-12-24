@@ -117,7 +117,8 @@ async fn wrong(why: Box<Response>) -> Answer {
     }
 }
 
-async fn detail(response: Response) -> String {
+/// Why something was refused, in words.
+pub(super) async fn detail(response: Response) -> String {
     let status = response.status();
     let body = response.into_body().collect().await;
     let body = body

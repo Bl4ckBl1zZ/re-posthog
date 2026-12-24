@@ -37,6 +37,7 @@ mod tools;
 
 use call::{Caller, Key};
 use catalogue::{Catalogue, Choice, Listed};
+pub use confirm::Answered;
 use confirm::{Decision, Plan};
 use exec::{Command, Kind};
 use protocol::{Client, Door, LEGACY, MODERN, failed};
@@ -55,6 +56,8 @@ pub struct Setup {
     pub doc: Value,
     /// Seals what a client keeps while its user confirms something.
     pub secrets: Secrets,
+    /// So that each confirmation counts once.
+    pub answered: Answered,
     /// Address of this server in the browser, without a path at the end.
     pub site: String,
 }
@@ -63,6 +66,7 @@ struct Server {
     api: Router,
     catalogue: Catalogue,
     secrets: Secrets,
+    answered: Answered,
     door: Door,
 }
 
@@ -72,6 +76,7 @@ pub fn router(api: Router, setup: Setup) -> Router {
         api,
         catalogue: Catalogue::new(&setup.doc),
         secrets: setup.secrets,
+        answered: setup.answered,
         door: Door { site: setup.site },
     });
     let handle = move |request: Request| answer(server.clone(), request);
@@ -386,7 +391,10 @@ impl Call {
                 arguments: &wanted.arguments,
             };
             if self.client.asks_user {
-                match plan.decide(&self.server.secrets, &self.parameters) {
+                let Server {
+                    secrets, answered, ..
+                } = &*self.server;
+                match plan.decide(secrets, answered, &self.parameters).await? {
                     Decision::Yes => {}
                     Decision::No => return Err("Not done: the user said no.".into()),
                     Decision::Ask(question) => return Ok(question),

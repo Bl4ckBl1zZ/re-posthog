@@ -1,9 +1,11 @@
 //! Feature flags: actions that PostHog has as addresses, and ours as fields.
 
-use axum::http::Method;
+use app_core::auth::Scope;
+use axum::http::{Method, StatusCode};
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
-use super::{Answer, Asked, invalid, only};
+use super::{Answer, Asked, invalid, not_found, only, refused};
 
 /// Of one request, as in PostHog.
 const MOST: usize = 100;
@@ -19,6 +21,9 @@ pub(super) enum Plan {
     Delete,
     Keys,
     Tags,
+    /// As the flag was, or bring that back.
+    Version(String, String),
+    Restore(String, String),
 }
 
 pub(super) fn plan(method: &Method, rest: &[&str]) -> Option<Plan> {
@@ -37,6 +42,10 @@ pub(super) fn plan(method: &Method, rest: &[&str]) -> Option<Plan> {
         ("POST", [id, "roll_out_to_everyone"]) => Plan::Everyone((*id).into()),
         ("POST", [id, "set_release_condition_rollout"]) => Plan::Rollout((*id).into()),
         ("GET", [id, "status"]) => Plan::Status((*id).into()),
+        ("GET", [id, "versions", version]) => Plan::Version((*id).into(), (*version).into()),
+        ("POST", [id, "versions", version, "restore"]) => {
+            Plan::Restore((*id).into(), (*version).into())
+        }
         ("GET", [id, "dependent_flags"]) => Plan::Dependent((*id).into()),
         _ => return None,
     })
@@ -71,6 +80,44 @@ pub(super) async fn run(asked: &Asked, team: &str, plan: Plan) -> Answer {
             let flags = flags.iter();
             let flags = flags.map(|flag| only(flag, &["id", "key", "name", "active"]).into());
             Ok(flags.collect())
+        }
+        Plan::Version(id, version) => {
+            // It says whether the caller may see the flag at all.
+            let flag = asked.get(&one(&id)).await?;
+            if flag["version"].to_string() == version {
+                return Ok(as_version(flag, None, None));
+            }
+            let (context, access) = asked.access(team, Scope::read("feature_flag")).await?;
+            let number: i32 = version.parse().map_err(|_| not_found())?;
+            let state: Option<(Value, DateTime<Utc>)> = sqlx::query_as(
+                "SELECT v.state, v.created_at FROM feature_flag_versions v
+                 JOIN feature_flags f ON f.id = v.flag_id
+                 WHERE f.team_id = $1 AND f.id = $2 AND v.version = $3",
+            )
+            .bind(access.team.id)
+            .bind(flag["id"].as_i64())
+            .bind(number)
+            .fetch_optional(&context.postgres)
+            .await
+            .map_err(|error| refused(error.into()))?;
+            let (state, time) = state.ok_or_else(|| {
+                let detail = "The values of this version were not kept.";
+                super::refuse(StatusCode::NOT_FOUND, "not_found", detail)
+            })?;
+            Ok(as_version(flag, Some((number, state)), Some(time)))
+        }
+        Plan::Restore(id, version) => {
+            let version: i32 = version.parse().map_err(|_| not_found())?;
+            // `version` in the body is the one that the caller has seen.
+            if let Some(seen) = asked.body["version"].as_i64() {
+                let flag = asked.get(&one(&id)).await?;
+                if flag["version"] != seen {
+                    let detail = "Somebody changed the flag since. Read it again first.";
+                    return Err(super::refuse(StatusCode::CONFLICT, "conflict", detail));
+                }
+            }
+            let path = format!("{}/restore_version", one(&id));
+            asked.post(&path, json!({"version": version})).await
         }
         Plan::Mine => {
             let person = asked.given("distinct_id").unwrap_or_default();
@@ -138,6 +185,22 @@ pub(super) async fn run(asked: &Asked, team: &str, plan: Plan) -> Answer {
             Ok(json!({"updated": updated, "skipped": skipped}))
         }
     }
+}
+
+/// `old`: the number and the fields of an earlier version, which take the place of today's.
+fn as_version(mut flag: Value, old: Option<(i32, Value)>, time: Option<DateTime<Utc>>) -> Value {
+    let is_old = old.is_some();
+    if let Some(flag) = flag.as_object_mut() {
+        if let Some((number, Value::Object(state))) = old {
+            flag.extend(state);
+            flag.insert("version".into(), number.into());
+        }
+        flag.insert("is_historical".into(), is_old.into());
+        flag.insert("version_timestamp".into(), json!(time));
+        // It is in the activity log.
+        flag.insert("modified_by".into(), Value::Null);
+    }
+    flag
 }
 
 fn ids(asked: &Asked) -> Result<Vec<i64>, Box<axum::response::Response>> {
@@ -289,6 +352,26 @@ mod tests {
             &json!({"groups": [{"properties": [{"key": "5"}]}]}),
             "5"
         ));
+    }
+
+    #[test]
+    fn earlier_versions() {
+        let flag = json!({"id": 1, "key": "a", "active": true, "version": 5});
+        let now = as_version(flag.clone(), None, None);
+        assert_eq!(
+            (&now["is_historical"], &now["version"]),
+            (&json!(false), &json!(5))
+        );
+        let old = as_version(flag, Some((2, json!({"active": false}))), Some(Utc::now()));
+        assert_eq!(
+            (&old["active"], &old["version"]),
+            (&json!(false), &json!(2))
+        );
+        assert_eq!(
+            (&old["id"], &old["is_historical"]),
+            (&json!(1), &json!(true))
+        );
+        assert!(old["version_timestamp"].is_string());
     }
 
     #[test]

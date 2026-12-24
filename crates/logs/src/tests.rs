@@ -672,6 +672,42 @@ async fn nobody_else_sees_them() {
         ),
         (&stranger, "POST", "logs/group_by/", json!({}), 404),
         (&stranger, "POST", "logs/simulate_alert/", json!({}), 404),
+        (&stranger, "POST", "logs/services/", json!({}), 404),
+        (&stranger, "POST", "logs/count-ranges/", json!({}), 404),
+        (&stranger, "POST", "logs/group-by/", json!({}), 404),
+        (&stranger, "POST", "logs/impact/", json!({}), 404),
+        (&stranger, "POST", "logs/patterns_diff/", json!({}), 404),
+        (&stranger, "POST", "logs/context/", json!({}), 404),
+        (&stranger, "POST", "logs/anomalies/scan/", json!({}), 404),
+        (
+            &stranger,
+            "POST",
+            "logs/anomalies/series_bands/",
+            json!({}),
+            404,
+        ),
+        (
+            &stranger,
+            "POST",
+            "tracing/spans/service_health/",
+            json!({}),
+            404,
+        ),
+        (
+            &stranger,
+            "POST",
+            "tracing/spans/aggregate/",
+            json!({}),
+            404,
+        ),
+        (
+            &stranger,
+            "POST",
+            "tracing/spans/attribute-breakdown/",
+            json!({}),
+            404,
+        ),
+        (&stranger, "POST", "tracing/spans/tree/", json!({}), 404),
         (&stranger, "GET", "logs/sampling_rules/", json!({}), 404),
         (&stranger, "POST", "tracing/spans/query/", json!({}), 404),
         (&stranger, "POST", &path, json!({}), 404),
@@ -867,15 +903,81 @@ async fn traces_with_their_spans() {
         (&3600.into(), &false.into())
     );
 
-    let query = json!({"query": {"rootSpans": false}});
-    let map = s
-        .ok("POST", "tracing/spans/latency-heatmap/", query)
+    let ask =
+        async |path: &str, body: Value| s.ok("POST", &format!("tracing/spans/{path}/"), body).await;
+    let answer = ask(
+        "aggregate",
+        json!({"query": {"limit": 1, "includeHealth": true}}),
+    )
+    .await;
+    let first = &answer["results"][0];
+    assert_eq!(
+        (&first["name"], &first["health_status"]),
+        (&json!("GET /"), &json!("new"))
+    );
+    assert_eq!(
+        (&answer["has_more"], &answer["next_offset"]),
+        (&json!(true), &json!(1))
+    );
+    assert_eq!(answer["compare"], Value::Null);
+    let compared = json!({"query": {"compareFilter": {"compare": true, "compare_to": "-1d"}}});
+    assert_eq!(ask("aggregate", compared).await["compare"], json!([]));
+
+    let answer = ask("service_health", json!({"query": {"spanScope": "all"}})).await;
+    let web = &answer["services"][0];
+    assert_eq!(
+        (&web["service"], &web["requests"]),
+        (&json!("web"), &json!(4))
+    );
+    assert_eq!(
+        (&web["status"], &web["error_rate_pct"]),
+        (&json!("new"), &json!(25.0))
+    );
+
+    let query = json!({"breakdownKey": "db.system", "breakdownType": "span_attribute",
+        "orderBy": "error_count"});
+    let answer = ask("attribute-breakdown", json!({"query": query})).await;
+    let first = &answer["results"][0];
+    assert_eq!(
+        (&first["value"], &first["error_count"]),
+        (&json!("postgres"), &json!(1))
+    );
+
+    let query = json!({"spanName": "GET /", "serviceName": "web"});
+    let answer = ask("tree", json!({"query": query})).await;
+    let edges = answer["results"].as_array().unwrap().iter();
+    let edges = edges.map(|one| {
+        let name = |name: &str| one[name].as_str().unwrap().to_owned();
+        (
+            name("parent_name"),
+            name("name"),
+            one["calls_per_parent_invocation"].clone(),
+        )
+    });
+    let edges: Vec<_> = edges.collect();
+    assert_eq!(edges.len(), 3, "{edges:?}");
+    assert_eq!(edges[0], ("<ROOT>".into(), "GET /".into(), Value::Null));
+    let (status, _) = s
+        .call(
+            &format!("Test {}", s.team.id),
+            "POST",
+            "tracing/spans/tree/",
+            json!({}),
+        )
         .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let query = json!({"query": {"rootSpans": false}});
+    let map = s.ok("POST", "tracing/spans/latency-heatmap/", query).await;
     let cells = map["results"].as_array().unwrap();
     let sum = |name: &str| -> u64 { cells.iter().map(|one| one[name].as_u64().unwrap()).sum() };
     assert_eq!((sum("count"), sum("error_count")), (4, 1));
     let step = map["step"].as_i64().unwrap();
-    assert!(cells.iter().all(|one| one["time"].as_i64().unwrap() % step == 0));
+    assert!(
+        cells
+            .iter()
+            .all(|one| one["time"].as_i64().unwrap() % step == 0)
+    );
 
     let count = s
         .ok("POST", "tracing/spans/count/", json!({"query": {}}))
@@ -1512,14 +1614,160 @@ async fn an_alert_is_tried_on_the_past() {
         json!({"threshold": 1, "dateRange": {"date_from": "-30d"}}),
     ] {
         let body = json!({"query": query});
-        let (status, _) = s
-            .call(&auth, "POST", "logs/simulate_alert/", body)
-            .await;
+        let (status, _) = s.call(&auth, "POST", "logs/simulate_alert/", body).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
     let query = json!({"query": {"periods": 3, "threshold": 4, "everyMinutes": 5}});
     let answer = s.ok("POST", "logs/alert_query/", query).await;
     assert!(answer["query"].as_str().unwrap().contains("bad_checks"));
+}
+
+/// What assistants ask: whom an error reaches, which service got worse, what came with it.
+#[tokio::test]
+async fn logs_are_summed_up() {
+    let s = setup().await;
+    let trace = "0af7651916cd43dd8448eb211c80319c";
+    let mut failed = log(
+        60,
+        "error",
+        "payment failed",
+        json!({"order_id": "o-1", "sessionId": "s-1", "distinctId": "ann"}),
+    );
+    failed["traceId"] = trace.into();
+    failed["spanId"] = "b7ad6b7169203331".into();
+    let shop = vec![
+        log(
+            62,
+            "info",
+            "order begins",
+            json!({"order_id": "o-1", "sessionId": "s-1"}),
+        ),
+        failed,
+        log(20, "info", "order begins", json!({"order_id": "o-2"})),
+    ];
+    s.store("/i/v1/logs", logs("shop", shop)).await;
+    let mail = vec![log(59, "info", "sent", json!({"order_id": "o-1"}))];
+    s.store("/i/v1/logs", logs("mail", mail)).await;
+    let ask = async |path: &str, query: Value| {
+        let path = format!("logs/{path}/");
+        s.ok("POST", &path, json!({"query": query})).await
+    };
+
+    let answer = ask("services", json!({"compare": "previous_period"})).await;
+    let services = answer["services"].as_array().unwrap();
+    let shop = &services[0];
+    assert_eq!(
+        (&shop["service_name"], &shop["log_count"]),
+        (&json!("shop"), &json!(3))
+    );
+    assert_eq!(
+        (&shop["status"], &shop["error_rate_pct"]),
+        (&json!("new"), &json!(33.3))
+    );
+    assert_eq!(answer["summary"]["status_counts"], json!({"new": 2}));
+    let answer = ask("services", json!({"serviceNameSearch": "SHO"})).await;
+    assert_eq!(answer["total_services"], 1);
+    assert_eq!(answer["services"][0]["status"], "degraded");
+
+    let answer = ask("impact", json!({})).await;
+    assert_eq!(
+        (&answer["total"], &answer["logsWithSessionId"]),
+        (&json!(4), &json!(2))
+    );
+    assert_eq!(
+        (&answer["sessions"], &answer["users"]),
+        (&json!(1), &json!(1))
+    );
+    assert_eq!(answer["topSessions"], json!([{"value": "s-1", "count": 2}]));
+    assert_eq!(
+        answer["personGroupKey"],
+        json!({"source": "log", "key": "distinctId"})
+    );
+
+    let by = json!([{"key": "service_name", "source": "column"},
+        {"key": "order_id", "source": "log"}]);
+    let answer = ask("group-by", json!({"groupBys": by, "limit": 1})).await;
+    assert_eq!(answer["groups"][0]["values"], json!(["shop", "o-1"]));
+    assert_eq!(
+        (&answer["total_groups"], &answer["total_logs"]),
+        (&json!(3), &json!(4))
+    );
+    assert_eq!(answer["truncated"], true);
+
+    let answer = ask("count-ranges", json!({})).await;
+    let ranges = answer["ranges"].as_array().unwrap().iter();
+    let counts = ranges.map(|one| one["count"].as_u64().unwrap());
+    assert_eq!(
+        (counts.sum::<u64>(), &answer["interval"]),
+        (4, &json!("5m"))
+    );
+
+    let answer = ask("patterns_diff", json!({})).await;
+    let kinds = answer["entries"].as_array().unwrap().iter();
+    let mut kinds: Vec<_> = kinds
+        .map(|one| one["classification"].as_str().unwrap())
+        .collect();
+    kinds.dedup();
+    assert_eq!(kinds, ["new"], "{answer}");
+    // What comes next can be asked as it is.
+    let found = s.found(answer["next"][0]["query"].clone()).await;
+    assert!(!found.is_empty());
+
+    // The error, then its trace, then its order in all services.
+    let query = json!({"severityLevels": ["error"]});
+    let error = ask("query", query).await["results"][0].clone();
+    let anchor = json!({"logUuid": error["uuid"], "timestamp": error["timestamp"]});
+    let answer = ask("context", json!({"anchor": anchor, "limit": 1})).await;
+    assert_eq!(answer["timeline"][0]["body"], "order begins", "{answer}");
+    assert_eq!(answer["anchor"]["services"], json!(["shop"]));
+    assert!((answer["timeline"][0]["t_offset_ms"].as_f64().unwrap() + 2000.0).abs() < 500.0);
+    let keys = answer["correlation_keys"].as_array().unwrap();
+    let order = keys.iter().find(|one| one["key"] == "order_id").unwrap();
+    assert_eq!(
+        (&order["value"], &order["log_count"]),
+        (&json!("o-1"), &json!(3))
+    );
+    assert_eq!(answer["truncated"], true);
+    let next = ask("context", answer["next"][0]["query"].clone()).await;
+    assert_eq!(next["timeline"][0]["body"], "payment failed");
+    assert_eq!(next["timeline"][0]["attrs"], "");
+    let whole = ask("context", answer["next"][1]["query"].clone()).await;
+    assert_eq!(whole["anchor"]["type"], "trace", "{whole}");
+    assert_eq!(whole["spans_summary"]["span_count"], 0);
+    let order = ask("context", answer["next"][2]["query"].clone()).await;
+    let bodies = order["timeline"].as_array().unwrap().iter();
+    let bodies: Vec<_> = bodies.map(|line| line["body"].as_str().unwrap()).collect();
+    assert_eq!(bodies, ["order begins", "payment failed", "sent"]);
+
+    // Too young for any band.
+    let time =
+        json!({"date_from": Utc::now() - chrono::TimeDelta::hours(1), "date_to": Utc::now()});
+    let watched = json!({"serviceName": "shop", "dateRange": time});
+    let answer = s.ok("POST", "logs/anomalies/scan/", watched.clone()).await;
+    assert_eq!(answer["issues"], json!([]));
+    assert_eq!(answer["series"][0]["stage"], "insufficient", "{answer}");
+    let answer = s.ok("POST", "logs/anomalies/series_bands/", watched).await;
+    assert_eq!(answer["interval_minutes"], 5);
+    assert_eq!(answer["series"][0]["baseline_weeks"], 0, "{answer}");
+
+    let auth = format!("Test {}", s.team.id);
+    for (path, body) in [
+        ("logs/services/", json!({"query": {"compare": "last_year"}})),
+        ("logs/count-ranges/", json!({"query": {"targetBuckets": 0}})),
+        (
+            "logs/group-by/",
+            json!({"query": {"groupBys": [{"key": "a", "source": "x"}]}}),
+        ),
+        ("logs/context/", json!({"query": {}})),
+        ("logs/anomalies/scan/", json!({})),
+        (
+            "logs/anomalies/series_bands/",
+            json!({"serviceName": "a", "intervalMinutes": 7}),
+        ),
+    ] {
+        let (status, answer) = s.call(&auth, "POST", path, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path} {answer}");
+    }
 }
 
 #[tokio::test]

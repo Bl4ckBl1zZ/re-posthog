@@ -40,7 +40,7 @@ pub(crate) fn routes() -> OpenApiRouter<Context> {
         .routes(routes!(persons::cohorts))
         .routes(routes!(views::list, views::create))
         .routes(routes!(views::update, views::delete))
-        .routes(routes!(groups::list))
+        .routes(routes!(groups::list, groups::create))
         .routes(routes!(groups::find))
         .routes(routes!(groups::types))
         .routes(routes!(groups::rename_types))
@@ -90,7 +90,10 @@ pub(crate) fn routes() -> OpenApiRouter<Context> {
             &format!("{groups}/delete_property/"),
             post(groups::delete_property),
         )
-        .route(&format!("{groups}/"), get(groups::list))
+        .route(
+            &format!("{groups}/"),
+            get(groups::list).post(groups::create),
+        )
         .route(&format!("{groups}/find/"), get(groups::find))
         .route(&format!("{groups}_types/"), get(groups::types))
         .route(

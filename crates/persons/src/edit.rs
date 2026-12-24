@@ -19,7 +19,7 @@ use uuid::Uuid;
 use crate::erase::{self, Request};
 use crate::erase_recordings;
 use crate::results;
-use crate::store::{load_groups, save_groups};
+use crate::store::{Group, Groups, load_groups, save_groups};
 use crate::text::{clean, clean_all, is_illegal, size_all};
 use crate::work::{BRIEF, Outbox, Steps, Work, deleted_person_row, override_row};
 
@@ -388,6 +388,52 @@ pub(crate) async fn merge(
     record(&mut work, access, target, "people_merged_into", detail).await?;
     work.commit().await?;
     Ok(id)
+}
+
+/// Makes a group that nobody has sent yet.
+pub(crate) async fn create_group(
+    context: &Context,
+    access: &TeamAccess,
+    type_index: u8,
+    key: &str,
+    properties: Properties,
+) -> Result<(), ApiError> {
+    let mut work = begin(context, access.team.id).await?;
+    let is_known = "SELECT EXISTS (SELECT FROM group_types g JOIN teams t
+        ON t.project_id = g.project_id WHERE t.id = $1 AND g.type_index = $2)";
+    let is_known = sqlx::query_scalar(is_known)
+        .bind(access.team.id)
+        .bind(i16::from(type_index));
+    if !is_known.fetch_one(&mut *work.transaction).await? {
+        let detail = "There is no group type with this number.";
+        return Err(ApiError::invalid("group_type_index", detail));
+    }
+    let place = (type_index, clean(key));
+    let groups = load_groups(&mut work, std::iter::once(&place)).await?;
+    if !groups.is_empty() {
+        let detail = "There is a group with this key already.";
+        return Err(ApiError::Conflict(detail.into()));
+    }
+    let properties = clean_all(properties);
+    if size_all(&properties) > MAX_PROPERTIES_BYTES {
+        let detail = format!("The group would have more than {MAX_PROPERTIES_BYTES} bytes.");
+        return Err(ApiError::invalid("group_properties", detail));
+    }
+    let names: Vec<_> = properties.keys().cloned().collect();
+    let item = format!("{type_index}:{}", place.1);
+    let group = Group::new(work.now, properties);
+    save_groups(&mut work, Groups::from_iter([(place, group)])).await?;
+    let entry = Entry {
+        organization: access.team.organization_id,
+        team: Some(access.team.id),
+        user: access.user_id,
+        scope: "Group",
+        item: &item,
+        action: "created",
+        detail: json!({ "set": names }),
+    };
+    activity::record(&mut work.transaction, entry).await?;
+    work.commit().await
 }
 
 /// Changes the properties of a group that exists.

@@ -116,6 +116,7 @@ fn unguarded(context: Option<Context>) -> Router {
         let setup = app_ai::mcp::Setup {
             doc: serde_json::to_value(openapi()).unwrap_or_default(),
             secrets: context.secrets.clone(),
+            answered: app_ai::mcp::Answered::Stored(context.postgres.clone()),
             site: accounts::site(&context.config.public_url),
         };
         let modules = modules().split_for_parts().0.with_state(context.clone());

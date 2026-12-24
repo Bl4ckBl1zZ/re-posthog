@@ -1787,12 +1787,18 @@ async fn tags_defaults_and_messages() {
         let tags = tags.replace('"', "%22").replace('[', "%5B");
         tags.replace(']', "%5D")
     };
-    for (query, name) in [("tags=[\"web\"]", "First"), ("excluded_tags=[\"web\"]", "Second")] {
+    for (query, name) in [
+        ("tags=[\"web\"]", "First"),
+        ("excluded_tags=[\"web\"]", "Second"),
+    ] {
         let query = encoded(query);
         let list = api
             .ok("GET", &format!("experiments?{query}"), Value::Null)
             .await;
-        assert_eq!((&list["count"], &list["results"][0]["name"]), (&json!(1), &json!(name)));
+        assert_eq!(
+            (&list["count"], &list["results"][0]["name"]),
+            (&json!(1), &json!(name))
+        );
         let ids = format!("experiments/matching_ids?{query}");
         assert_eq!(api.ok("GET", &ids, Value::Null).await["total"], 1);
     }
@@ -1829,4 +1835,54 @@ async fn tags_defaults_and_messages() {
     let fourth = api.create(own).await;
     assert_eq!(fourth["stats_config"]["bayesian"]["ci_level"], 0.99);
     assert_eq!(fourth["only_count_matured_users"], false);
+}
+
+/// What one variant did more than the other, with the recordings that there are.
+#[tokio::test]
+async fn sessions_worth_watching() {
+    let api = Api::start().await;
+    let (made, first) = with_events(&api).await;
+    let at = first + Duration::hours(3);
+    let shared: Vec<_> = (60..90_u32)
+        .map(|person| api.event(person, "share", at, json!({})))
+        .collect();
+    api.insert(&shared).await;
+    let blocks: Vec<String> = ["s60", "s61", "s2"]
+        .iter()
+        .map(|session| {
+            let time = at.timestamp_millis();
+            json!({"team_id": api.team.id.0, "session_id": session, "block_id": Uuid::new_v4(),
+                "window_id": "w", "distinct_id": "d", "first_timestamp": time,
+                "last_timestamp": time + 1000, "event_count": 1, "version": 1,
+                "expires_at": (Utc::now() + Duration::days(9)).timestamp()})
+            .to_string()
+        })
+        .collect();
+    api.context
+        .clickhouse
+        .statement("INSERT INTO replay_blocks FORMAT JSONEachRow")
+        .insert(blocks.join("\n").into(), None)
+        .await
+        .unwrap();
+    let path = format!("experiments/{}/session_event_deltas", made["id"]);
+    let answer = api.ok("POST", &path, Value::Null).await;
+    let cards = answer["cards"].as_array().unwrap();
+    // Both variants bought nearly as often.
+    assert_eq!(cards.len(), 1, "{answer}");
+    let card = &cards[0];
+    assert_eq!(
+        (&card["event"], &card["variant"], &card["strength"]),
+        (&json!("share"), &json!("test"), &json!("only"))
+    );
+    assert_eq!(card["session_ids"], json!(["s61", "s60"]));
+    assert_eq!(answer["multiple_variant_persons"], 1);
+    assert_eq!(answer["variants"][1]["persons"], 60);
+    assert_eq!(
+        (&answer["too_early"], &answer["empty_reason"]),
+        (&json!(false), &Value::Null)
+    );
+    let draft = api.create(json!({"feature_flag_key": "later"})).await;
+    let path = format!("experiments/{}/session_event_deltas", draft["id"]);
+    api.refused("POST", &path, Value::Null, "not been launched")
+        .await;
 }

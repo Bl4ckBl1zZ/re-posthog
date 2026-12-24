@@ -51,15 +51,11 @@ Not confirmed:
 A personal API key as `Authorization: Bearer` goes on working everywhere that takes a header.
 
 ## Not done
-- **98 tools of PostHog:** versions and copy checks of flags, bypass rules, external references and recommendations of errors; recalculation, migration, templates
-  and prompts of experiments; trending insights; retention of events; comments, reminders and folders; alerts, anomalies, context, count
-  ranges, groups, impact, pattern differences and services of logs; APM; rules for web bots; weekly digest; suggestions for path
-  cleaning; summaries of surveys; creating groups; `generate-app-url`; revisions of functions; home settings; preparing 2FA of an
-  organisation; heatmaps; `products-enable`. Several are being built by other lanes right now and then only need a row in `more.rs`.
+- **35 tools of PostHog** for things that we nearly have. [compat/mcp.md](../../compat/mcp.md) says for each why not.
 - `system.*` in saved insights and in the check of the SQL editor, and `system.groups`, `ingestion_warnings`, `logs_views`. The rows
   travel in the request, so a query with more than about 40 kB of them fails with a hint.
 - No CORS besides the metadata: an MCP client that runs in a browser cannot connect.
-- No page in the gallery. Migration 0074 is not used.
+- No page in the gallery.
 - Known limit: within 10 seconds, the second use of a refresh token is taken for a repeated request, and the app stays connected.
   A thief who is faster than the app by less than that is not noticed, unless the old token comes again later.
 
@@ -101,3 +97,26 @@ A trial merge with each pushed `ux/*` branch gave two conflicts: `crates/query/s
 5. SQL is only checked when it runs: each table of `system.rs`, and the ones in `accounts/oauth`.
 6. Tests that count things: routes without a login, tables without a team, tools of a key.
 7. Strict types in `features/oauth`.
+
+# Second part (`integrate/mcp`, from `integrate-0.2.0`)
+**Nothing here was compiled or tested yet.** Only `rustfmt` ran.
+
+- **From the review:** a confirmation counts once (`mcp_confirmations`, migration 0074); client documents never come from a private
+  network, whatever the settings allow; no personal key without a second factor that is due; `asks_for_more_rights` fits the new scopes.
+- **New endpoints:** sums, context, impact, pattern differences and anomalies of logs; health, sums, attributes and trees of spans;
+  one comment and comments of a whole project; `POST groups`; `experiments/{id}/session_event_deltas`.
+- **New translations** in `crates/api/src/compat`: `log_alerts.rs`, `personal.rs` (reminders, home, folders, answers to comments),
+  `experiments.rs`, `facts.rs` (trends, trust, changes, retention, week of a site, products), and more in `flags`, `other`, `errors`
+  and `destinations`. They also answer `/api/reminders/` and `/api/user_home_settings/`, which name no project.
+- **`/mcp`:** 59 more tools, 322 in all.
+
+**The table:** 220 work by themselves, 12 by the tool's own code, 103 by a translation; 1035 are for products that we do not have, 35 are
+not here. Eleven that ask for MCP and marketing analytics counted as working before, since their address is only `query/`.
+
+**Differences that stay:** `mentions` of comments are UUIDs here and numbers at PostHog. The translations `bulk_delete`,
+`bulk_update_tags` and `dependent_flags` have real endpoints now and are never asked.
+
+**Where the first compile can fail:** the nested `concat!` in `accounts/comments.rs` and `compat/facts.rs`; async closures in
+`compat/facts.rs`; lifetimes of closures in `logs/src/api/{summaries,around,anomalies}.rs` and `compat/experiments.rs`.
+**Where the first run can:** SQL of ClickHouse in span trees and anomalies, HogQL with a CTE in `experiments/src/watching.rs`, HogQL of
+`compat/{facts,experiments}.rs`, SQL of Postgres in `trending` and `most_viewed`.

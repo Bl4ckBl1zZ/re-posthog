@@ -289,7 +289,7 @@ pub(crate) async fn trace(
 }
 
 /// Time of each span in which none of its children on this page ran.
-fn self_times(spans: &mut [Value]) {
+pub(super) fn self_times(spans: &mut [Value]) {
     let range = |span: &Value| {
         let start = DateTime::parse_from_rfc3339(span["timestamp"].as_str()?).ok()?;
         let start = start.timestamp_nanos_opt()?;

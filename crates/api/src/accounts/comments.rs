@@ -96,6 +96,39 @@ macro_rules! comments {
     };
 }
 
+/// The first comments of threads, with the numbers of the parameters for the teams, the kind,
+/// the thing, the comment itself and the text. What is null does not count.
+macro_rules! threads {
+    ($what:literal, $rest:literal, $teams:literal, $scope:literal, $item:literal, $id:literal,
+        $text:literal) => {
+        concat!(
+            $what,
+            " FROM comments t WHERE t.team_id = ANY($",
+            $teams,
+            ") AND ($",
+            $scope,
+            "::text IS NULL OR t.scope = $",
+            $scope,
+            ") AND ($",
+            $item,
+            "::text IS NULL OR t.item_id = $",
+            $item,
+            ") AND ($",
+            $id,
+            "::uuid IS NULL OR t.id = $",
+            $id,
+            ") AND ($",
+            $text,
+            "::text IS NULL OR EXISTS (SELECT FROM comments o
+                 WHERE coalesce(o.source_comment, o.id) = t.id AND o.deleted_at IS NULL
+                     AND strpos(lower(o.content), lower($",
+            $text,
+            ")) > 0)) AND t.source_comment IS NULL AND t.deleted_at IS NULL ",
+            $rest
+        )
+    };
+}
+
 async fn one(
     db: impl PgExecutor<'_>,
     organization: Uuid,
@@ -109,17 +142,21 @@ async fn one(
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct About {
-    /// Kind of the thing, such as `Insight`.
-    scope: String,
-    item_id: String,
+    /// Kind of the thing, such as `Insight`. Without it, all kinds count.
+    scope: Option<String>,
+    item_id: Option<String>,
 }
 
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct Listing {
-    /// Kind of the thing, such as `Insight`.
-    scope: String,
-    item_id: String,
+    /// Kind of the thing, such as `Insight`. Without it, those of all kinds.
+    scope: Option<String>,
+    item_id: Option<String>,
+    /// Only the thread that starts with this comment.
+    source_comment: Option<Uuid>,
+    /// Only threads with a comment that has this text.
+    search: Option<String>,
     /// How many threads, the newest ones. Default 50, at most 500.
     limit: Option<i64>,
 }
@@ -132,7 +169,7 @@ pub struct CommentList {
     older: i64,
 }
 
-/// What people wrote about one thing, in all environments of the project.
+/// What people wrote, about one thing or about all, in all environments of the project.
 #[utoipa::path(get, path = "/api/projects/{team_id}/comments/", operation_id = "listComments",
     tag = "comments",
     params(("team_id" = String, Path, description = "Id, or `@current`"), Listing),
@@ -148,31 +185,46 @@ pub async fn list(
     let (_, reach) = access.await?;
     let limit = listing.limit.unwrap_or(50).clamp(1, 500);
     let teams = reach.reachable_teams();
-    let all: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM comments WHERE team_id = ANY($1) AND scope = $2 AND item_id = $3
-             AND source_comment IS NULL AND deleted_at IS NULL",
-    )
-    .bind(&teams)
-    .bind(&listing.scope)
-    .bind(&listing.item_id)
-    .fetch_one(&accounts.pool)
-    .await?;
-    let results: Vec<Comment> = sqlx::query_as(comments!(
-        "AND coalesce(c.source_comment, c.id) IN (
-             SELECT t.id FROM comments t WHERE t.team_id = ANY($2) AND t.scope = $3
-                 AND t.item_id = $4 AND t.source_comment IS NULL AND t.deleted_at IS NULL
-             ORDER BY t.created_at DESC, t.id DESC LIMIT $5)
-         ORDER BY (SELECT t.created_at FROM comments t
+    if listing
+        .search
+        .as_deref()
+        .is_some_and(|text| text.contains('\0'))
+    {
+        return Err(ApiError::invalid("search", "This has invalid text."));
+    }
+    let all: i64 = sqlx::query_scalar(threads!("SELECT count(*)", "", 1, 2, 3, 4, 5))
+        .bind(&teams)
+        .bind(&listing.scope)
+        .bind(&listing.item_id)
+        .bind(listing.source_comment)
+        .bind(&listing.search)
+        .fetch_one(&accounts.pool)
+        .await?;
+    const PAGE: &str = concat!(
+        comments!("AND coalesce(c.source_comment, c.id) IN ("),
+        threads!(
+            "SELECT t.id",
+            "ORDER BY t.created_at DESC, t.id DESC LIMIT $7",
+            2,
+            3,
+            4,
+            5,
+            6
+        ),
+        ") ORDER BY (SELECT t.created_at FROM comments t
                  WHERE t.id = coalesce(c.source_comment, c.id)),
              coalesce(c.source_comment, c.id), c.source_comment IS NOT NULL, c.created_at, c.id"
-    ))
-    .bind(reach.organization_id)
-    .bind(&teams)
-    .bind(&listing.scope)
-    .bind(&listing.item_id)
-    .bind(limit)
-    .fetch_all(&accounts.pool)
-    .await?;
+    );
+    let results: Vec<Comment> = sqlx::query_as(PAGE)
+        .bind(reach.organization_id)
+        .bind(&teams)
+        .bind(&listing.scope)
+        .bind(&listing.item_id)
+        .bind(listing.source_comment)
+        .bind(&listing.search)
+        .bind(limit)
+        .fetch_all(&accounts.pool)
+        .await?;
     Ok(Json(CommentList {
         results,
         older: (all - limit).max(0),
@@ -200,7 +252,8 @@ pub async fn count(
     let (_, reach) = access.await?;
     let count = sqlx::query_scalar(
         "SELECT count(*) FROM comments c LEFT JOIN comments t ON t.id = c.source_comment
-         WHERE c.team_id = ANY($1) AND c.scope = $2 AND c.item_id = $3
+         WHERE c.team_id = ANY($1) AND ($2::text IS NULL OR c.scope = $2)
+             AND ($3::text IS NULL OR c.item_id = $3)
              AND c.deleted_at IS NULL AND t.deleted_at IS NULL
              AND NOT (c.is_task AND c.completed_at IS NOT NULL)",
     )
@@ -561,6 +614,28 @@ pub async fn create(
     Ok((StatusCode::CREATED, comment))
 }
 
+#[utoipa::path(get, path = "/api/projects/{team_id}/comments/{id}/",
+    operation_id = "getComment", tag = "comments",
+    params(("team_id" = String, Path, description = "Id, or `@current`"), ("id" = Uuid, Path)),
+    responses((status = 200, body = Comment), (status = "4XX", body = ErrorBody)))]
+pub async fn read(
+    Service(accounts): Service,
+    Ids((team, id)): Ids<(String, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Json<Comment>, ApiError> {
+    let scope = Scope::read("comment");
+    let access = accounts.environment_access(&headers, &team, scope, Level::Member);
+    let (_, reach) = access.await?;
+    let is_here = "SELECT EXISTS (SELECT FROM comments WHERE id = $1 AND team_id = ANY($2))";
+    let is_here = sqlx::query_scalar(is_here)
+        .bind(id)
+        .bind(reach.reachable_teams());
+    match is_here.fetch_one(&accounts.pool).await? {
+        true => one(&accounts.pool, reach.organization_id, id).await,
+        false => Err(ApiError::NotFound),
+    }
+}
+
 #[derive(Deserialize, ToSchema)]
 pub struct UpdateComment {
     content: Option<String>,
@@ -709,7 +784,10 @@ pub async fn react(
     let is_emoji = !input.emoji.is_empty()
         && input.emoji.len() <= 40
         && !input.emoji.is_ascii()
-        && !input.emoji.chars().any(|c| c.is_control() || c.is_alphanumeric());
+        && !input
+            .emoji
+            .chars()
+            .any(|c| c.is_control() || c.is_alphanumeric());
     if !is_emoji {
         return Err(ApiError::invalid("emoji", "This is not an emoji."));
     }
@@ -750,8 +828,14 @@ mod tests {
     #[test]
     fn links_lead_to_the_page_of_the_thing() {
         assert_eq!(page_of("Insight", "aBc123"), "/insights/aBc123");
-        assert_eq!(page_of("SessionRecordingPlaylist", "7"), "/replay/playlists/7");
-        assert_eq!(page_of("Person", "a/../b?c#d ü"), "/persons/a%2F..%2Fb%3Fc%23d%20%C3%BC");
+        assert_eq!(
+            page_of("SessionRecordingPlaylist", "7"),
+            "/replay/playlists/7"
+        );
+        assert_eq!(
+            page_of("Person", "a/../b?c#d ü"),
+            "/persons/a%2F..%2Fb%3Fc%23d%20%C3%BC"
+        );
         assert_eq!(page_of("Something", "1"), "");
     }
 

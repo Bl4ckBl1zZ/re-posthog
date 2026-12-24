@@ -7,7 +7,7 @@ use app_core::query::{Freshness, QueryRequest};
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -87,7 +87,10 @@ async fn sorted(
     order: Option<&Order>,
     limit: i64,
 ) -> Result<(Vec<Row>, Option<u32>), ApiError> {
-    let properties = filters.properties.as_deref().filter(|text| !text.is_empty());
+    let properties = filters
+        .properties
+        .as_deref()
+        .filter(|text| !text.is_empty());
     let properties: Value = serde_json::from_str(properties.unwrap_or("[]"))
         .map_err(|_| ApiError::invalid("properties", "Must be JSON."))?;
     let place = filters.cursor.as_deref().filter(|text| !text.is_empty());
@@ -397,6 +400,52 @@ pub(crate) async fn rename_types(
     }
     transaction.commit().await?;
     Ok(Json(all_types(&context, project).await?))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub(crate) struct NewGroup {
+    group_type_index: i16,
+    /// At most 400 letters.
+    group_key: String,
+    #[serde(default)]
+    #[schema(value_type = Object)]
+    group_properties: Properties,
+}
+
+/// Makes a group before an event has it.
+#[utoipa::path(post, path = "/api/projects/{team_id}/groups", operation_id = "createGroup",
+    params(("team_id" = i64, Path)), request_body = NewGroup,
+    responses((status = 201, body = GroupBody), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody),
+        (status = 409, description = "There is one already", body = ErrorBody),
+        (status = 503, description = "Try again", body = ErrorBody)))]
+pub(crate) async fn create(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    Path(team_id): Path<String>,
+    new: Result<Json<NewGroup>, JsonRejection>,
+) -> Result<(StatusCode, Json<GroupBody>), ApiError> {
+    let access = context.auth.team(&headers, team(&team_id)?, WRITE).await?;
+    let new = body(new)?;
+    let wrong = || ApiError::invalid("group_type_index", "There is no such group type.");
+    let index = u8::try_from(new.group_type_index).map_err(|_| wrong())?;
+    let key = new.group_key.trim();
+    if key.is_empty() || key.chars().count() > MAX_ID_CHARS {
+        let detail = format!("Must have 1 to {MAX_ID_CHARS} letters.");
+        return Err(ApiError::invalid("group_key", detail));
+    }
+    if new.group_properties.keys().any(String::is_empty) {
+        let detail = "Must not have an empty name.";
+        return Err(ApiError::invalid("group_properties", detail));
+    }
+    let which = Which {
+        group_type_index: new.group_type_index,
+        group_key: key.to_owned(),
+    };
+    edit::create_group(&context, &access, index, key, new.group_properties).await?;
+    let made = find(State(context), headers, Path(team_id), Ok(Query(which))).await?;
+    Ok((StatusCode::CREATED, made))
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
