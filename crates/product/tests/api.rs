@@ -1,8 +1,10 @@
 //! The endpoints, against the lane's database.
 #![allow(clippy::unwrap_used)]
 
+use std::ops::Range;
 use std::sync::Arc;
 
+use app_core::blob::{BlobError, BlobStore};
 use app_core::client::ClientAddress;
 use app_core::context::Context;
 use app_core::teams::Team;
@@ -10,6 +12,7 @@ use app_core::testing::{self, FakeQueries};
 use axum::Router;
 use axum::body::Body;
 use axum::http::Request;
+use bytes::Bytes;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -585,15 +588,17 @@ async fn templates_are_changed_and_copied() {
 #[tokio::test]
 async fn pictures_are_kept_and_shown() {
     let api = Api::start().await;
-    let dot = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
     let made = api
-        .ok("POST", "uploaded_media/", json!({"name": "dot.gif", "data": dot}))
+        .ok("POST", "uploaded_media/", json!({"name": "dot.gif", "data": DOT}))
         .await;
     let path = made["image_location"].as_str().unwrap().to_owned();
     let request = Request::builder().uri(&path).body(Body::empty()).unwrap();
     let response = api.router.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), 200);
     assert_eq!(response.headers()["content-type"], "image/gif");
+    assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+    let policy = &response.headers()["content-security-policy"];
+    assert_eq!(policy, "default-src 'none'; sandbox");
     // An SVG could have scripts.
     for wrong in ["PHN2Zz48L3N2Zz4=", "not base64", ""] {
         let (status, _) = api
@@ -607,6 +612,101 @@ async fn pictures_are_kept_and_shown() {
             .await;
         assert_eq!(status, 404);
     }
+}
+
+const DOT: &str = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+
+#[tokio::test]
+async fn only_those_who_may_write_upload_pictures() {
+    let api = Api::start().await;
+    let path = format!("/api/projects/{}/uploaded_media/", api.team.id);
+    let own = format!("Test {}", api.team.id);
+    let readonly = format!("{own} readonly");
+    let stranger = format!("Test {}", api.foreign.id);
+    let callers = [
+        (None, 401),
+        (Some(&stranger), 404),
+        (Some(&readonly), 403),
+        (Some(&own), 201),
+    ];
+    for (caller, expected) in callers {
+        // The name says nothing about what it is.
+        let body = json!({"name": "x.html", "data": DOT});
+        let caller = caller.map(String::as_str);
+        let (status, answer) = api.send(caller, "POST", &path, body).await;
+        assert_eq!(status, expected, "{caller:?} {answer}");
+        if status == 201 {
+            assert_eq!(answer["content_type"], "image/gif");
+        }
+    }
+    let html = json!({"name": "x.png", "data": "PCFkb2N0eXBlIGh0bWw+"});
+    assert_eq!(api.call("POST", "uploaded_media/", html).await.0, 400);
+}
+
+async fn pictures(api: &Api) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM uploaded_media WHERE team_id = $1")
+        .bind(api.team.id)
+        .fetch_one(&api.context.postgres)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_project_has_a_limit_for_pictures() {
+    let api = Api::start().await;
+    sqlx::query(
+        "INSERT INTO uploaded_media (team_id, file_name, content_type, location)
+         SELECT $1, '', 'image/gif', 'media/none' FROM generate_series(1, 999)",
+    )
+    .bind(api.team.id)
+    .execute(&api.context.postgres)
+    .await
+    .unwrap();
+    let dot = json!({"data": DOT});
+    api.ok("POST", "uploaded_media/", dot.clone()).await;
+    let (status, answer) = api.call("POST", "uploaded_media/", dot).await;
+    assert_eq!((status, &answer["attr"]), (400, &json!("data")));
+    assert_eq!(pictures(&api).await, 1000);
+    let prefix = format!("media/{}/", api.team.id);
+    let files = api.context.blobs.list(&prefix, "", 10).await.unwrap();
+    assert_eq!(files.len(), 1, "nothing is stored for the one too many");
+}
+
+/// A store whose disk is full.
+struct FullDisk;
+
+#[async_trait::async_trait]
+impl BlobStore for FullDisk {
+    async fn put(&self, _: &str, _: Bytes) -> Result<(), BlobError> {
+        Err(BlobError::Storage("no space".into()))
+    }
+
+    async fn get(&self, _: &str, _: Range<u64>) -> Result<Bytes, BlobError> {
+        Err(BlobError::NotFound)
+    }
+
+    async fn size(&self, _: &str) -> Result<u64, BlobError> {
+        Err(BlobError::NotFound)
+    }
+
+    async fn delete(&self, _: &str) -> Result<(), BlobError> {
+        Ok(())
+    }
+
+    async fn list(&self, _: &str, _: &str, _: usize) -> Result<Vec<String>, BlobError> {
+        Ok(Vec::new())
+    }
+}
+
+#[tokio::test]
+async fn a_picture_that_cannot_be_stored_leaves_nothing() {
+    let mut api = Api::start().await;
+    api.context.blobs = Arc::new(FullDisk);
+    let router = app_product::routes().split_for_parts().0;
+    api.router = router.with_state(api.context.clone());
+    let dot = json!({"data": DOT});
+    assert_eq!(api.call("POST", "uploaded_media/", dot).await.0, 503);
+    assert_eq!(pictures(&api).await, 0);
 }
 
 #[tokio::test]

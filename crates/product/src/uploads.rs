@@ -5,7 +5,7 @@ use app_core::auth::Scope;
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use axum::Json;
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{DefaultBodyLimit, FromRequest, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -23,6 +23,9 @@ use crate::http::{Body, Params, access, add};
 const WRITE: Scope = Scope::write("dashboard");
 /// As in PostHog.
 const LARGEST: usize = 4 << 20;
+/// Of one project, with those that came along from PostHog. Nothing removes a picture before
+/// its project goes, so without this one key could fill the disk.
+const MOST: i64 = 1000;
 /// Strangers can ask for pictures of public dashboards, and each is read as a whole.
 static READERS: Semaphore = Semaphore::const_new(8);
 
@@ -55,9 +58,11 @@ async fn upload(
     State(context): State<Context>,
     Params(team): Params<i64>,
     headers: HeaderMap,
-    body: Body,
+    request: Request,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    // Before the body, which is large: strangers do not get to send one.
     let access = access(&context, &headers, team, WRITE).await?;
+    let body = Body::from_request(request, &context).await?;
     let invalid = |detail: &str| ApiError::invalid("data", detail);
     let name = body.text("name", 400)?.unwrap_or_default();
     let data = body.0.get("data").and_then(Value::as_str);
@@ -72,14 +77,12 @@ async fn upload(
         kind_of(&data).ok_or_else(|| invalid("Only PNG, JPEG, GIF and WebP pictures work."))?;
     let id = Uuid::new_v4();
     let location = format!("media/{}/{id}", access.owner);
-    let stored = context.blobs.put(&location, Bytes::from(data)).await;
-    stored.map_err(|error| {
-        tracing::error!(%error, "cannot store a picture");
-        ApiError::Unavailable("The picture could not be stored. Try again in a moment.".into())
-    })?;
-    sqlx::query(
+    // The row comes first, so that there is no file that nothing knows of. Requests at the same
+    // moment can go past the limit by their own number, which does no harm.
+    let kept = sqlx::query(
         "INSERT INTO uploaded_media (id, team_id, file_name, content_type, location, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6)",
+         SELECT $1::uuid, $2::bigint, $3::text, $4::text, $5::text, $6::bigint
+         WHERE (SELECT count(*) FROM uploaded_media WHERE team_id = $2::bigint) < $7::bigint",
     )
     .bind(id)
     .bind(access.owner)
@@ -87,14 +90,30 @@ async fn upload(
     .bind(kind)
     .bind(&location)
     .bind(access.user)
+    .bind(MOST)
     .execute(&context.postgres)
     .await?;
+    if kept.rows_affected() == 0 {
+        let detail = format!("This project has {MOST} pictures, and cannot have more.");
+        return Err(invalid(&detail));
+    }
+    if let Err(error) = context.blobs.put(&location, Bytes::from(data)).await {
+        tracing::error!(%error, "cannot store a picture");
+        sqlx::query("DELETE FROM uploaded_media WHERE id = $1")
+            .bind(id)
+            .execute(&context.postgres)
+            .await?;
+        let detail = "The picture could not be stored. Try again in a moment.";
+        return Err(ApiError::Unavailable(detail.into()));
+    }
     let answer = json!({"id": id, "name": name, "content_type": kind,
         "image_location": format!("/uploaded_media/{id}")});
     Ok((StatusCode::CREATED, Json(answer)))
 }
 
-/// Also those that came along from PostHog, which has them under the same address.
+/// Also those that came along from PostHog, which has them under the same address. It asks for
+/// no account, as public dashboards show them: the random id is what one has to know, and
+/// nothing lists the ids.
 async fn show(
     State(context): State<Context>,
     Params(id): Params<Uuid>,
@@ -119,6 +138,11 @@ async fn show(
     let mut response = data.into_response();
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+    // The server says this for every answer. Here it must hold whatever is around it.
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
     headers.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("public, max-age=31536000, immutable"),
@@ -140,7 +164,14 @@ mod tests {
         assert_eq!(kind_of(b"GIF89a"), Some("image/gif"));
         assert_eq!(kind_of(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
         assert_eq!(kind_of(b"\xff\xd8\xff\xe0"), Some("image/jpeg"));
-        for other in [&b""[..], b"<svg onload=alert(1)>", b"RIFF\0\0\0\0WAVE", b"%PDF"] {
+        let others = [
+            &b""[..],
+            b"<svg onload=alert(1)>",
+            b"<!doctype html>",
+            b"RIFF\0\0\0\0WAVE",
+            b"%PDF",
+        ];
+        for other in others {
             assert_eq!(kind_of(other), None);
         }
     }

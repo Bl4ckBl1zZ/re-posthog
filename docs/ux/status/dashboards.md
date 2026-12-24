@@ -81,6 +81,25 @@ Of 60 entries 56 are done, 3 partly (13, 17, 28) and 1 was left as it is on purp
 
 Fresh eyes on the running app are still needed: all of this was compared by reading code.
 
+## Added after the first report
+
+**Subscribe and Alerts** (`ux/web`, be0f2cd3)
+- Nothing here uses `MessagesMenu`. The bar of a dashboard has `SubscriptionButton`.
+- "Alerts" in the menu of a tile opens `ManageAlerts` of `ux/web` directly, **not** through `AlertButton`. That one keeps its dialog beside its trigger: in the menu
+  the dialog would go when the menu closes, and around the menu it would ask for the alerts of every tile, only for a number that the entry does not show.
+- `ManageSubscriptions` stays for the links in messages (`?open=subscriptions&subscription=<id>`), as `SubscriptionButton` cannot be opened by an address.
+
+**Pictures** (`uploads.rs`), read as an attacker
+- Was right already: the kind comes from the first bytes, never from the name or from what the client says (PNG, JPEG, GIF, WebP; no SVG, no HTML), also for each
+  picture that came along from PostHog, when it is shown; 4 MB each; a policy of its own (`default-src 'none'; sandbox`); all files go with the project.
+- New: at most 1000 pictures in a project, those from PostHog included. The rights are checked before the body is read. `nosniff` is set here too, and not only by the
+  server around it. The row is written before the file, and goes again if the file cannot be stored, so no file stays that nothing knows of.
+- Uploading needs the right to change dashboards. Seeing a picture needs no account, only its address with a random UUID (122 bits), which no list gives to strangers.
+  **It stays visible to those who know the address, also after sharing is turned off**, until the project is deleted.
+- Pictures that no text uses any more are not removed, and count.
+
+**Names of props**: compared with `ux/insights` (aff0d2d3). `noteSlot` and `onZoom` are as used here.
+
 ## Wanted from others
 
 **shell**

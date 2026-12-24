@@ -18,7 +18,7 @@ export const SCOPE_NAMES: Record<AnnotationScope, string> = {
   organization: 'Organisation',
 }
 
-/** One period below a chart, as `annotationSlot` of the charts gives it. */
+/** One period below a chart, as `noteSlot` of `InsightResult` gives it. */
 export interface NotePlace {
   /** The start of the period. */
   day: string
