@@ -139,3 +139,9 @@ SELECT day, sum(n) AS events FROM (
   SELECT toDate(timestamp) AS day, count() AS n FROM events GROUP BY day
   UNION ALL SELECT toDate(now()) - number AS day, 0 AS n FROM (SELECT arrayJoin(range(30)) AS number)
 ) GROUP BY day ORDER BY day;
+
+WITH firsts AS (
+  SELECT distinct_id AS account, min(timestamp) AS joined FROM events WHERE event = 'signed up'
+  GROUP BY distinct_id HAVING {filters(joined AS timestamp, null AS 'plan')}
+), steps AS (SELECT *, arrayJoin([1, 7, 30]) AS d FROM firsts)
+SELECT d, count() AS accounts, countIf(joined + toIntervalDay(d) < now()) AS over FROM steps GROUP BY d ORDER BY d

@@ -1,6 +1,7 @@
 /** The looks of SQL insights: PostHog's `chartSettings` and `tableSettings`, as they are stored. */
 import { type AxisLook, BREAKDOWN_NULL, type GoalLine, type ResultLook, type TrendResult, type ValueFormat } from '@/charts'
 import { slotOf } from '@/features/insights/looks'
+import { goalExtras, isLeftOut } from '@/features/insights/sql-extras'
 
 export interface Formatting {
   style?: 'none' | 'number' | 'short' | 'percent' | undefined
@@ -20,6 +21,8 @@ export interface ColumnSettings {
         yAxisPosition?: 'left' | 'right' | undefined
         trendLine?: boolean | undefined
         valueLabels?: 'auto' | 'show' | 'hide' | undefined
+        /** Does not count in the row with the total. */
+        excludeFromTotal?: boolean | undefined
         [key: string]: unknown
       }
     | undefined
@@ -39,6 +42,10 @@ export interface StoredGoal {
   calculation?: 'fixed' | 'mean' | 'median' | 'min' | 'max' | undefined
   scope?: 'all' | 'series' | undefined
   displayIfCrossed?: boolean | undefined
+  borderColor?: string | undefined
+  /** Without it, the label is there. */
+  displayLabel?: boolean | undefined
+  position?: 'start' | 'end' | undefined
 }
 
 /** `chartSettings` without the columns. What is not here is kept and not drawn. */
@@ -60,7 +67,113 @@ export interface ChartLook {
   showMovingAverage?: boolean | undefined
   movingAverageIntervals?: number | undefined
   colorBarsByCategory?: boolean | undefined
+  xAxisDateFormat?: string | undefined
+  /** In degrees. */
+  xAxisTickRotation?: number | undefined
+  showXAxisTicks?: boolean | undefined
+  showXAxisBorder?: boolean | undefined
+  showYAxisBorder?: boolean | undefined
+  valueLabelPosition?: 'end' | 'center' | undefined
+  valueLabelBackground?: boolean | undefined
+  valueLabelColor?: string | undefined
+  valueLabelBackgroundColor?: string | undefined
+  valueLabelFontSize?: number | undefined
+  valueLabelRotation?: number | undefined
+  /** The part between bars that stays empty, from 0 to 1. */
+  barGap?: number | undefined
+  showTotalRow?: boolean | undefined
+  showLastPointAsIncomplete?: boolean | undefined
+  /** Without it, there are none. */
+  showAnnotations?: boolean | undefined
+  /** Only those of one level. */
+  annotationsScope?: string | undefined
+  heatmap?: HeatSettings | undefined
+  scatter?: ScatterSettings | undefined
+  boxPlot?: BoxSettings | undefined
+  metric?: MetricSettings | undefined
+  pie?: PieSettings | undefined
+  /** An older form of the total in `pie`. */
+  showPieTotal?: boolean | undefined
   [key: string]: unknown
+}
+
+export interface HeatSettings {
+  xAxisColumn?: string | undefined
+  xAxisSortOrder?: 'asc' | 'desc' | undefined
+  xAxisLabel?: string | undefined
+  yAxisColumn?: string | undefined
+  yAxisLabel?: string | undefined
+  valueColumn?: string | undefined
+  nullLabel?: string | undefined
+  nullValue?: string | undefined
+  gradient?: { value: number; color: string }[] | undefined
+  gradientPreset?: string | undefined
+  gradientScaleMode?: 'absolute' | 'relative' | undefined
+  sortColumn?: string | undefined
+  sortOrder?: 'asc' | 'desc' | undefined
+}
+
+export interface ScatterSettings {
+  xScale?: 'linear' | 'logarithmic' | undefined
+  xStartAtZero?: boolean | undefined
+  showBestFit?: boolean | undefined
+}
+
+/** What PostHog draws where nobody has chosen anything, for the settings that our charts would draw in another way. */
+export const withUsual = (look: ChartLook): ChartLook => ({
+  ...look,
+  valueLabelBackground: look.valueLabelBackground ?? true,
+  showTotalRow: look.showTotalRow ?? true,
+  barGap: look.barGap ?? 0.2,
+})
+
+export const isSmooth = ({ chartStyle }: ChartLook) => chartStyle?.curve !== 'linear'
+
+/** The same for a pie, a ring or a bar of shares. The total is there with the values, and always in a bar. */
+export function pieOf({ pie, showPieTotal }: ChartLook, isBar = false) {
+  const { sliceContent, valueDisplay, showTotal } = record<PieSettings>(pie)
+  const content = sliceContent ?? 'values'
+  return { sliceContent: content, valueDisplay: valueDisplay ?? 'absolute', showTotal: showTotal ?? showPieTotal ?? (isBar || content === 'values') } as const
+}
+
+/** What PostHog stores when somebody chooses a pie or a ring: names on the slices, and in a ring the total. */
+export function pickedLook(look: ChartLook, display: string): ChartLook {
+  const pie = record<PieSettings>(look.pie)
+  if (display !== 'ActionsPie' && display !== 'ActionsDonut') return look
+  return { ...look, pie: { ...pie, sliceContent: pie.sliceContent ?? 'labels', ...(display === 'ActionsDonut' && { showTotal: pie.showTotal ?? true }) } }
+}
+
+/** Where the legend is if nobody says so. */
+export const legendPlace = (display: string) => (display === 'ActionsPie' || display === 'ActionsDonut' ? 'right' : display === 'ActionsProportionBar' ? 'bottom' : 'top')
+
+/** Names of columns. `null` is none, also where one has the usual name. */
+export interface BoxSettings {
+  xAxisColumn?: string | null | undefined
+  seriesColumn?: string | null | undefined
+  minColumn?: string | null | undefined
+  p25Column?: string | null | undefined
+  medianColumn?: string | null | undefined
+  meanColumn?: string | null | undefined
+  p75Column?: string | null | undefined
+  maxColumn?: string | null | undefined
+  excludeOutliers?: boolean | undefined
+}
+
+export interface MetricSettings {
+  summary?: 'total' | 'average' | 'latest' | undefined
+  showChange?: boolean | undefined
+  changeIncreaseColor?: string | undefined
+  changeDecreaseColor?: string | undefined
+  /** The line has the colour of the change too. */
+  colorByDirection?: boolean | undefined
+  lineIncreaseColor?: string | undefined
+  lineDecreaseColor?: string | undefined
+}
+
+export interface PieSettings {
+  sliceContent?: 'labels' | 'values' | 'none' | undefined
+  valueDisplay?: 'absolute' | 'percentage' | undefined
+  showTotal?: boolean | undefined
 }
 
 export interface ValueLook {
@@ -74,6 +187,10 @@ export interface ValueLook {
 export interface TableLook {
   columns?: { column: string; settings?: ColumnSettings | undefined }[] | undefined
   conditionalFormatting?: Rule[] | undefined
+  /** Names of columns that stay at the left. */
+  pinnedColumns?: string[] | undefined
+  /** Rows become columns. */
+  transpose?: boolean | undefined
   [key: string]: unknown
 }
 
@@ -133,7 +250,7 @@ export function colorLook(color: unknown): Pick<ResultLook, 'slot' | 'color'> {
   return toRgb(known) ? { color: known } : {}
 }
 
-function toRgb(color: string): [number, number, number] | null {
+export function toRgb(color: string): [number, number, number] | null {
   const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color)?.[1]
   if (hex) {
     const full = hex.length === 3 ? [...hex].map((digit) => digit + digit).join('') : hex
@@ -196,6 +313,8 @@ export function seriesLook(settings: ColumnSettings | undefined, base: SeriesKin
     ...(!split && display.trendLine === true && { trend: true }),
     ...(!split && display.valueLabels === 'show' && { showValues: true }),
     ...(!split && display.valueLabels === 'hide' && { showValues: false }),
+    // Shares do not add up.
+    ...((isLeftOut(display) || record<Formatting>(formatting).style === 'percent') && { leftOutOfTotal: true }),
   }
 }
 
@@ -237,8 +356,9 @@ export function goalsOf({ goalLines }: ChartLook, results: readonly TrendResult[
   const left = results.filter((one) => !one.look?.axis)
   // PostHog multiplies percentages before it draws them, so its fixed lines are 100 times as high.
   const factor = !isPercent && left[0]?.look?.format?.kind === 'percentage_scaled' ? 0.01 : 1
-  return records<StoredGoal>(goalLines).flatMap(({ label, value, calculation, scope, displayIfCrossed }): GoalLine[] => {
-    const more = { ...(displayIfCrossed === true && { displayIfCrossed }) }
+  return records<StoredGoal>(goalLines).flatMap((stored): GoalLine[] => {
+    const { label, value, calculation, scope, displayIfCrossed } = stored
+    const more = { ...goalExtras(stored), ...(displayIfCrossed === true && { displayIfCrossed }) }
     const name = text(label) ?? 'Goal'
     const calculate = calculation && CALCULATIONS[calculation]
     if (!calculate) return typeof value === 'number' && Number.isFinite(value) ? [{ label: name, value: value * factor, ...more }] : []

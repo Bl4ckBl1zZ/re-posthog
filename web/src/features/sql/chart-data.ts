@@ -51,7 +51,7 @@ export function choose({ columns, types, rows }: Rows, settings: ChartSettings):
   return { x, y, breakdown }
 }
 
-const toNumber = (value: unknown): number | null => {
+export const toNumber = (value: unknown): number | null => {
   if (value === null || value === undefined || value === '') return null
   const number = Number(value)
   return Number.isFinite(number) ? number : null
@@ -197,7 +197,7 @@ export function byRow({ columns, rows }: Rows, { x, y }: Choice, { look, columns
     y.map((name, order): TrendResult => {
       const value = xAt < 0 ? `Row ${index + 1}` : toLabel(row[xAt])
       const total = toNumber(row[columns.indexOf(name)])
-      const { slot, color, format, label } = seriesLook(settings[name], 'bar')
+      const { slot, color, format, label, showValues } = seriesLook(settings[name], 'bar')
       const key = valueKey(xAt < 0 ? value : row[xAt])
       if (!places.has(key)) places.set(key, places.size)
       const byValue = look.colorBarsByCategory === true && y.length === 1
@@ -210,7 +210,7 @@ export function byRow({ columns, rows }: Rows, { x, y }: Choice, { look, columns
         days: [],
         count: total ?? 0,
         aggregated_value: total,
-        look: { ...(own.slot !== undefined && { slot: own.slot }), ...(own.color !== undefined && { color: own.color }), ...(format && { format }) },
+        look: { ...(own.slot !== undefined && { slot: own.slot }), ...(own.color !== undefined && { color: own.color }), ...(format && { format }), ...(showValues !== undefined && { showValues }) },
       }
     }),
   )

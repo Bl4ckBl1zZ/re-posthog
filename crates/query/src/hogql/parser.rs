@@ -2,6 +2,8 @@
 //! expressions. Reading takes time in proportion to the length of the text, and
 //! trees never get deeper than [`MAX_DEPTH`].
 
+use std::collections::HashSet;
+
 use super::ast::*;
 use super::build;
 use super::error::{Error, Result, Span};
@@ -1259,6 +1261,9 @@ impl Parser {
         while self.symbol(".") {
             path.push(self.name("a name after `.`")?);
         }
+        if (path == ["filters"] || path == ["filters", "previous"]) && self.symbol("(") {
+            return self.bound_filters(&path.join("."));
+        }
         if path == ["filters", "breakdown"] || path == ["filters", "interval"] {
             let is_breakdown = path[1] == "breakdown";
             if self.symbol("(") {
@@ -1283,11 +1288,36 @@ impl Parser {
             }
         }
         if self.is_symbol("(") || self.is_symbol(":") {
-            let instead = "Use a name such as `{filters}` or `{variables.country}`.";
+            let instead = "Use a name such as `{filters}` or `{variables.country}`, or \
+                           `{filters(my_column AS timestamp)}`.";
             return Err(self.unsupported("This placeholder", instead));
         }
         self.expect("}")?;
         Ok(ExprKind::Placeholder(path))
+    }
+
+    /// The rest of `{filters(joined AS timestamp, plan AS 'plan')}`: what the filters are
+    /// about in this query, by their keys. The compiler puts the condition in its place.
+    fn bound_filters(&mut self, path: &str) -> Result<ExprKind> {
+        let start = self.span();
+        let pairs = self.list_until(")", Self::binding)?;
+        let mut keys = HashSet::new();
+        for pair in &pairs {
+            let Some(name) = pair.first() else { continue };
+            if let ExprKind::Constant(Constant::String(key)) = &name.kind
+                && !keys.insert(key.as_str())
+            {
+                let message = format!("`{{{path}(...)}}` has `{key}` more than once.");
+                return Err(Error::new(message, name.span));
+            }
+        }
+        if pairs.is_empty() {
+            let message = format!("`{{{path}(...)}}` needs a column.");
+            let instead = format!("Write `{{{path}(my_column AS timestamp)}}`.");
+            return Err(Error::new(message, start).suggest(instead));
+        }
+        self.expect("}")?;
+        Ok(call(&format!("{{{path}}}"), pairs.concat()))
     }
 
     /// `(query)`, `(expr)`, `(a, b)` or `(a, b) -> expr`.

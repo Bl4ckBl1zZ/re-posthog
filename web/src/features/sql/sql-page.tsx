@@ -1,40 +1,52 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
-import { CircleAlert, CircleCheck, Ellipsis, Filter, Link2, PanelLeft, Pencil, Play, Save, Square, Variable as VariableIcon } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronDown, CircleAlert, CircleCheck, History as HistoryIcon, PanelLeftClose, PanelLeftOpen, Play, Plus, Save, Square, X } from 'lucide-react'
+import { type PointerEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { type QuerySpec, useQueryRun } from '@/api/query'
 import { useCurrentProject } from '@/app/session'
+import { useRecent } from '@/app/star'
 import { Button, IconButton } from '@/components/button'
-import { CodeEditor, type EditorHandle } from '@/components/code-editor'
-import { DateRangePicker } from '@/components/date-range-picker'
 import { Dialog, DialogActions } from '@/components/dialog'
-import { Field, TextArea, TextField } from '@/components/field'
-import { Form } from '@/components/form'
-import { Menu, MenuItem, MenuSeparator } from '@/components/menu'
-import { Kbd, PageHeader } from '@/components/page'
-import { isComplete, PropertyFilterEditor } from '@/components/property-filter'
-import { Switch } from '@/components/switch'
-import { Tabs } from '@/components/tabs'
+import { Menu, MenuItem } from '@/components/menu'
+import { Kbd } from '@/components/page'
+import { isComplete } from '@/components/property-filter'
+import { SceneHeader } from '@/components/scene'
 import { toast } from '@/components/toast'
 import { insightQuery } from '@/features/insights/api'
 import { LOSS_TEXT, LossBanner } from '@/features/insights/loss'
 import { copyText } from '@/lib/clipboard'
+import { cx } from '@/lib/cx'
 import { useSettled } from '@/lib/use-settled'
 
-import { complete, createInsight, getInsight, type Problem, updateInsight, validationQuery, type Variable, variablesQuery } from './api'
+import { type Address, useAddress, writeAddress } from './address'
+import { complete, getInsight, type Problem, schemaQuery, type SchemaTable, updateInsight, validationQuery, type Variable, variablesQuery } from './api'
+import { Review } from './diff-view'
+import { type Help, SqlEditor, type SqlEditorHandle } from './editor/sql-editor'
+import { EditorMenu } from './editor-menu'
+import { statementAt, statementsOf, withoutEnd } from './editor/statements'
+import { FiltersMenu } from './filters-menu'
 import { History } from './history'
-import { type Draft, emptyDraft, fromInsight, toInsight, toQuery, usesFilters } from './node'
-import { Results } from './results'
+import { pickedLook } from './looks'
+import { type Display, type Draft, emptyDraft, fromInsight, looksOf, quoteName, toInsight, toQuery, usesFilters, withoutVariable } from './node'
+import { startResize, useStored } from './panes'
 import { RatesNote } from './rates-note'
+import { Results } from './results'
+import { type Candidates, SaveDialog } from './save-dialog'
 import { SchemaBrowser } from './schema-browser'
-import { fingerprint, isChanged, type PastQuery, type SqlTab, useHistory, useSqlTabs } from './store'
+import { fingerprint, isChanged, type OutputTab, type PastQuery, savedDraft, type SqlTab, useHistory, useSqlTabs, withoutInsight } from './store'
 import { TabBar } from './tab-bar'
-import { NewVariableDialog, VariableInputs } from './variables'
+import { VariablesMenu } from './variables'
+import { Versions } from './versions'
 
 const route = getRouteApi('/signed-in/project/$teamId/sql')
 const NO_VARIABLES: Variable[] = []
+const NO_DASHBOARDS: number[] = []
+const PIES: Display[] = ['ActionsPie', 'ActionsDonut']
+/** Of the tree at the left, in pixels. Dragged to less than `CLOSES`, it goes away. */
+const TREE = { usual: 300, least: 200, most: 600, closes: 60 }
+const EDITOR = { usual: 300, least: 100 }
 
 export function SqlPage() {
   const { team } = useCurrentProject()
@@ -42,7 +54,7 @@ export function SqlPage() {
   return <Editor key={team.id} teamId={team.id} timezone={team.timezone} />
 }
 
-/** Unfinished filters stay in the editor and out of the query. */
+/** Unfinished filters stay in the menu and out of the query. */
 const runnable = (draft: Draft): Draft => ({
   ...draft,
   filters: {
@@ -51,27 +63,55 @@ const runnable = (draft: Draft): Draft => ({
   },
 })
 
+/** Something that somebody takes or leaves, shown in place of the editor. */
+interface Suggestion {
+  before: string
+  after: string
+  accept: string
+  reject: string
+  onAccept: () => void
+}
+
 function Editor({ teamId, timezone }: { teamId: number; timezone: string }) {
-  const { tabs, active, select, change, changeDraft, open, close } = useSqlTabs(teamId)
+  const { tabs, active, select, change, changeDraft, open, openEmpty, close } = useSqlTabs(teamId)
   const history = useHistory(teamId)
   const { draft } = active
   // Without the list, variables are plain text fields.
   const variables = useQuery(variablesQuery(teamId)).data ?? NO_VARIABLES
+  const tables = useQuery({ ...schemaQuery(teamId), select: (answer) => answer.tables }).data
   const [started, setStarted] = useState<Record<string, QuerySpec>>({})
-  const [dialog, setDialog] = useState<'save' | 'rename' | 'variable' | null>(null)
-  const [side, setSide] = useState<'schema' | 'history'>('schema')
-  const [hasSide, setHasSide] = useState(() => window.matchMedia('(min-width: 1024px)').matches)
-  const editor = useRef<EditorHandle>(null)
-  useAddress(teamId, open)
+  const [dialog, setDialog] = useState<{ kind: 'save'; candidates: Candidates } | { kind: 'versions' | 'unrun' } | null>(null)
+  const [suggestion, setSuggestion] = useState<(Suggestion & { tab: string }) | null>(null)
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
+  const [cursor, setCursor] = useState(0)
+  const [treeWidth, setTreeWidth] = useStored('sql-tree-width', TREE.usual)
+  const [hasTree, setHasTree] = useStored('sql-tree', window.matchMedia('(min-width: 768px)').matches)
+  // 0: nobody has dragged it yet, and it takes no more than a part of a small window.
+  const [editorHeight, setEditorHeight] = useStored('sql-editor-height', 0)
+  const editor = useRef<SqlEditorHandle>(null)
+  const pane = useRef<HTMLDivElement>(null)
+  const output = active.output ?? 'results'
+  const review = suggestion?.tab === active.id ? suggestion : null
 
-  const run = useQueryRun<unknown[][]>(teamId, started[active.id] ?? null)
-  const start = () => {
-    if (draft.sql.trim() === '') return
-    const spec: QuerySpec = { query: toQuery(runnable(draft), variables) }
-    history.add({ sql: draft.sql, at: new Date().toISOString() })
-    if (JSON.stringify(spec) === JSON.stringify(started[active.id])) run.refresh()
-    else setStarted((before) => ({ ...before, [active.id]: spec }))
+  useLinks(teamId, active, output, open, openEmpty)
+
+  const spec = started[active.id] ?? null
+  const run = useQueryRun<unknown[][]>(teamId, spec)
+  const specOf = (sql: string, from: Draft = draft): QuerySpec => ({ query: toQuery({ ...runnable(from), sql }, variables) })
+  const start = (sql: string, from: Draft = draft) => {
+    if (sql.trim() === '') return
+    const next = specOf(sql, from)
+    history.add({ sql, at: new Date().toISOString() })
+    if (JSON.stringify(next) === JSON.stringify(spec)) run.refresh()
+    else setStarted((before) => ({ ...before, [active.id]: next }))
   }
+  /** The statement at the cursor, without a `;`. */
+  const current = useMemo(() => {
+    const range = statementAt(draft.sql, cursor)
+    return range ? { ...range, sql: draft.sql.slice(range.from, range.to) } : null
+  }, [draft.sql, cursor])
+  const ran = spec ? String(spec.query.query) : undefined
+  const hasNew = current !== null && JSON.stringify(specOf(current.sql)) !== JSON.stringify(spec)
   const insert = (text: string) => editor.current?.insert(text)
   const remove = (tab: SqlTab) => {
     // So that a tab closed by mistake is not lost.
@@ -81,219 +121,481 @@ function Editor({ teamId, timezone }: { teamId: number; timezone: string }) {
   }
 
   const client = useQueryClient()
-  const shortId = active.insight?.short_id
+  const { insight } = active
+  const shortId = insight?.short_id
+  useRecent('insight', shortId ?? '', insight?.name ?? '')
   const saved = useQuery({ ...insightQuery(teamId, shortId ?? ''), enabled: shortId !== undefined }).data
   const loss = shortId === undefined ? null : saved?.import_loss
+  const refreshInsights = () => client.invalidateQueries({ queryKey: ['insights', teamId] })
   const save = useMutation({
-    mutationFn: (tab: SqlTab) => updateInsight(teamId, tab.insight?.short_id ?? '', { query: toInsight(tab.draft, variables) }),
+    mutationFn: (tab: SqlTab) => updateInsight(teamId, tab.insight?.short_id ?? '', { query: toInsight({ ...tab.draft, sql: withoutEnd(tab.draft.sql) }, variables) }),
     onSuccess: async (_, tab) => {
       change(tab.id, (now) => ({ ...now, saved: fingerprint(tab.draft) }))
-      toast.success('Insight saved')
-      await client.invalidateQueries({ queryKey: ['insights', teamId] })
+      toast.success('Insight updated')
+      await refreshInsights()
     },
-    onError: (error) => toast.error('Could not save', error.message),
+    onError: (error) => toast.error('Could not update insight', error.message),
   })
+  const describe = async (body: { name?: string; description?: string }) => {
+    if (!insight) return
+    const next = await updateInsight(teamId, insight.short_id, body)
+    change(active.id, (tab) => ({ ...tab, title: next.name || tab.title, insight: { short_id: next.short_id, name: next.name, description: next.description } }))
+    await refreshInsights()
+  }
+  const rename = async (name: string) => {
+    if (insight) await describe({ name })
+    else change(active.id, (tab) => ({ ...tab, title: name.trim() || tab.title }))
+  }
+  const statements = useMemo(() => statementsOf(draft.sql), [draft.sql])
+  const isEdited = isChanged(active)
+  const update = () => {
+    if (statements.length > 1) {
+      toast.error('An insight has only one query', 'Take the others out, or save the one you want as a new insight.')
+      return
+    }
+    // The end of the text may be a `;`, which a statement does not have.
+    const hasRun = current !== null && ran === current.sql && !hasNew && !run.error && !run.isRunning && run.data !== undefined
+    if (hasRun) save.mutate(active)
+    else setDialog({ kind: 'unrun' })
+  }
+  const saveNew = () => {
+    const { from, to, head } = editor.current?.selection() ?? { from: 0, to: 0, head: 0 }
+    const marked = draft.sql.slice(from, to).trim()
+    const texts = statements.map((range) => draft.sql.slice(range.from, range.to))
+    const at = Math.max(0, statements.findLastIndex((range) => range.from <= head))
+    setDialog({ kind: 'save', candidates: marked === '' ? { texts, at, isSelection: false } : { texts: [marked], at: 0, isSelection: true } })
+  }
+  const suggest = (next: Suggestion) => setSuggestion({ ...next, tab: active.id })
+  const discard = () => {
+    const before = savedDraft(active)
+    if (!before) return
+    const reset = () => change(active.id, (tab) => ({ ...tab, draft: before }))
+    if (before.sql === draft.sql) reset()
+    else suggest({ before: before.sql, after: draft.sql, accept: 'Discard changes', reject: 'Keep editing', onAccept: reset })
+  }
+  const changeFilters = (filters: Draft['filters']) => {
+    changeDraft(active.id, { filters })
+    const next = { ...draft, filters }
+    // A change is seen at once, but only of a query that somebody has run already.
+    if (ran !== undefined && usesFilters(ran) && JSON.stringify(specOf(ran, next)) !== JSON.stringify(spec)) start(ran, next)
+  }
+  const query = ({ name }: SchemaTable) => open(emptyDraft(`SELECT * FROM ${quoteName(name)} LIMIT 100`))
+  const share = () =>
+    copyText(`${window.location.origin}/project/${teamId}/sql#${writeAddress(addressOf(active, output))}`).then(
+      () => toast.success('Link copied', 'Whoever opens it needs access to this project.'),
+      () => toast.error('Could not copy'),
+    )
 
   const codes = variables.map(({ code_name }) => code_name)
-  const { problem, status } = useValidation(teamId, draft, variables)
+  const { problem, status } = useValidation(teamId, draft, current, variables)
+  const helpFor = (word: string): Help | null => {
+    const table = tables?.find(({ name }) => name === word)
+    if (!table) return null
+    return { title: table.name, about: table.about, rows: table.columns.slice(0, 15).map(({ name, type }) => ({ name, type })), more: Math.max(0, table.columns.length - 15) }
+  }
+  const dragTree = startResize(({ x }) => {
+    const width = x - (pane.current?.getBoundingClientRect().x ?? 0)
+    setHasTree(width > TREE.closes)
+    if (width > TREE.closes) setTreeWidth(Math.min(TREE.most, Math.max(TREE.least, width)))
+  })
+  const editorPane = useRef<HTMLDivElement>(null)
+  const setHeight = (height: number) => setEditorHeight(Math.round(Math.max(EDITOR.least, Math.min(height, window.innerHeight * 0.8))))
+
   return (
-    <>
-      <PageHeader
-        title="SQL"
-        actions={
-          <>
-            <Button icon={<PanelLeft size={14} aria-hidden />} aria-expanded={hasSide} onClick={() => setHasSide(!hasSide)}>
-              Tables and history
-            </Button>
-            <Button
-              icon={<Save size={14} aria-hidden />}
-              disabled={draft.sql.trim() === '' || (active.insight !== undefined && !isChanged(active))}
-              loading={save.isPending}
-              onClick={() => (active.insight ? save.mutate(active) : setDialog('save'))}
-            >
-              {active.insight ? 'Save' : 'Save as insight'}
-            </Button>
-            <Menu align="end" trigger={<IconButton label="More" icon={<Ellipsis size={16} aria-hidden />} />}>
-              <MenuItem icon={<Pencil size={14} aria-hidden />} onSelect={() => setDialog('rename')}>
-                Rename tab
-              </MenuItem>
-              {active.insight && (
-                <MenuItem icon={<Save size={14} aria-hidden />} onSelect={() => setDialog('save')}>
-                  Save as new insight
-                </MenuItem>
-              )}
-              <MenuItem icon={<Link2 size={14} aria-hidden />} disabled={draft.sql.trim() === ''} onSelect={() => copyLink(teamId, draft.sql)}>
-                Copy link to this text
-              </MenuItem>
-              <MenuSeparator />
-              <MenuItem icon={<Filter size={14} aria-hidden />} onSelect={() => insert('{filters}')}>
-                Insert filters
-              </MenuItem>
-              <MenuItem icon={<VariableIcon size={14} aria-hidden />} onSelect={() => setDialog('variable')}>
-                New variable
-              </MenuItem>
-            </Menu>
-            {run.isRunning ? (
-              <Button variant="primary" icon={<Square size={12} aria-hidden />} onClick={run.cancel}>
-                Stop
-              </Button>
+    // It takes the whole window beside the navigation, over the margins of other pages.
+    <div className="-mx-4 -my-4 flex h-[calc(100dvh-3rem)] min-h-[34rem] flex-col md:-mx-6 md:-my-5 md:h-dvh">
+      <div className="shrink-0 px-4 pt-3 md:px-6">
+        <SceneHeader
+          name={active.title}
+          onRename={rename}
+          canEdit
+          {...(insight && { description: insight.description ?? saved?.description ?? '', onDescribe: (description: string) => describe({ description }) })}
+          actions={
+            insight ? (
+              <>
+                {isEdited && <span className="rounded-sm bg-warning-soft px-1.5 text-xs text-warning">Edited</span>}
+                <Button size="sm" icon={<HistoryIcon size={14} aria-hidden />} onClick={() => setDialog({ kind: 'versions' })}>
+                  History
+                </Button>
+                {isEdited && (
+                  <Button size="sm" onClick={discard}>
+                    Discard changes
+                  </Button>
+                )}
+                <Button size="sm" variant="primary" disabled={draft.sql.trim() === '' || !isEdited} loading={save.isPending} onClick={update}>
+                  Update insight
+                </Button>
+                <SaveAs label="More ways to save" isNew={false} onInsight={saveNew} disabled={statements.length === 0} />
+                <IconButton size="sm" label="Stop editing insight" icon={<X size={14} aria-hidden />} onClick={() => change(active.id, (tab) => withoutInsight(tab, tabs))} />
+              </>
             ) : (
-              <Button variant="primary" icon={<Play size={14} aria-hidden />} disabled={draft.sql.trim() === ''} onClick={start}>
-                Run
-              </Button>
-            )}
-          </>
-        }
-      />
-      <TabBar
-        tabs={tabs}
-        active={active.id}
-        onSelect={select}
-        onClose={remove}
-        onAdd={() => open(emptyDraft())}
-      />
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
-        {hasSide && (
-          <aside aria-label="Tables and history" className="max-h-96 min-w-0 overflow-y-auto rounded-lg border border-line bg-surface p-3 lg:max-h-[calc(100dvh-12rem)] lg:w-72 lg:shrink-0">
-            <Tabs
-              label="Tables and history"
-              value={side}
-              onChange={setSide}
-              tabs={[
-                { value: 'schema', label: 'Tables', content: <SchemaBrowser teamId={teamId} onPick={insert} /> },
-                {
-                  value: 'history',
-                  label: 'History',
-                  content: <History entries={history.entries} onOpen={(sql) => open(emptyDraft(sql))} onClear={history.clear} />,
-                },
-              ]}
+              <SaveAs label="Save as" isNew onInsight={saveNew} disabled={statements.length === 0} />
+            )
+          }
+        />
+        <LossBanner loss={loss} />
+        <TabBar tabs={tabs} active={active.id} onSelect={select} onClose={remove} />
+      </div>
+      <div ref={pane} className="relative flex min-h-0 flex-1 border-t border-line">
+        {hasTree && (
+          <>
+            <Side teamId={teamId} width={treeWidth} onClose={() => setHasTree(false)} onPick={insert} onQuery={query} history={history} onOpen={(sql) => open(emptyDraft(sql))} />
+            <Edge
+              label="Width of the panel with tables"
+              isUpright
+              value={treeWidth}
+              least={TREE.least}
+              most={TREE.most}
+              onPointerDown={dragTree}
+              onStep={(by) => setTreeWidth(Math.min(TREE.most, Math.max(TREE.least, treeWidth + by)))}
             />
-          </aside>
+          </>
         )}
-        <div className="flex min-w-0 flex-1 flex-col gap-3">
-          <CodeEditor
-            // Each tab has its own steps to undo.
-            key={active.id}
-            ref={editor}
-            label="SQL"
-            height="min(40dvh, 20rem)"
-            placeholder="Such as: SELECT event, count() FROM events WHERE timestamp > now() - INTERVAL 7 DAY GROUP BY event"
-            value={draft.sql}
-            onChange={(sql) => changeDraft(active.id, { sql })}
-            onSubmit={start}
-            complete={(context) => complete(teamId, codes, context)}
-            problem={problem}
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div role="toolbar" aria-label="Query" className="flex min-h-10 shrink-0 items-center gap-1 overflow-x-auto border-b border-line bg-surface px-2">
+            {!hasTree && <IconButton size="sm" label="Expand database schema panel" icon={<PanelLeftOpen size={14} aria-hidden />} onClick={() => setHasTree(true)} />}
+            <RunButton isRunning={run.isRunning} hasNew={hasNew} disabled={current === null || review !== null} onCancel={run.cancel} onRun={() => editor.current?.run()} onInner={() => editor.current?.runInner()} />
+            <IconButton size="sm" label="New query" icon={<Plus size={14} aria-hidden />} onClick={() => open(emptyDraft())} />
+            <span aria-hidden className="mx-1 h-5 w-px bg-line" />
+            <VariablesMenu
+              teamId={teamId}
+              draft={draft}
+              variables={variables}
+              onChange={(values) => changeDraft(active.id, { values })}
+              onInsert={insert}
+              onRemove={(code) => changeDraft(active.id, { sql: withoutVariable(draft.sql, code) })}
+              onRun={() => editor.current?.run()}
+            />
+            <FiltersMenu teamId={teamId} sql={draft.sql} filters={draft.filters} onChange={changeFilters} onInsert={insert} />
+          </div>
+          <div ref={editorPane} className="flex shrink-0 flex-col bg-surface" style={{ height: editorHeight || EDITOR.usual, ...(editorHeight === 0 && { maxHeight: '35%' }), minHeight: EDITOR.least }}>
+            {review ? (
+              <Review before={review.before} after={review.after}>
+                <Button
+                  size="sm"
+                  onClick={() => setSuggestion(null)}
+                >
+                  {review.reject}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => {
+                    setSuggestion(null)
+                    review.onAccept()
+                  }}
+                >
+                  {review.accept}
+                </Button>
+              </Review>
+            ) : (
+              <>
+                <div className="min-h-0 flex-1">
+                  <SqlEditor
+                    // Each tab has its own steps to undo.
+                    key={active.id}
+                    ref={editor}
+                    value={draft.sql}
+                    onChange={(sql) => changeDraft(active.id, { sql })}
+                    onRun={({ from, to }) => start(draft.sql.slice(from, to))}
+                    onCursor={setCursor}
+                    complete={(context) => complete(teamId, codes, context)}
+                    help={helpFor}
+                    problem={problem}
+                    onFormatFailed={() => toast.error('Could not format this query', 'It has something in it that would not stay the same.')}
+                    onMenu={setMenu}
+                  />
+                </div>
+                <StatusLine sql={draft.sql} status={status} onShow={(from, to) => editor.current?.select(from, to)} />
+              </>
+            )}
+          </div>
+          <Edge
+            label="Height of the editor"
+            isUpright={false}
+            value={editorHeight || EDITOR.usual}
+            least={EDITOR.least}
+            most={Math.round(window.innerHeight * 0.8)}
+            onPointerDown={startResize(({ y }) => setHeight(y - (editorPane.current?.getBoundingClientRect().y ?? 0)))}
+            onStep={(by) => setHeight((editorPane.current?.clientHeight ?? EDITOR.usual) + by)}
           />
-          <StatusLine sql={draft.sql} status={status} onShow={(start, end) => editor.current?.select(start, end)} />
-          <RatesNote teamId={teamId} query={draft.sql} />
-          <VariableInputs draft={draft} variables={variables} onChange={(values) => changeDraft(active.id, { values })} onSubmit={start} />
-          {usesFilters(draft.sql) && (
-            <Filters teamId={teamId} filters={draft.filters} onChange={(filters) => changeDraft(active.id, { filters })} />
-          )}
-          <LossBanner loss={loss} />
+          <div className="px-3 empty:hidden">
+            <RatesNote teamId={teamId} query={draft.sql} />
+          </div>
           <Results
             caution={loss ? LOSS_TEXT : null}
             key={`results ${active.id}`}
             run={run}
             teamId={teamId}
-            query={started[active.id]?.query}
+            query={spec?.query}
             title={active.title}
             timezone={timezone}
             display={draft.display}
             chart={draft.chart}
             base={draft.base}
-            onDisplay={(display) => changeDraft(active.id, { display })}
+            place={{ insight: saved?.id ?? null, dashboards: saved?.dashboards ?? NO_DASHBOARDS }}
+            tab={output}
+            onTab={(tab) => change(active.id, (now) => ({ ...now, output: tab }))}
+            onDisplay={(display) => changeDraft(active.id, { display, ...(PIES.includes(display) && { chart: { ...draft.chart, look: pickedLook(looksOf(draft).look, display) } }) })}
             onChart={(chart) => changeDraft(active.id, { chart })}
+            onShare={() => void share()}
           />
         </div>
       </div>
       {tabs.map(({ id }) => {
-        const spec = started[id]
-        return spec && <KeepRunning key={id} teamId={teamId} spec={spec} onEnd={history.add} />
+        const one = started[id]
+        return one && <KeepRunning key={id} teamId={teamId} spec={one} onEnd={history.add} />
       })}
-      {dialog === 'save' && (
+      <EditorMenu place={menu} onClose={() => setMenu(null)} editor={editor} />
+      {dialog?.kind === 'save' && (
         <SaveDialog
           teamId={teamId}
+          timezone={timezone}
           tab={active}
           copyOf={shortId === undefined ? undefined : saved?.id}
           variables={variables}
+          candidates={dialog.candidates}
+          answer={run.isOutdated || run.error ? undefined : run.data}
+          ran={ran}
           onClose={() => setDialog(null)}
-          onSaved={(insight) => {
-            change(active.id, (tab) => ({ ...tab, title: insight.name, insight, saved: fingerprint(active.draft) }))
+          onSaved={(made, sql) => {
+            // With other statements beside it, the text goes on as it was.
+            if (dialog.candidates.texts.length === 1 && !dialog.candidates.isSelection && sql === current?.sql) {
+              change(active.id, ({ dashboard: _, ...tab }) => ({ ...tab, title: made.name, insight: made, saved: fingerprint(active.draft) }))
+            }
             setDialog(null)
           }}
         />
       )}
-      {dialog === 'rename' && (
-        <Dialog open onOpenChange={(isOpen) => !isOpen && setDialog(null)} title="Rename tab" size="sm">
-          <Form<{ title: string }>
-            onSubmit={({ title }) => {
-              change(active.id, (tab) => ({ ...tab, title: title.trim() || tab.title }))
-              setDialog(null)
-            }}
-          >
-            <TextField label="Name" name="title" defaultValue={active.title} required maxLength={100} />
-            <DialogActions>
-              <Button type="submit" variant="primary">
-                Rename
-              </Button>
-            </DialogActions>
-          </Form>
+      {dialog?.kind === 'versions' && shortId !== undefined && (
+        <Versions
+          teamId={teamId}
+          shortId={shortId}
+          onClose={() => setDialog(null)}
+          onRestore={(sql) => suggest({ before: draft.sql, after: sql, accept: 'Accept', reject: 'Reject', onAccept: () => changeDraft(active.id, { sql }) })}
+        />
+      )}
+      {dialog?.kind === 'unrun' && (
+        <Dialog open onOpenChange={(isOpen) => !isOpen && setDialog(null)} size="sm" title="Save query without running">
+          <p className="mb-4">The query you’re saving has not been run successfully. Results may be from a different query.</p>
+          <DialogActions>
+            <Button
+              onClick={() => {
+                setDialog(null)
+                if (current) start(current.sql)
+              }}
+            >
+              Run latest
+            </Button>
+            <Button
+              onClick={() => {
+                setDialog(null)
+                suggest({ before: savedDraft(active)?.sql ?? '', after: draft.sql, accept: 'Save anyway', reject: 'Keep editing', onAccept: () => save.mutate(active) })
+              }}
+            >
+              Show diff
+            </Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                setDialog(null)
+                save.mutate(active)
+              }}
+            >
+              Save anyway
+            </Button>
+          </DialogActions>
         </Dialog>
       )}
-      {dialog === 'variable' && (
-        <NewVariableDialog
-          teamId={teamId}
-          onClose={() => setDialog(null)}
-          onCreated={({ code_name }) => {
-            setDialog(null)
-            insert(`{variables.${code_name}}`)
-          }}
-        />
-      )}
-    </>
+    </div>
   )
 }
 
-/** Opens what the address asks for in a tab. It is never run by itself: a link can come from anyone. */
-function useAddress(teamId: number, open: ReturnType<typeof useSqlTabs>['open']) {
-  const { q, insight } = route.useSearch()
-  const navigate = route.useNavigate()
+const addressOf = ({ draft, insight }: SqlTab, output_tab: OutputTab): Address => ({
+  q: draft.sql,
+  output_tab,
+  ...(insight && { insight: insight.short_id }),
+  ...(usesFilters(draft.sql) && { filters: draft.filters }),
+})
+
+/** Opens what an address asks for in a tab, and keeps the address the same as the tab. */
+function useLinks(teamId: number, active: SqlTab, output: OutputTab, open: ReturnType<typeof useSqlTabs>['open'], openEmpty: () => void) {
+  const { q, insight, dashboard, name, new: isNew } = route.useSearch()
+  const isGone = useRef(false)
   useEffect(() => {
-    if (q === undefined && insight === undefined) return
-    if (q !== undefined) open(emptyDraft(q))
-    let isCurrent = true
-    const done = () => void navigate({ search: {}, replace: true })
-    if (insight === undefined) {
-      done()
+    isGone.current = false
+    return () => {
+      isGone.current = true
+    }
+  }, [])
+  const show = ({ q: sql, insight: shortId, filters, output_tab }: Address, more: Partial<SqlTab> = {}) => {
+    const changed = { ...(sql !== undefined && { sql }), ...(filters && { filters }) }
+    const put = (draft: Draft, about: Partial<SqlTab>) => open({ ...draft, ...changed }, { ...more, ...about, ...(output_tab && { output: output_tab }) })
+    if (shortId === undefined) {
+      if (sql !== undefined || more.dashboard !== undefined) put(emptyDraft(), {})
       return
     }
-    getInsight(teamId, insight)
-      .then(({ short_id, name, query }) => {
-        if (!isCurrent) return
+    getInsight(teamId, shortId)
+      .then(({ short_id, name: known, description, query }) => {
+        if (isGone.current) return
         const draft = fromInsight(query)
         if (!draft) throw new Error('This insight is not made with SQL.')
-        const title = name || 'Insight without a name'
-        open(draft, { title, insight: { short_id, name: title }, saved: fingerprint(draft) })
+        const title = known || 'Insight without a name'
+        put(draft, { title, insight: { short_id, name: title, description }, saved: fingerprint(draft) })
       })
-      .catch((error: Error) => isCurrent && toast.error('Could not open the insight', error.message))
-      .finally(() => isCurrent && done())
-    return () => {
-      isCurrent = false
+      .catch((error: Error) => {
+        if (!isGone.current) toast.error('Could not open the insight', error.message)
+      })
+  }
+  useAddress(teamId, addressOf(active, output), (address) => show(address))
+  const latest = useRef(show)
+  useEffect(() => {
+    latest.current = show
+  })
+  useEffect(() => {
+    if (q === undefined && insight === undefined && dashboard === undefined) {
+      // The address is without it a moment later, so that the next link opens one again.
+      if (isNew) openEmpty()
+      return
     }
-  }, [q, insight, teamId, open, navigate])
+    latest.current({ ...(q !== undefined && { q }), ...(insight !== undefined && { insight }) }, { ...(dashboard !== undefined && { dashboard }), ...(name !== undefined && { title: name }) })
+  }, [q, insight, dashboard, name, isNew, openEmpty])
 }
 
-function copyLink(teamId: number, sql: string) {
-  const url = new URL(`/project/${teamId}/sql`, window.location.origin)
-  url.searchParams.set('q', sql)
-  if (url.href.length > 8000) {
-    toast.error('This text is too long for a link', 'Save it as an insight to share it.')
-    return
+interface SideProps {
+  teamId: number
+  width: number
+  onClose: () => void
+  onPick: (text: string) => void
+  onQuery: (table: SchemaTable) => void
+  history: ReturnType<typeof useHistory>
+  onOpen: (sql: string) => void
+}
+
+/** Tables, and what was run before. On a phone it lies over the editor. */
+function Side({ teamId, width, onClose, onPick, onQuery, history, onOpen }: SideProps) {
+  const [tab, setTab] = useState<'tables' | 'history'>('tables')
+  const button = (value: typeof tab, label: string) => (
+    <button type="button" aria-pressed={tab === value} onClick={() => setTab(value)} className={cx('h-7 rounded-sm px-2 font-medium', tab === value ? 'bg-sunken text-text' : 'text-muted hover:text-text')}>
+      {label}
+    </button>
+  )
+  return (
+    <aside aria-label="Tables and history" style={{ width }} className="flex min-h-0 max-w-[85vw] shrink-0 flex-col bg-surface max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:z-20 max-md:border-r max-md:border-line max-md:shadow-popup">
+      <div className="flex min-h-10 shrink-0 items-center gap-1 px-2">
+        {button('tables', 'Tables')}
+        {button('history', 'Past runs')}
+        <span className="ml-auto">
+          <IconButton size="sm" label="Collapse panel" icon={<PanelLeftClose size={14} aria-hidden />} onClick={onClose} />
+        </span>
+      </div>
+      {tab === 'tables' ? (
+        <SchemaBrowser teamId={teamId} onPick={onPick} onQuery={onQuery} />
+      ) : (
+        <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+          <History entries={history.entries} onOpen={onOpen} onClear={history.clear} />
+        </div>
+      )}
+    </aside>
+  )
+}
+
+interface EdgeProps {
+  label: string
+  /** Between left and right. */
+  isUpright: boolean
+  value: number
+  least: number
+  most: number
+  onPointerDown: (event: PointerEvent<HTMLElement>) => void
+  /** With the arrow keys, in pixels. */
+  onStep: (by: number) => void
+}
+
+/** The edge between two parts of the page, which can be dragged. */
+function Edge({ label, isUpright, value, least, most, onPointerDown, onStep }: EdgeProps) {
+  const [less, more] = isUpright ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown']
+  return (
+    <div
+      role="separator"
+      tabIndex={0}
+      aria-label={label}
+      aria-orientation={isUpright ? 'vertical' : 'horizontal'}
+      aria-valuenow={value}
+      aria-valuemin={least}
+      aria-valuemax={most}
+      onPointerDown={onPointerDown}
+      onKeyDown={({ key }) => {
+        if (key === less) onStep(-20)
+        else if (key === more) onStep(20)
+      }}
+      className={cx('shrink-0 touch-none hover:bg-accent focus-visible:bg-accent', isUpright ? 'w-1 cursor-col-resize border-r border-line max-md:hidden' : 'h-1 cursor-row-resize border-b border-line')}
+    />
+  )
+}
+
+interface RunButtonProps {
+  isRunning: boolean
+  /** The text at the cursor is not what gave the result. */
+  hasNew: boolean
+  disabled: boolean
+  onRun: () => void
+  onInner: () => void
+  onCancel: () => void
+}
+
+function RunButton({ isRunning, hasNew, disabled, onRun, onInner, onCancel }: RunButtonProps) {
+  if (isRunning) {
+    return (
+      <Button size="sm" icon={<Square size={12} className="text-danger" aria-hidden />} onClick={onCancel}>
+        Cancel
+      </Button>
+    )
   }
-  copyText(url.href).then(
-    () => toast.success('Link copied', 'Whoever opens it needs access to this project.'),
-    () => toast.error('Could not copy'),
+  return (
+    <span className="flex items-center">
+      <Button size="sm" title={hasNew ? 'New changes to run' : 'No changes to run'} disabled={disabled} icon={<Play size={14} className={cx(hasNew && 'text-success')} aria-hidden />} onClick={onRun}>
+        Run
+      </Button>
+      <Menu trigger={<IconButton size="sm" label="Ways to run" disabled={disabled} icon={<ChevronDown size={14} aria-hidden />} />}>
+        <MenuItem onSelect={onRun}>
+          <Named keys="Ctrl ↵">Run query at cursor</Named>
+        </MenuItem>
+        <MenuItem onSelect={onInner}>
+          <Named keys="Ctrl ⇧ ↵">Run innermost subquery at cursor</Named>
+        </MenuItem>
+      </Menu>
+    </span>
+  )
+}
+
+function Named({ keys, children }: { keys: string; children: ReactNode }) {
+  return (
+    <span className="flex flex-1 items-center justify-between gap-4">
+      {children} <Kbd>{keys}</Kbd>
+    </span>
+  )
+}
+
+function SaveAs({ label, isNew, disabled, onInsight }: { label: string; isNew: boolean; disabled: boolean; onInsight: () => void }) {
+  return (
+    <Menu
+      align="end"
+      trigger={
+        isNew ? (
+          <Button size="sm" variant="primary" disabled={disabled}>
+            {label}
+            <ChevronDown size={14} aria-hidden />
+          </Button>
+        ) : (
+          <IconButton size="sm" variant="primary" label={label} disabled={disabled} icon={<ChevronDown size={14} aria-hidden />} />
+        )
+      }
+    >
+      <MenuItem icon={<Save size={14} aria-hidden />} onSelect={onInsight}>
+        {isNew ? 'Insight' : 'Save as new insight'}
+      </MenuItem>
+    </Menu>
   )
 }
 
@@ -311,22 +613,24 @@ function KeepRunning({ teamId, spec, onEnd }: { teamId: number; spec: QuerySpec;
 
 type Status = { kind: 'none' | 'checking' | 'good' } | { kind: 'bad'; problem: Problem }
 
-/** Checks the text a moment after the last letter, without running it. */
-function useValidation(teamId: number, draft: Draft, variables: readonly Variable[]) {
+/** Checks the statement at the cursor a moment after the last letter, without running it. */
+function useValidation(teamId: number, draft: Draft, current: { sql: string; from: number } | null, variables: readonly Variable[]) {
+  const { sql = '', from = 0 } = current ?? {}
   const node = useMemo(() => {
-    const { query, filters, variables: used } = toQuery(runnable(draft), variables)
+    const { query, filters, variables: used } = toQuery({ ...runnable(draft), sql }, variables)
     return JSON.stringify({ query, filters, variables: used })
-  }, [draft, variables])
+  }, [draft, sql, variables])
   const settled = useSettled(node, 400)
   const body = useMemo(() => JSON.parse(settled) as Parameters<typeof validationQuery>[1], [settled])
   const { data } = useQuery(validationQuery(teamId, body))
-  const isCurrent = settled === node
-  const [first] = data?.errors ?? []
+  const [found] = data?.errors ?? []
+  // The places are those in the statement, which may not be the first one. Both 0 is all of it.
+  const first = found && found.end > 0 ? { ...found, start: found.start + from, end: found.end + from } : found
   let status: Status = { kind: 'checking' }
-  if (draft.sql.trim() === '') status = { kind: 'none' }
-  else if (isCurrent && data) status = first ? { kind: 'bad', problem: first } : { kind: 'good' }
+  if (sql.trim() === '') status = { kind: 'none' }
+  else if (settled === node && data) status = first ? { kind: 'bad', problem: first } : { kind: 'good' }
   const message = first && [first.message, first.suggestion].filter(Boolean).join(' ')
-  const problem = status.kind === 'bad' && first && message ? { start: first.start, end: first.end, message } : null
+  const problem = status.kind === 'bad' && first && message ? { from: first.start, to: first.end, message } : null
   return { problem, status }
 }
 
@@ -341,8 +645,8 @@ function StatusLine({ sql, status, onShow }: StatusLineProps) {
     const { message, suggestion, start, end } = status.problem
     const before = sql.slice(0, start).split('\n')
     return (
-      <div role="status" className="flex min-h-6 items-start gap-1.5 text-danger">
-        <CircleAlert size={14} className="mt-0.5 shrink-0" aria-hidden />
+      <div role="status" className="flex max-h-16 min-h-7 shrink-0 items-start gap-1.5 overflow-y-auto border-t border-line px-3 py-1 text-xs text-danger">
+        <CircleAlert size={14} className="mt-px shrink-0" aria-hidden />
         <span className="min-w-0 wrap-anywhere">
           {end > 0 && (
             <>
@@ -358,87 +662,12 @@ function StatusLine({ sql, status, onShow }: StatusLineProps) {
     )
   }
   return (
-    <div className="flex min-h-6 flex-wrap items-center gap-1.5 text-xs text-muted">
+    <div className="flex min-h-7 shrink-0 items-center gap-1.5 border-t border-line px-3 text-xs text-muted">
       {status.kind === 'good' && (
         <>
           <CircleCheck size={14} className="text-success" aria-hidden /> No mistakes found.
         </>
       )}
-      <span className="ml-auto max-sm:hidden">
-        <Kbd>Ctrl</Kbd> or <Kbd>⌘</Kbd> <Kbd>Enter</Kbd> to run
-      </span>
     </div>
-  )
-}
-
-interface FiltersProps {
-  teamId: number
-  filters: Draft['filters']
-  onChange: (filters: Draft['filters']) => void
-}
-
-/** What stands for `{filters}`. */
-function Filters({ teamId, filters, onChange }: FiltersProps) {
-  return (
-    <section aria-label="Filters" className="flex flex-col items-start gap-3 rounded-lg border border-line bg-surface p-3">
-      <div className="flex flex-wrap items-center gap-4">
-        <DateRangePicker
-          value={filters.dateRange ?? { date_from: 'all', date_to: null }}
-          onChange={(dateRange) => onChange({ ...filters, dateRange })}
-        />
-        <Switch
-          label="Leave out internal and test users"
-          checked={filters.filterTestAccounts ?? false}
-          onChange={(filterTestAccounts) => onChange({ ...filters, filterTestAccounts })}
-        />
-      </div>
-      <PropertyFilterEditor
-        teamId={teamId}
-        filters={filters.properties ?? []}
-        onChange={(properties) => onChange({ ...filters, properties })}
-      />
-    </section>
-  )
-}
-
-interface SaveDialogProps {
-  teamId: number
-  tab: SqlTab
-  /** Id of the insight that it was opened from. */
-  copyOf: number | undefined
-  variables: readonly Variable[]
-  onClose: () => void
-  onSaved: (insight: { short_id: string; name: string }) => void
-}
-
-function SaveDialog({ teamId, tab, copyOf, variables, onClose, onSaved }: SaveDialogProps) {
-  const client = useQueryClient()
-  const save = useMutation({
-    mutationFn: (body: { name: string; description: string }) =>
-      createInsight(teamId, { ...body, query: toInsight(tab.draft, variables), ...(copyOf !== undefined && { copy_of: copyOf }) }),
-    onSuccess: async ({ short_id, name }) => {
-      toast.success('Insight saved', 'It is in the list of insights.')
-      onSaved({ short_id, name })
-      await client.invalidateQueries({ queryKey: ['insights', teamId] })
-    },
-  })
-  return (
-    <Dialog open onOpenChange={(isOpen) => !isOpen && onClose()} title="Save as insight" description="Then it can be on dashboards, and everyone in the project sees it.">
-      <Form<{ name: string; description?: string }>
-        error={save.error}
-        onSubmit={({ name, description = '' }) => save.mutate({ name: name.trim(), description })}
-      >
-        <TextField label="Name" name="name" required maxLength={400} defaultValue={/^Query \d+$/.test(tab.title) ? '' : tab.title} />
-        <Field label="Description" name="description">
-          <TextArea rows={2} />
-        </Field>
-        <DialogActions>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary" loading={save.isPending}>
-            Save
-          </Button>
-        </DialogActions>
-      </Form>
-    </Dialog>
   )
 }

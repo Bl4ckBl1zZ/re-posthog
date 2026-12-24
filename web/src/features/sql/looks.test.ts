@@ -3,7 +3,7 @@ import { expect, test } from 'vitest'
 import type { TrendResult } from '@/charts'
 
 import { type Choice, overTime, type Rows } from './chart-data'
-import { bytecodeOf, cellColors, colorLook, fitLooks, formatCell, formatOf, goalsOf, matches, type Rule, seriesLook, tidy } from './looks'
+import { bytecodeOf, cellColors, colorLook, fitLooks, formatCell, formatOf, goalsOf, isSmooth, legendPlace, matches, pickedLook, pieOf, type Rule, seriesLook, tidy, withUsual } from './looks'
 import { emptyDraft, fromInsight, looksOf, toInsight } from './node'
 
 const rule = (next: Partial<Rule>): Rule => ({ id: 'a', templateId: 'greater_than', columnName: 'n', input: '10', color: '#ffadad', colorMode: 'light', bytecode: [], ...next })
@@ -59,7 +59,37 @@ test('goal lines can follow from the values', () => {
   const results = [one(0, [1, 2, null, 6]), one(1, [1000])]
   const goal = (calculation: 'mean' | 'median' | 'min' | 'max') => goalsOf({ goalLines: [{ label: 'x', value: 0, calculation }] }, results)[0]?.value
   expect([goal('mean'), goal('median'), goal('min'), goal('max')]).toEqual([3, 2, 1, 6])
-  expect(goalsOf({ goalLines: [{ label: 'x', value: 50 }] }, [one(0, [0.4], formatOf({ style: 'percent' }))])).toEqual([{ label: 'x', value: 0.5 }])
+  expect(goalsOf({ goalLines: [{ label: 'x', value: 50 }] }, [one(0, [0.4], formatOf({ style: 'percent' }))])).toMatchObject([{ label: 'x', value: 0.5 }])
+})
+
+test('a goal line has the looks that are stored, and a column can be left out of the total', () => {
+  const stored = { label: 'x', value: 5, borderColor: '#123456', displayLabel: false, position: 'start' as const }
+  expect(goalsOf({ goalLines: [stored, { label: 'y', value: 6 }] }, [one(0, [1])])).toMatchObject([
+    { color: '#123456', hidesLabel: true, labelAt: 'start' },
+    { label: 'y', hidesLabel: false },
+  ])
+  expect(seriesLook({ display: { excludeFromTotal: true } }, 'bar')).toMatchObject({ leftOutOfTotal: true })
+  expect(seriesLook({}, 'bar')).not.toHaveProperty('leftOutOfTotal')
+  expect(seriesLook({ formatting: { style: 'percent' } }, 'bar')).toMatchObject({ leftOutOfTotal: true })
+})
+
+test('without a choice, charts look as in PostHog', () => {
+  expect(withUsual({})).toMatchObject({ valueLabelBackground: true, showTotalRow: true, barGap: 0.2 })
+  expect(withUsual({ valueLabelBackground: false, showTotalRow: false, barGap: 0 })).toMatchObject({ valueLabelBackground: false, showTotalRow: false, barGap: 0 })
+  expect([isSmooth({}), isSmooth({ chartStyle: { curve: 'linear' } })]).toEqual([true, false])
+  expect(['ActionsPie', 'ActionsProportionBar', 'ActionsBar'].map(legendPlace)).toEqual(['right', 'bottom', 'top'])
+  expect(pieOf({})).toEqual({ sliceContent: 'values', valueDisplay: 'absolute', showTotal: true })
+  // The total belongs to the values, unless somebody says so.
+  expect(pieOf({ pie: { sliceContent: 'labels' } }).showTotal).toBe(false)
+  expect(pieOf({ pie: { sliceContent: 'labels' }, showPieTotal: true }).showTotal).toBe(true)
+  expect(pieOf({ pie: { sliceContent: 'none' } }, true).showTotal).toBe(true)
+})
+
+test('a pie that somebody chooses has names, and what is stored stays', () => {
+  expect(pickedLook({}, 'ActionsPie')).toEqual({ pie: { sliceContent: 'labels' } })
+  expect(pickedLook({}, 'ActionsDonut')).toEqual({ pie: { sliceContent: 'labels', showTotal: true } })
+  expect(pickedLook({ pie: { sliceContent: 'none', showTotal: false } }, 'ActionsDonut')).toEqual({ pie: { sliceContent: 'none', showTotal: false } })
+  expect(pickedLook({}, 'ActionsBar')).toEqual({})
 })
 
 test('rules compare as the type of the column says', () => {

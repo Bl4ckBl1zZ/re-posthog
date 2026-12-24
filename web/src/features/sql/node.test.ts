@@ -2,7 +2,8 @@ import { expect, test } from 'vitest'
 
 import type { Variable } from './api'
 import { byRow, choose, intervalOf, overTime } from './chart-data'
-import { emptyDraft, fromInsight, quoteName, toInsight, toQuery, usesFilters, variablesIn } from './node'
+import { reasonAgainst } from './display-select'
+import { emptyDraft, filtersWithoutTime, fromInsight, isUnknown, quoteName, toInsight, toQuery, usesFilters, variablesIn, withoutVariable } from './node'
 
 const country: Variable = { id: 'v1', name: 'Country', code_name: 'country', type: 'String', default_value: 'DE', values: null, is_multi: false, values_query: null }
 
@@ -45,6 +46,25 @@ test('an insight keeps what this page does not know', () => {
     tableSettings: { columns: [] },
   })
   expect(fromInsight({ kind: 'TrendsQuery', series: [] })).toBeNull()
+})
+
+test('a time range needs a column that is the time', () => {
+  expect(filtersWithoutTime("SELECT 1 WHERE {filters(plan AS 'plan')}")).toBe(true)
+  expect(filtersWithoutTime('SELECT 1 WHERE {filters(joined AS timestamp)}')).toBe(false)
+  expect(filtersWithoutTime('SELECT 1 WHERE {filters}')).toBe(false)
+})
+
+test('a variable is taken out of the text everywhere', () => {
+  expect(withoutVariable('a = {variables.a} OR b = { variables.a } OR {variables.ab}', 'a')).toBe('a =  OR b =  OR {variables.ab}')
+})
+
+test('says why columns do not fit a chart', () => {
+  const data = { columns: ['event', 'n'], types: ['String', 'UInt64'], rows: [] }
+  expect(reasonAgainst('ActionsBarValue', data)).toBeUndefined()
+  expect(reasonAgainst('TwoDimensionalHeatmap', data)).toBeUndefined()
+  expect(reasonAgainst('ScatterPlot', data)).toMatch(/two numeric columns/)
+  expect(reasonAgainst('BoxPlot', data)).toMatch(/six/)
+  expect([isUnknown('WorldMap'), isUnknown('BoxPlot'), isUnknown(undefined)]).toEqual([true, false, false])
 })
 
 test('names are quoted where SQL needs it', () => {

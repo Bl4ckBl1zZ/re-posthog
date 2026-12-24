@@ -24,6 +24,7 @@ use crate::http::{
     Access, Body, HistoryQuery, Params, QueryOf, Window, access, add, contains, history, log,
 };
 use crate::results::{ALONE, Question, Refresh, answer, tile_filters};
+use crate::versions::{keep, keep_first, sql_of};
 
 const TAG: &str = "insights";
 const READ: Scope = Scope::read("insight");
@@ -586,6 +587,9 @@ async fn create(
     if let Some(dashboards) = &change.dashboards {
         place(&mut transaction, access.owner, id, dashboards).await?;
     }
+    if let Some(sql) = sql_of(query) {
+        keep(&mut transaction, id, access.user, sql).await?;
+    }
     log(
         &mut transaction,
         &access,
@@ -645,6 +649,9 @@ async fn change(
     let (id, name, was_deleted, before) = found.ok_or(ApiError::NotFound)?;
     // A favourite is no change of the insight.
     let is_content = change.fields().iter().any(|field| *field != "favorited");
+    if change.query.is_some() {
+        keep_first(&mut transaction, id).await?;
+    }
     sqlx::query(
         "UPDATE insights SET name = coalesce($2, name), description = coalesce($3, description),
             query = coalesce($4, query), favorited = coalesce($5, favorited),
@@ -673,6 +680,9 @@ async fn change(
     .await?;
     if let Some(dashboards) = &change.dashboards {
         place(&mut transaction, access.owner, id, dashboards).await?;
+    }
+    if let Some(sql) = change.query.as_ref().and_then(sql_of) {
+        keep(&mut transaction, id, access.user, sql).await?;
     }
     let action = match (was_deleted, change.deleted) {
         (false, Some(true)) => "deleted",

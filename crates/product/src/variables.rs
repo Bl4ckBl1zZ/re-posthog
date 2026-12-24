@@ -16,11 +16,13 @@ use crate::http::{Body, Params, access, add};
 const TAG: &str = "insight_variables";
 const READ: Scope = Scope::read("insight_variable");
 const WRITE: Scope = Scope::write("insight_variable");
+const READ_INSIGHTS: Scope = Scope::read("insight");
 const TYPES: [&str; 5] = ["String", "Number", "Boolean", "List", "Date"];
 
 pub fn routes() -> OpenApiRouter<Context> {
     let router = add(OpenApiRouter::new(), routes!(list, create));
-    add(router, routes!(update, delete))
+    let router = add(router, routes!(update, delete));
+    add(router, routes!(insights))
 }
 
 /// In PostHog's form, where `options` is `values`.
@@ -53,6 +55,44 @@ async fn list(
     Ok(Json(
         json!({"count": all.len(), "next": null, "previous": null, "results": all}),
     ))
+}
+
+/// The insights whose query uses this variable, by name.
+#[utoipa::path(get, path = "/api/projects/{team_id}/insight_variables/{id}/insights/",
+    operation_id = "listInsightsOfVariable", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = Uuid, Path)),
+    responses((status = 200, body = Object), (status = 404, body = ErrorBody)))]
+async fn insights(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let access = access(&context, &headers, team, READ).await?;
+    // Their names are more than a key for variables alone may see.
+    context.auth.team(&headers, access.team.id, READ_INSIGHTS).await?;
+    let known: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM query_variables WHERE id = $1 AND project_id = $2")
+            .bind(id)
+            .bind(access.team.project_id)
+            .fetch_optional(&context.postgres)
+            .await?;
+    known.ok_or(ApiError::NotFound)?;
+    // `variables` has their ids as keys.
+    let all: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('id', i.id, 'short_id', i.short_id, 'name', i.name,
+            'created_at', i.created_at, 'last_modified_at', i.last_modified_at, 'last_viewed_at',
+            (SELECT max(v.viewed_at) FROM insight_views v WHERE v.insight_id = i.id))
+         FROM insights i WHERE i.team_id = $1 AND i.deleted_at IS NULL
+            AND (i.query #> '{source,variables}' ? $2 OR i.query -> 'variables' ? $2)
+         ORDER BY lower(i.name), i.id LIMIT 500",
+    )
+    .bind(access.owner)
+    .bind(id.to_string())
+    .fetch_all(&context.postgres)
+    .await?;
+    Ok(Json(json!({
+        "count": all.len(), "next": null, "previous": null, "results": all,
+    })))
 }
 
 /// What is in the body.

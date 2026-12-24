@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::dates::{Clock, DateRange};
-use crate::hogql::ast::{CompareOp, ExprKind};
+use crate::hogql::ast::{CompareOp, Constant, ExprKind};
 use crate::hogql::build::*;
 use crate::hogql::error::{Error, Result, Span};
 use crate::hogql::{Action, Environment, ast::Expr, parse_expr};
@@ -75,6 +75,65 @@ impl Filters {
         }
         Ok(and(all))
     }
+
+    /// The condition for `{filters(joined AS timestamp, plan AS 'plan')}`, by PostHog's
+    /// rules: `timestamp` is what the dates are about, and every other key is that of a
+    /// property filter. `null AS key` leaves out what is about this key. A filter without
+    /// its key is an error, since the numbers would look filtered and would not be.
+    pub(crate) fn bound(
+        &self,
+        dates: &DateRange,
+        pairs: &[[Expr; 2]],
+        rules: &Rules,
+    ) -> Result<Expr> {
+        let mut all = Vec::new();
+        if dates.from.is_some() || dates.to.is_some() {
+            let time = bound_to(pairs, "timestamp").ok_or_else(|| {
+                wrong("A date range is set, but `{filters(...)}` has no column for it.").suggest(
+                    "Add `my_column AS timestamp`, or `null AS timestamp` to ignore the dates.",
+                )
+            })?;
+            if !is_null(time) {
+                all.extend(date_conditions(dates, time));
+            }
+        }
+        for (filter, whose) in [
+            (&self.properties, "The filter"),
+            (&self.test_accounts, "The filter for test accounts"),
+        ] {
+            if !is_empty(filter) {
+                let one = |property: &Property| single_bound(property, pairs, whose, rules);
+                all.push(nested(filter, &one, 0)?);
+            }
+        }
+        // Filters that are left out.
+        all.retain(|expr| !matches!(expr.kind, ExprKind::Constant(Constant::Bool(true))));
+        Ok(and(all))
+    }
+
+    /// How many parts the filters have, for limits.
+    pub(crate) fn size(&self) -> usize {
+        fn parts(value: &Value) -> usize {
+            1 + match value {
+                Value::Array(list) => list.iter().map(parts).sum::<usize>(),
+                Value::Object(map) => map.values().map(parts).sum::<usize>(),
+                _ => 0,
+            }
+        }
+        // Two for the dates.
+        2 + parts(&self.properties) + parts(&self.test_accounts)
+    }
+}
+
+/// The expression for a key. The list has the key, as a text, before each expression.
+fn bound_to<'a>(pairs: &'a [[Expr; 2]], key: &str) -> Option<&'a Expr> {
+    let is_it = |name: &Expr| matches!(&name.kind, ExprKind::Constant(Constant::String(name)) if name == key);
+    let found = pairs.iter().find(|[name, _]| is_it(name));
+    found.map(|[_, value]| value)
+}
+
+fn is_null(expr: &Expr) -> bool {
+    matches!(expr.kind, ExprKind::Constant(Constant::Null))
 }
 
 /// `time` is within the range.
@@ -138,16 +197,17 @@ struct Behavior {
 /// One filter, a list of which all must hold, or a group:
 /// `{"type": "OR", "values": [...]}`. The columns have no table: see `Target::filter`.
 pub(crate) fn properties(filter: &Value, scope: Scope, rules: &Rules) -> Result<Expr> {
-    nested(filter, scope, rules, 0)
+    nested(filter, &|property| single(property, scope, rules), 0)
 }
 
-fn nested(filter: &Value, scope: Scope, rules: &Rules, depth: usize) -> Result<Expr> {
+/// `one` makes the condition of a single filter.
+fn nested(filter: &Value, one: &dyn Fn(&Property) -> Result<Expr>, depth: usize) -> Result<Expr> {
     if depth > 20 {
         return Err(wrong("The property filters are nested too deeply."));
     }
     let list = |items: &[Value]| {
         let items = items.iter().filter(|item| !is_empty(item));
-        let items = items.map(|item| nested(item, scope, rules, depth + 1));
+        let items = items.map(|item| nested(item, one, depth + 1));
         items.collect::<Result<Vec<_>>>()
     };
     match filter {
@@ -167,7 +227,7 @@ fn nested(filter: &Value, scope: Scope, rules: &Rules, depth: usize) -> Result<E
             _ => {
                 let property = Property::deserialize(filter)
                     .map_err(|_| wrong("A property filter has the wrong format."))?;
-                single(&property, scope, rules)
+                one(&property)
             }
         },
         Value::Null => Ok(true.into()),
@@ -348,6 +408,51 @@ fn performed(property: &Property, key: &str, scope: Scope, rules: &Rules) -> Res
     Ok(compare(op, field([person]), people.build()))
 }
 
+/// A filter in `{filters(...)}`: its operator and value for the expression that the query
+/// gives for its key. The type does not matter, as in PostHog, except for those that are
+/// about more than one value.
+fn single_bound(
+    property: &Property,
+    pairs: &[[Expr; 2]],
+    whose: &str,
+    rules: &Rules,
+) -> Result<Expr> {
+    let kind = property.kind.as_deref().unwrap_or("event");
+    let operator = property.operator.as_deref().unwrap_or("exact");
+    if kind != "behavioral" && !is_complete(property, kind, operator) {
+        return Ok(true.into());
+    }
+    let what = match kind {
+        "hogql" => Some("SQL"),
+        "cohort" | "static-cohort" | "dynamic-cohort" | "precalculated-cohort" => Some("a cohort"),
+        "element" => Some("an element"),
+        "recording" => Some("a recording"),
+        "behavioral" => Some("what people did"),
+        _ => None,
+    };
+    if let Some(what) = what {
+        let message = format!("{whose} by {what} does not work with `{{filters(...)}}`.");
+        return Err(wrong(message).suggest("Remove it, or use `{filters}` on `events`."));
+    }
+    let key = text(&property.key);
+    let Some(target) = bound_to(pairs, &key) else {
+        let message = format!("{whose} on `{key}` has no column in `{{filters(...)}}`.");
+        let instead = format!("Add `my_column AS '{key}'`, or `null AS '{key}'` to ignore it.");
+        return Err(wrong(message).suggest(instead));
+    };
+    if is_null(target) {
+        return Ok(true.into());
+    }
+    let groups = ["$group_0", "$group_1", "$group_2", "$group_3", "$group_4"];
+    let value: Value = match (&property.value, groups.contains(&key.as_str())) {
+        // Keys of groups are texts, whatever the filter has.
+        (Value::Array(list), true) => list.iter().map(text).collect(),
+        (one, true) => text(one).into(),
+        (value, false) => value.clone(),
+    };
+    condition(target, operator, &value, rules)
+}
+
 fn single(property: &Property, scope: Scope, rules: &Rules) -> Result<Expr> {
     let kind = property.kind.as_deref().unwrap_or("event");
     let operator = property.operator.as_deref().unwrap_or("exact");
@@ -509,13 +614,18 @@ fn written(text: &str) -> Result<Expr> {
         suggestion: error.suggestion,
     };
     let mut expr = parse_expr(text).map_err(placed)?;
-    expr.visit_mut(&mut |expr| match &expr.kind {
-        // `{filters}` in a filter would be the filter itself.
-        ExprKind::Placeholder(_) => {
+    expr.visit_mut(&mut |expr| {
+        // `{filters}` in a filter would be the filter itself. With arguments it is a call.
+        let placeholder = match &expr.kind {
+            ExprKind::Placeholder(_) => true,
+            ExprKind::Call(call) => call.name.starts_with('{'),
+            _ => false,
+        };
+        if placeholder {
             let error = Error::new("A filter cannot have placeholders.", expr.span);
-            Err(placed(error))
+            return Err(placed(error));
         }
-        _ => Ok(()),
+        Ok(())
     })?;
     unplaced(expr)
 }
@@ -851,6 +961,105 @@ mod tests {
         assert_eq!(found, expected, "{filter}");
     }
 
+    /// `{filters(...)}` with names for the columns of the query itself.
+    #[test]
+    fn filters_on_named_columns() {
+        let day = |day: i64| DateTime::UNIX_EPOCH + chrono::Duration::days(day);
+        let dates = DateRange {
+            from: Some(day(1)),
+            to: Some(day(3)),
+            to_inclusive: true,
+        };
+        let check = |placeholder: &str, dates: &DateRange, filters: &Filters, expected: &str| {
+            let ExprKind::Call(call) = parse_expr(placeholder).unwrap().kind else {
+                panic!("{placeholder}")
+            };
+            let (pairs, _) = call.args.as_chunks::<2>();
+            let found = match filters.bound(dates, pairs, &rules()) {
+                Ok(expr) => expr.to_string(),
+                Err(error) => error.describe(""),
+            };
+            assert_eq!(found, expected, "{placeholder} {filters:?}");
+        };
+        let given = |properties: Value| Filters {
+            properties,
+            ..Filters::default()
+        };
+        let none = given(json!(null));
+        let always = DateRange::default();
+        let range = "(joined >= toDateTime('1970-01-02T00:00:00.000000Z')) AND (joined <= toDateTime('1970-01-04T00:00:00.000000Z'))";
+        check("{filters(joined AS timestamp)}", &dates, &none, range);
+        check("{filters(joined AS timestamp)}", &always, &none, "true");
+        check("{filters(null AS timestamp)}", &dates, &none, "true");
+        check("{filters(tier AS plan)}", &always, &none, "true");
+        check(
+            "{filters(tier AS plan)}",
+            &dates,
+            &none,
+            "A date range is set, but `{filters(...)}` has no column for it. Add `my_column AS timestamp`, or `null AS timestamp` to ignore the dates.",
+        );
+        let both = "{filters(joined AS timestamp, lower(tier) AS 'plan', org AS '$group_0', null AS city)}";
+        let plan = |operator: &str, value: Value| json!({"key": "plan", "operator": operator, "value": value});
+        for (properties, expected) in [
+            (json!([plan("exact", json!("a"))]), "lower(tier) = 'a'"),
+            (
+                json!([plan("is_not", json!(["a", "b"]))]),
+                "lower(tier) NOT IN ('a', 'b')",
+            ),
+            (json!([plan("is_set", json!(null))]), "lower(tier) != NULL"),
+            // The type of the filter does not matter.
+            (
+                json!([{"key": "plan", "type": "person", "operator": "icontains", "value": "a"}]),
+                "lower(tier) ILIKE '%a%'",
+            ),
+            (
+                json!([{"key": "$group_0", "type": "event_metadata", "value": [123, 4.0]}]),
+                "org IN ('123', '4')",
+            ),
+            (
+                json!({"type": "OR", "values": [plan("exact", json!("a")), plan("gt", json!(5))]}),
+                "(lower(tier) = 'a') OR (lower(tier) > 5.0)",
+            ),
+            // Left out by the query, and not finished by the person.
+            (json!([{"key": "city", "value": "a"}]), "true"),
+            (json!([{"key": "country"}]), "true"),
+            (
+                json!([{"key": "country", "value": "a"}]),
+                "The filter on `country` has no column in `{filters(...)}`. Add `my_column AS 'country'`, or `null AS 'country'` to ignore it.",
+            ),
+            (
+                json!([{"key": "id", "type": "cohort", "value": 5}]),
+                "The filter by a cohort does not work with `{filters(...)}`. Remove it, or use `{filters}` on `events`.",
+            ),
+            (
+                json!([{"key": "plan = 'a'", "type": "hogql"}]),
+                "The filter by SQL does not work with `{filters(...)}`. Remove it, or use `{filters}` on `events`.",
+            ),
+            (
+                json!([{"key": "selector", "type": "element", "value": ".a"}]),
+                "The filter by an element does not work with `{filters(...)}`. Remove it, or use `{filters}` on `events`.",
+            ),
+        ] {
+            check(both, &always, &given(properties), expected);
+        }
+        let tests = Filters {
+            test_accounts: json!([{"key": "email", "type": "person", "operator": "not_icontains", "value": "@example.com"}]),
+            ..Filters::default()
+        };
+        check(
+            "{filters(mail AS email)}",
+            &always,
+            &tests,
+            "mail NOT ILIKE '%@example.com%'",
+        );
+        check(
+            both,
+            &always,
+            &tests,
+            "The filter for test accounts on `email` has no column in `{filters(...)}`. Add `my_column AS 'email'`, or `null AS 'email'` to ignore it.",
+        );
+    }
+
     #[test]
     fn filters_as_hogql() {
         let event = |operator: &str, value: Value| json!({"key": "a", "operator": operator, "value": value});
@@ -915,6 +1124,10 @@ mod tests {
             (
                 json!({"type": "hogql", "key": "event = 'a' and {filters}"}),
                 "In the filter `event = 'a' and {filters}`: A filter cannot have placeholders.",
+            ),
+            (
+                json!({"type": "hogql", "key": "{filters(timestamp AS timestamp)}"}),
+                "In the filter `{filters(timestamp AS timestamp)}`: A filter cannot have placeholders.",
             ),
             (event("gt", json!("5")), "properties.a > 5.0"),
             (

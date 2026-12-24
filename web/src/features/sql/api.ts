@@ -6,6 +6,8 @@ import { ApiError, environmentPath, type Page, projectPath, request } from '@/ap
 import type { PropertyFilter } from '@/components/property-filter'
 import type { ImportLoss } from '@/features/insights/loss'
 
+import { statementAt } from './editor/statements'
+
 export interface HogQlFilters {
   dateRange?: { date_from: string | null; date_to: string | null }
   properties?: PropertyFilter[]
@@ -113,18 +115,23 @@ export async function complete(
   if (!context.explicit && !context.matchBefore(/[\w$.'"`]$/)) return null
   const abort = new AbortController()
   context.addEventListener('abort', () => abort.abort())
-  const query = context.state.doc.toString()
+  // Only the statement at the cursor: the server knows no others beside it.
+  const text = context.state.doc.toString()
+  const range = statementAt(text, context.pos)
+  const isIn = range !== null && range.from <= context.pos && !text.slice(range.to, context.pos).includes(';')
+  const start = isIn ? range.from : context.pos
+  const query = isIn ? text.slice(start, Math.max(range.to, context.pos)) : ''
   try {
     const { suggestions } = await request<{ suggestions: Suggestion[] }>(
       'POST',
       environmentPath(teamId, 'query/autocomplete/'),
-      { body: { query, position: context.pos }, signal: abort.signal },
+      { body: { query, position: context.pos - start }, signal: abort.signal },
     )
     const [first] = suggestions
     if (!first) return null
     return {
-      from: first.start,
-      to: first.end,
+      from: start + first.start,
+      to: start + first.end,
       // The server has sorted them already.
       filter: false,
       options: suggestions.map(({ label, insert, kind, detail }) => ({
@@ -166,6 +173,28 @@ export const variablesQuery = (teamId: number) =>
 export const createVariable = (teamId: number, body: Omit<Variable, 'id' | 'code_name'>) =>
   request<Variable>('POST', projectPath(teamId, 'insight_variables/'), { body })
 
+export const updateVariable = (teamId: number, id: string, body: Partial<Omit<Variable, 'id' | 'code_name'>>) =>
+  request<Variable>('PATCH', projectPath(teamId, `insight_variables/${id}/`), { body })
+
+export const deleteVariable = (teamId: number, id: string) => request<void>('DELETE', projectPath(teamId, `insight_variables/${id}/`))
+
+export interface VariableUse {
+  id: number
+  short_id: string
+  name: string
+  created_at: string
+  last_modified_at: string
+  last_viewed_at: string | null
+}
+
+/** The insights that would no longer work without a variable. */
+export const variableUsesQuery = (teamId: number, id: string) =>
+  queryOptions({
+    queryKey: ['insight-variables', teamId, 'uses', id],
+    queryFn: ({ signal }) => request<Page<VariableUse>>('GET', projectPath(teamId, `insight_variables/${id}/insights/`), { signal }),
+    select: ({ results }) => results,
+  })
+
 export interface Insight {
   id: number
   short_id: string
@@ -186,8 +215,24 @@ export async function getInsight(teamId: number, id: string): Promise<Insight> {
   }
 }
 
-export const createInsight = (teamId: number, body: { name: string; description: string; query: QueryNode; copy_of?: number }) =>
+export const createInsight = (teamId: number, body: { name: string; description: string; query: QueryNode; copy_of?: number; dashboards?: number[] }) =>
   request<Insight>('POST', projectPath(teamId, 'insights/'), { body: { ...body, saved: true } })
 
-export const updateInsight = (teamId: number, id: string, body: { query: QueryNode }) =>
+export const updateInsight = (teamId: number, id: string, body: { query?: QueryNode; name?: string; description?: string }) =>
   request<Insight>('PATCH', insightPath(teamId, id), { body })
+
+export interface Version {
+  id: string
+  sql: string
+  created_at: string
+  user: { first_name: string; email: string } | null
+}
+
+/** The SQL of an insight each time it was saved, the newest first. */
+export const versionsQuery = (teamId: number, shortId: string) =>
+  queryOptions({
+    // Below the key of the insights, so that saving one also asks for these again.
+    queryKey: ['insights', teamId, 'versions', shortId],
+    queryFn: ({ signal }) => request<Page<Version>>('GET', projectPath(teamId, `insights/${encodeURIComponent(shortId)}/versions/`), { signal }),
+    select: ({ results }) => results,
+  })

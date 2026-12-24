@@ -604,6 +604,78 @@ async fn templates_and_variables() {
 }
 
 #[tokio::test]
+async fn versions_of_sql() {
+    let api = Api::start().await;
+    let sql = |text: &str| {
+        json!({"kind": "DataVisualizationNode", "display": "ActionsTable",
+            "source": {"kind": "HogQLQuery", "query": text}})
+    };
+    let made = json!({"name": "A", "query": sql("select 1")});
+    let made = api.ok("POST", "insights/", made).await;
+    let path = format!("insights/{}/", made["short_id"].as_str().unwrap());
+    let versions = format!("{path}versions/");
+    // Another name or chart is no version.
+    let mut bars = sql("select 1");
+    bars["display"] = json!("ActionsBar");
+    api.ok("PATCH", &path, json!({"name": "B"})).await;
+    api.ok("PATCH", &path, json!({"query": bars})).await;
+    api.ok("PATCH", &path, json!({"query": sql("select 2")}))
+        .await;
+    let texts = |page: &Value| -> Vec<String> {
+        let list = page["results"].as_array().unwrap();
+        let texts = list.iter().map(|one| one["sql"].as_str().unwrap());
+        texts.map(str::to_owned).collect()
+    };
+    let page = api.ok("GET", &versions, Value::Null).await;
+    assert_eq!(texts(&page), ["select 2", "select 1"]);
+    assert_eq!(page["results"][0]["user"]["id"], 1);
+
+    // One from before versions were kept: its next change keeps both.
+    sqlx::query("DELETE FROM insight_versions WHERE insight_id = $1")
+        .bind(made["id"].as_i64().unwrap())
+        .execute(&api.context.postgres)
+        .await
+        .unwrap();
+    let page = api.ok("GET", &versions, Value::Null).await;
+    assert_eq!(page["count"], 0);
+    api.ok("PATCH", &path, json!({"query": sql("select 3")}))
+        .await;
+    let page = api.ok("GET", &versions, Value::Null).await;
+    assert_eq!(texts(&page), ["select 3", "select 2"]);
+
+    let trends = api.insight("Trends").await;
+    let path = format!("insights/{}/versions/", trends["short_id"].as_str().unwrap());
+    assert_eq!(api.ok("GET", &path, Value::Null).await["count"], 0);
+    let stranger = format!("Test {}", api.foreign.id);
+    let theirs = format!("/api/projects/{}/{versions}", api.foreign.id);
+    let answer = api.send(Some(&stranger), "GET", &theirs, Value::Null).await;
+    assert_eq!(answer.0, 404);
+}
+
+#[tokio::test]
+async fn insights_of_a_variable() {
+    let api = Api::start().await;
+    let variable = json!({"name": "Land", "type": "String"});
+    let variable = api.ok("POST", "insight_variables/", variable).await;
+    let id = variable["id"].as_str().unwrap();
+    let source = json!({"kind": "HogQLQuery", "query": "select {variables.land}",
+        "variables": {id: {"variableId": id, "code_name": "land", "value": "DE"}}});
+    let wrapped = json!({"kind": "DataVisualizationNode", "source": source});
+    api.ok("POST", "insights/", json!({"name": "B", "query": wrapped}))
+        .await;
+    api.ok("POST", "insights/", json!({"name": "A", "query": source}))
+        .await;
+    api.insight("Without").await;
+    let path = format!("insight_variables/{id}/insights/");
+    let page = api.ok("GET", &path, Value::Null).await;
+    assert_eq!(names(&page), ["A", "B"]);
+    let stranger = format!("Test {}", api.foreign.id);
+    let theirs = format!("/api/projects/{}/{path}", api.foreign.id);
+    let answer = api.send(Some(&stranger), "GET", &theirs, Value::Null).await;
+    assert_eq!(answer.0, 404);
+}
+
+#[tokio::test]
 async fn buttons_widgets_and_groups() {
     let api = Api::start().await;
     let button = json!({"url": "/insights/new", "text": " New ", "style": "secondary"});
