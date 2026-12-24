@@ -142,10 +142,18 @@ The same is so behind a Cloudflare Tunnel. Without a tunnel it helps to close IP
 | `analytics-amd64.tar.gz` | 109,847,833 bytes | `9997de9da7fe9e05f2105df7038af6334c74d9e82c1106185dac647f35707144` |
 | `analytics-arm64.tar.gz` | 107,637,150 bytes | `411771e6c0672f807f6d336fcc11bb1df3d8a325839820ca8b590e3af3603d49` |
 
-The source is the branch `release-v0.1.1`, at `d8dbd528`. There is no tag. Install as in [install.md](install.md) **on `master`**: the page in the branch still has the names of v0.1.0. The images
+The source is the branch `release-v0.1.1`, at `d3f10e26`, which has the faster restore. There is no tag. Install as in [install.md](install.md) **on `master`**: the page in the branch still has the names of v0.1.0. The images
 say `f542c19f` when asked for their commit.
 
 ## Still open
 
-- [ ] **OPEN** The three conditions of [Is it ready for a move?](#is-it-ready-for-a-move). [This page](first-look.md) tries a backup and a restore, and
-      [operations.md](operations.md#behind-a-cloudflare-tunnel) says how to look at the address behind a tunnel
+- [x] The first real move, on 2026-12-24, on an ARM server with Dokploy behind a real Cloudflare Tunnel. Events, logs, recordings, people and
+      settings compared without a difference, except for what was left out on purpose. The address went over with 202 of 202 test requests answered.
+      A backup and a restore passed there, and a test event had a public address and a country
+- **Restore took hours with thousands of parts,** since ClickHouse looks for each file from the start of the tar: stopped after 33 minutes, with
+  4 GB. Unpacked first, all of it takes under two minutes. Fixed in `deploy/restore.sh`, on the branch and on `master`. No image had to change
+- **Not compared: the numbers of insights,** since there was no API key of the old PostHog
+- **`{filters(column AS timestamp)}` in SQL insights** gives an error. Written for v0.1.2 on the branch `filters-as`, not compiled or tested yet
+- **The MCP server of PostHog** does not work with this product: no OAuth, and no `mcp_tools/execute_sql`
+- **After any `migrate copy`, `cutover` asks for `verify` again**, with the same option. Its message, "1 of 446 parts are not done", does not say so
+- `migrate check` after the switch asks for disk space for a whole second copy. With the data already here, accept that finding
