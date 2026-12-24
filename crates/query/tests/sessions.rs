@@ -142,7 +142,14 @@ async fn compare(context: &Context, env: &Environment, what: &str) {
     ] {
         let expected = rows(context, env, &hogql).await;
         assert!(expected.starts_with("[["), "{hogql}: {expected}");
-        assert_eq!(rows(context, &stored, &hogql).await, expected, "{what}: {hogql}");
+        let found = rows(context, &stored, &hogql).await;
+        // Only the rows that differ, since all of them are too many to read.
+        let other: Vec<_> = found
+            .split("],[")
+            .zip(expected.split("],["))
+            .filter(|(found, expected)| found != expected)
+            .collect();
+        assert!(found == expected, "{what}: {hogql}\nfound, expected: {other:#?}");
     }
 }
 

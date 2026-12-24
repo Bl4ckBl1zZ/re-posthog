@@ -690,6 +690,12 @@ async fn only_the_log_of_the_database_is_used() {
     copy(&dir("empty"), &dir("copied"));
     let (url, stop, server) = start("empty").await;
     answers(&url, (200, 200)).await;
+    // Events are taken before Postgres is asked about the log. A server that is stopped in between
+    // tells it nothing.
+    until("the database knows more", async || {
+        (events().await.1 > seen).then_some(())
+    })
+    .await;
     end(stop, server).await;
     let now = events().await;
     assert!(now.0 == id && now.1 > seen, "{now:?}");
