@@ -7,8 +7,9 @@ import type { World } from '@/testing/world'
 import { findRedirect } from '@/app/redirects'
 
 import { formatBytes } from './bytes'
+import { unitOf } from './deliveries'
 import { findMistakes, toInputs, toTexts } from './inputs'
-import { withGaps } from './metrics'
+import { linesOf, withGaps } from './metrics'
 import { destinations } from './mock'
 import { redirects } from './redirects'
 import { readEvent } from './test-panel'
@@ -165,6 +166,15 @@ test('shows what was sent over time', async () => {
   ])
   expect(withGaps([{ at: '2026-12-21T23:00:00Z' }], 'hour', 'UTC')[0]?.day).toBe('2026-12-21 23:00:00')
   expect(withGaps([], 'day', 'UTC')).toEqual([])
+})
+
+test('counts invocations over time in hours or days, by the time that is chosen', () => {
+  const unit = (date_from: string | null, date_to: string | null = null) => unitOf({ date_from, date_to })
+  expect([unit('-24h'), unit('-2d'), unit('dStart'), unit('2026-12-22', '2026-12-22'), unit('2026-12-22T14:00:00', '2026-12-22T14:59:59')]).toEqual(Array(5).fill('hour'))
+  expect([unit('-7d'), unit('all'), unit('2026-12-20', '2026-12-22')]).toEqual(['day', 'day', 'day'])
+  const lines = linesOf([{ at: '2026-12-22T14:00:00Z', sent: 3, failed: 1, skipped: 0, pending: 0 }], 'hour', 'UTC')
+  expect(lines.map(({ label, count }) => [label, count])).toEqual([['Success', 3], ['Failure', 1], ['Skipped', 0], ['Waiting', 0]])
+  expect(lines[0]?.days).toEqual(['2026-12-22 14:00:00'])
 })
 
 test('switches one on again, duplicates and deletes it', async () => {

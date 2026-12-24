@@ -9,7 +9,7 @@ import { ErrorState, Skeleton } from '@/components/states'
 import { formatNumber } from '@/lib/format'
 import { toLocalInput } from '@/lib/zoned'
 
-import { exportMetricsQuery, type MetricInterval, type MetricRange, metricsQuery } from './api'
+import { exportMetricsQuery, type MetricInterval, type MetricPoint, type MetricRange, metricsQuery } from './api'
 import { formatBytes } from './bytes'
 
 export interface MetricsProps {
@@ -102,25 +102,28 @@ export function withGaps<Point extends { at: string }>(points: readonly Point[],
   return all
 }
 
-function lineOf<Point extends { at: string }>(points: ReturnType<typeof withGaps<Point>> | undefined, label: string, order: number, read: (point: Point) => number): TrendResult | undefined {
-  if (!points) return undefined
+function lineOf<Point extends { at: string }>(points: ReturnType<typeof withGaps<Point>>, label: string, order: number, read: (point: Point) => number): TrendResult {
   const data = points.map(({ point }) => (point ? read(point) : 0))
   return { label, order, days: points.map(({ day }) => day), data, count: data.reduce((sum, value) => sum + value, 0) }
 }
-const known = (lines: (TrendResult | undefined)[]) => (lines.every((line) => line !== undefined) ? (lines as TrendResult[]) : undefined)
 const shown = (line: TrendResult | undefined) => line && formatNumber(line.count)
 
-export function DestinationMetrics({ id, range, onRange }: MetricsProps) {
-  const { team } = useCurrentProject()
-  const { data, error, refetch } = useQuery(metricsQuery(team.id, id, range))
-  const points = data && withGaps(data, range.interval, team.timezone)
-  const [sent, failed, skipped, pending] = [
+/** What became of the events, one line for each. */
+export function linesOf(data: readonly MetricPoint[], interval: MetricInterval, timezone: string): TrendResult[] {
+  const points = withGaps(data, interval, timezone)
+  return [
     lineOf(points, 'Success', 0, (point) => point.sent),
     lineOf(points, 'Failure', 1, (point) => point.failed),
     lineOf(points, 'Skipped', 2, (point) => point.skipped),
     lineOf(points, 'Waiting', 3, (point) => point.pending),
   ]
-  const lines = known([sent, failed, skipped, pending])
+}
+
+export function DestinationMetrics({ id, range, onRange }: MetricsProps) {
+  const { team } = useCurrentProject()
+  const { data, error, refetch } = useQuery(metricsQuery(team.id, id, range))
+  const lines = data && linesOf(data, range.interval, team.timezone)
+  const [sent, failed, skipped, pending] = lines ?? []
   return (
     <Frame
       range={range}
@@ -143,13 +146,13 @@ export function ExportMetrics({ id, range, onRange }: MetricsProps) {
   const { team } = useCurrentProject()
   const { data, error, refetch } = useQuery(exportMetricsQuery(team.id, id, range))
   const points = data && withGaps(data, range.interval, team.timezone)
-  const [done, failed, cancelled, rows] = [
+  const lines = points && [
     lineOf(points, 'Success', 0, (point) => point.done),
     lineOf(points, 'Failure', 1, (point) => point.failed),
     lineOf(points, 'Cancelled', 2, (point) => point.cancelled),
-    lineOf(points, 'Events', 0, (point) => point.rows),
   ]
-  const lines = known([done, failed, cancelled])
+  const [done, failed] = lines ?? []
+  const rows = points && lineOf(points, 'Events', 0, (point) => point.rows)
   return (
     <Frame
       range={range}
@@ -165,7 +168,7 @@ export function ExportMetrics({ id, range, onRange }: MetricsProps) {
       ]}
       charts={[
         { title: 'Files over time', results: lines },
-        { title: 'Events exported over time', results: known([rows]) },
+        { title: 'Events exported over time', results: rows && [rows] },
       ]}
     />
   )

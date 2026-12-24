@@ -4,7 +4,8 @@ import { Copy, RefreshCw, RotateCw } from 'lucide-react'
 import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
-import { useTeamId } from '@/app/session'
+import { useCurrentProject, useTeamId } from '@/app/session'
+import { TimeSeriesChart } from '@/charts'
 import { Badge } from '@/components/badge'
 import { Banner } from '@/components/banner'
 import { BulkBar } from '@/components/bulk-bar'
@@ -20,6 +21,7 @@ import { TimeAgo } from '@/components/time'
 import { toast } from '@/components/toast'
 import { PersonName } from '@/features/persons/person-card'
 import { copyText } from '@/lib/clipboard'
+import { type DateRange, parseRolling } from '@/lib/date-range'
 import { formatNumber, plural } from '@/lib/format'
 import { eventLabel } from '@/lib/labels'
 import { useSettled } from '@/lib/use-settled'
@@ -33,8 +35,10 @@ import {
   type Destination,
   destinationKeys,
   getDeliveries,
+  metricsQuery,
   retryDeliveries,
 } from './api'
+import { linesOf } from './metrics'
 import type { DestinationSearch } from './routes'
 
 const route = getRouteApi('/signed-in/project/$teamId/destinations/$destinationId')
@@ -155,6 +159,11 @@ export function Deliveries({ destination }: { destination: Destination }) {
           Re-run…
         </Button>
       </div>
+      <OverTime
+        id={destination.id}
+        range={{ date_from: search.from ?? '-24h', date_to: search.to ?? null }}
+        onPick={(from, to) => change({ from, to })}
+      />
       <p className="text-muted">Each event is listed for 7 days. The numbers under “Metrics” go back further.</p>
       <BulkBar count={selected.size} onClear={() => setSelected(new Set())}>
         <Button size="sm" loading={retry.isPending} disabledReason={off ?? (again.length === 0 ? 'These are on their way already.' : undefined)} onClick={() => retry.mutate(again.map(({ id }) => id))}>
@@ -195,6 +204,43 @@ export function Deliveries({ destination }: { destination: Destination }) {
         />
       </div>
       <Rerun teamId={teamId} id={destination.id} filters={filters} open={isAsking} onClose={() => setAsking(false)} onDone={() => void refresh()} />
+    </div>
+  )
+}
+
+/** Hours for two days or less, also for the one day that a press on a bar leaves. */
+export function unitOf({ date_from: from, date_to: to }: DateRange): 'hour' | 'day' {
+  const past = parseRolling(from)
+  const isShort = past ? past.unit === 'h' || past.unit === 'M' || (past.unit === 'd' && past.count <= 2) : from === 'dStart' || (from !== null && (from.includes('T') || from === to))
+  return isShort ? 'hour' : 'day'
+}
+
+/** A press on a bar leaves only that hour or day in the list. */
+function OverTime({ id, range, onPick }: { id: string; range: DateRange; onPick: (from: string, to: string) => void }) {
+  const { team } = useCurrentProject()
+  const interval = unitOf(range)
+  const { data } = useQuery(metricsQuery(team.id, id, { ...range, interval }))
+  const lines = data && linesOf(data, interval, team.timezone)
+  // The list says it when there is nothing.
+  if (!lines || lines.every(({ count }) => count === 0)) return null
+  return (
+    <div className="rounded-lg border border-line bg-surface px-3 py-2">
+      <TimeSeriesChart
+        title="Invocations over time"
+        results={lines}
+        interval={interval}
+        timezone={team.timezone}
+        height={110}
+        display="bar"
+        stacked
+        onPointClick={({ day }) => {
+          if (day === null) return
+          const start = day.replace(' ', 'T')
+          // The end is part of the time.
+          const end = interval === 'day' ? start : new Date(Date.parse(`${start}Z`) + 3_599_000).toISOString().slice(0, 19)
+          onPick(start, end)
+        }}
+      />
     </div>
   )
 }
