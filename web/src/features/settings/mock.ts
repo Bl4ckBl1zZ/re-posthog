@@ -16,6 +16,8 @@ export const membership = mockState(() => ({
   /** Who is listed in which project. */
   listed: [] as Listed[],
   belongings: { shared: [], subscriptions: [], api_keys: [] } as Belongings,
+  /** The uuids of others who are owners from the start. */
+  owners: [] as string[],
 }))
 
 /** What each environment has at the start. Tests change it before the app asks. */
@@ -340,7 +342,8 @@ export const mock: MockFeature = (world) => {
         is_email_verified: world.emailVerified,
         user: me(),
       }
-      return page([self, ...others])
+      const { owners } = membership(world)
+      return page([self, ...others.map((one) => (owners.includes(one.user.uuid) ? { ...one, level: LEVELS.owner } : one))])
     },
     'PATCH /api/organizations/:id/members/:user/': ({ params, body }) => {
       const member = others.find(({ user }) => user.uuid === params.user)
