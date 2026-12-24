@@ -7,7 +7,7 @@ import type { World } from '@/testing/world'
 import { findRedirect } from '@/app/redirects'
 
 import { formatBytes } from './bytes'
-import { unitOf } from './deliveries'
+import { spanOf, unitOf } from './deliveries'
 import { findMistakes, toInputs, toTexts } from './inputs'
 import { linesOf, withGaps } from './metrics'
 import { destinations } from './mock'
@@ -322,4 +322,9 @@ test('a batch export that was moved asks for its key and starts with one button'
   expect(screen.getAllByPlaceholderText('It did not come along from PostHog.').length).toBeGreaterThan(0)
   await user.click(within(note.parentElement as HTMLElement).getByRole('button', { name: 'Switch on' }))
   await waitFor(() => expect(state().exports[0]?.enabled).toBe(true))
+})
+
+test('a part of the chart that was dragged over goes to the end of its last bar', () => {
+  expect(spanOf('2026-01-01 08:00:00', '2026-01-01 23:00:00', 'hour')).toEqual(['2026-01-01T08:00:00', '2026-01-01T23:59:59'])
+  expect(spanOf('2026-01-01', '2026-01-03', 'day')).toEqual(['2026-01-01', '2026-01-03'])
 })
