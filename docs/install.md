@@ -107,7 +107,14 @@ Set a copy to S3 in `.env` too: a backup on the same disk does not survive the
 server. See [operations.md](operations.md#backups).
 
 ## Dokploy
-Dokploy starts the stack, so do not run `install` or `update`. Tested with v0.31. `TRAEFIK_HOST` needs [Traefik 3.6 or later](operations.md#events-during-an-update-or-a-restart).
+Dokploy starts the stack, so do not run `install` or `update`. Tested with v0.31.
+
+**First look at the version of Traefik.** Dokploy keeps the one it was installed with, also when Dokploy itself is updated:
+
+    docker inspect -f '{{.Config.Image}}' dokploy-traefik
+
+It must be 3.6 or later. With an older one, `TRAEFIK_HOST` does [nothing at all](operations.md#events-during-an-update-or-a-restart), so each
+update loses events. A new Traefik stops all sites of the server for a moment, and can treat them in other ways: decide that apart from this.
 
 **1. The image.** Two ways, if it is not public:
 - *Without a registry.* On the machine with the image (for an ARM server the one for `arm64`), send it to the server:

@@ -65,6 +65,15 @@ OLD=posthog-abc123
 NEW=analytics-def456
 ```
 
+**Traefik.** It must be version 3.6 or later:
+
+```bash
+docker inspect -f '{{.Config.Image}}' dokploy-traefik
+```
+
+With an older one, `TRAEFIK_HOST` does nothing: step 6b would not switch the address, and updates would lose events. Then stop here:
+a new Traefik concerns all sites of this server, so decide about it first.
+
 **Memory.** Look at the column `available`:
 
 ```bash
