@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { expect, test } from 'vitest'
 
+import { groupColumns } from '@/features/events/kinds'
 import { makeView, savedViews } from '@/features/events/mock'
 import { fail } from '@/testing/mock'
 import { renderApp } from '@/testing/render'
@@ -217,6 +218,20 @@ test('groups are sorted and filtered by properties, and have views', async () =>
   expect(await screen.findByRole('link', { name: /globex/ })).toBeTruthy()
   const last = world.requests.findLast(({ path }) => path === '/api/projects/1/groups/')
   expect(new URLSearchParams(last?.query).get('order_by')).toBe('properties.employees DESC')
+})
+
+test('a list of groups offers only properties of its own type', () => {
+  const accept = groupColumns(1).accept
+  expect(accept?.({ group: 'group_properties', name: 'plan', value: 'plan', groupTypeIndex: 1 })).toBe(true)
+  expect(accept?.({ group: 'group_properties', name: 'plan', value: 'plan', groupTypeIndex: 0 })).toBe(false)
+  expect(accept?.({ group: 'sql', name: 'key', value: 'key' })).toBe(true)
+})
+
+test('the box to search in shows what the list remembers', async () => {
+  localStorage.setItem('list:1:persons', JSON.stringify({ q: 'grace' }))
+  const { router } = renderApp('/project/1/persons')
+  await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>('Search persons').value).toBe('grace'))
+  expect(router.state.location.search).toMatchObject({ q: 'grace' })
 })
 
 test('renames a group type', async () => {

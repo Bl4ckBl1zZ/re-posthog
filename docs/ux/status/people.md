@@ -19,7 +19,7 @@ exist in the pushed lanes. The web part needs the lanes `parts`, `shell`, `repla
 | 54 tabs | done | Explore, Sessions, Live. One entry "Activity" in the sidebar |
 | 55 sessions | done | New `SessionsQuery`. Cannot be sorted by the person, who is looked up only for the rows of the page |
 | 56 page of a session | done | Facts, measures, properties, attribution, URLs, player, events with a jump into the recording |
-| 57 live: filters and links | partly | All but the number of recordings that run now. Properties only with "equals", as in PostHog |
+| 57 live: filters and links | done | With users online and recordings that run now, by `GET session_recordings/live` of lane `replay` (data in the last 5 minutes). Properties only with "equals", as in PostHog |
 | 58 live: details, distinct ID | done | Kept |
 | 59 card of a person | done | `PersonName` of `person-card.tsx` |
 | 60 columns of persons | done | Any property or SQL, order on the server, views. "Last seen" is a ready view, from the events of 90 days |
@@ -41,9 +41,10 @@ exist in the pushed lanes. The web part needs the lanes `parts`, `shell`, `repla
 | 106 keys | partly | `f` for a filter on all lists here. Nothing here is made by hand, so there is no key for "new" |
 | 107 recording behind a number | done | By `PersonRecordingButton` of lane `replay`; this lane has the button in the card of the person |
 
-29 done, 4 partly (57, 61, 65, 106), 0 not.
+30 done, 3 partly (61, 65, 106), 0 not.
 
-From other lanes: **columns for the export of persons** are done (`columns`, and "Important columns" in the menu). **`useRecent` and `StarButton`** are on the
+From other lanes: `accept` of `FilterBar` leaves properties of other types of groups out of a list of groups. The boxes to search in (persons, groups, distinct ID of the
+live page) use `useSearchText` of `lib/search-text.ts`; persons and groups with `useListMemory`. **Columns for the export of persons** are done (`columns`, and "Important columns" in the menu). **`useRecent` and `StarButton`** are on the
 pages of a person, a group and a session. The **mock of `persons/`** lets filters of type `cohort` through. The **log viewer** is in the tab of a person; it gets
 the uuid of the person and not a distinct ID, as `personId` of the server is one. **Columns where a cohort shows its persons**: ready, but the page is in the folder
 of `data`, see below.
@@ -54,10 +55,8 @@ of `data`, see below.
 |---|---|
 | Explore | The column `*` with the whole event is left out: the row opens instead. "Open as SQL" is off for test users, cohorts, groups and elements: these conditions have no SQL that we could write. Which columns are pinned is kept in the browser and not in the view |
 | Sessions, session | No notes or summary by AI |
-| Live | No count of recordings that run now |
 | Persons | "Export all persons as CSV" is an entry of its own: files of the browser end at 10,000 rows, this one does not |
 | Person | "Merge" and the tabs "Related groups" and "Distinct IDs" as before. No feed, no notes |
-| Groups | The picker of columns offers only its own properties, but the one of filters also offers properties of other types of groups: `FilterBar` cannot leave some out |
 | Group | The overview has two fixed cards: there are no measures of usage to choose. Search in its properties is in the tab "Properties" |
 
 ## Wanted from others
@@ -72,10 +71,9 @@ of `data`, see below.
   the button that deletes the person. "Save as cohort" could offer to add to a cohort that exists. Its page can have `<PeopleTabs teamId={teamId} />` of
   `@/features/persons/people-tabs` above the title, as in PostHog.
 - `web`: a row of "Sessions" should lead to `/project/$teamId/activity/sessions/$sessionId`.
-- `parts`: `accept` for `FilterBar`, handed on to the picker.
 - `shell`: icons and kinds for `group` and `session` in `app/kinds.ts`. "Activity" is now one entry, "Groups" is only in the palette. Tests that look for a link
   "Persons" on the lists of persons, cohorts and groups find two: in the sidebar and in the tabs.
-- `replay`: the number of recordings that run now, for the live page.
+- `replay`: `session_recordings/live` also counts a recording that was deleted within the last minutes (`is_deleted` is not looked at). Small.
 - `insights`, `errors`, `web`: `PersonName` of `person-card.tsx` instead of `person-name.tsx`, where there is no link around it.
 
 ## Changes of the API

@@ -24,8 +24,9 @@ import { TableTools, useFilterKey } from '@/features/events/tools'
 import { type ReadyView, ViewPicker } from '@/features/events/view-picker'
 import type { ViewContext, ViewState } from '@/features/events/views'
 import { formatNumber, plural } from '@/lib/format'
+import { useSearchText } from '@/lib/search-text'
 
-import { type PeopleSearch, useSearchText } from './search'
+import type { PeopleSearch } from './search'
 
 /** Values that the list itself does not have, for some of its rows. The first column of the answer is the id. */
 export interface Lookup {
@@ -113,7 +114,7 @@ export function PeopleTable<Row>({
   const [isConfiguring, setConfiguring] = useState(false)
   const bar = useRef<HTMLDivElement>(null)
   useFilterKey(bar)
-  const [text, setText] = useSearchText(search.q ?? '', (q) => onChange({ q: q || undefined }))
+  const [text, setText] = useSearchText(search.q, (q) => onChange({ q }))
   const columns = search.columns ?? [...defaults]
   const filters = search.filters ?? []
   const { rows, error, refetch, more } = pages
@@ -206,7 +207,7 @@ export function PeopleTable<Row>({
       <TableTools
         filters={
           <div ref={bar} className="contents">
-            <FilterBar teamId={team.id} groups={filterGroups} filters={filters} onChange={(next) => onChange({ filters: next.length > 0 ? next : undefined })}>
+            <FilterBar teamId={team.id} groups={filterGroups} {...(kind.accept && { accept: kind.accept })} filters={filters} onChange={(next) => onChange({ filters: next.length > 0 ? next : undefined })}>
               <div className="w-full sm:w-72">
                 <Input type="search" aria-label={`Search ${source.nouns}`} placeholder={placeholder} value={text} onValueChange={setText} />
               </div>

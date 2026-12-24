@@ -1,10 +1,8 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, useNavigate } from '@tanstack/react-router'
 import { Eraser, Link2, Pause, Play, Radio, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 
-import type { QueryAnswer } from '@/api/query'
-import { environmentPath, request } from '@/api/request'
 import { useCurrentProject } from '@/app/session'
 import { Badge } from '@/components/badge'
 import { Button, IconButton, LinkButton } from '@/components/button'
@@ -21,12 +19,13 @@ import { PersonName } from '@/features/persons/person-card'
 import { type PlayedRecording, RecordingDialog } from '@/features/replay/recording-dialog'
 import { formatDateTime, formatNumber, plural } from '@/lib/format'
 import { eventLabel } from '@/lib/labels'
-import { useSettled } from '@/lib/use-settled'
+import { useSearchText } from '@/lib/search-text'
 
 import type { LiveEvent } from './api'
 import { IdCell } from './cells'
 import { copyEventLink, eventMenu } from './event-menu'
 import { ActivityTabs } from './link-tabs'
+import { useOnline, useRunningRecordings } from './live-counts'
 import { PlayButton } from './play-button'
 import { useFilterKey } from './tools'
 import { useLiveEvents } from './use-live-events'
@@ -42,22 +41,6 @@ export function toStreamFilter(filters: readonly PropertyFilter[]): string {
   return values.length > 0 ? JSON.stringify(Object.fromEntries(values)) : ''
 }
 
-/** Someone is there if they sent something in the last five minutes. */
-function useOnline(teamId: number): number | undefined {
-  return useQuery({
-    queryKey: ['live-users', teamId],
-    queryFn: async ({ signal }) => {
-      const query = 'SELECT uniq(person_id) FROM events WHERE timestamp > now() - INTERVAL 5 MINUTE AND timestamp <= now()'
-      const body = { query: { kind: 'HogQLQuery', query, tags: { productKey: 'web_analytics', name: 'online' } }, refresh: 'force_blocking' }
-      const { results } = await request<QueryAnswer<[number][]>>('POST', environmentPath(teamId, 'query/'), { body, signal })
-      return results[0]?.[0]
-    },
-    // Only while the tab is in sight, which is the default.
-    refetchInterval: 30_000,
-    retry: false,
-  }).data
-}
-
 export function LivePage() {
   const { team } = useCurrentProject()
   const search = route.useSearch()
@@ -66,21 +49,18 @@ export function LivePage() {
   const client = useQueryClient()
   const [paused, setPaused] = useState(false)
   const isHidden = useIsHidden()
-  const [person, setPerson] = useState(search.person ?? '')
+  const [person, setPerson] = useSearchText(search.person, (next) => void navigate({ search: (before) => ({ ...before, person: next }), replace: true }))
   const event = search.event ?? ''
   const filters = search.filters ?? []
-  const filter = { event, person: useSettled(person.trim(), 400), properties: toStreamFilter(filters) }
+  const filter = { event, person: search.person ?? '', properties: toStreamFilter(filters) }
   const { events, total, status, error, clear, retry } = useLiveEvents(team.id, filter, paused || isHidden)
   const online = useOnline(team.id)
+  const recordings = useRunningRecordings(team.id)
   const [playing, setPlaying] = useState<PlayedRecording | null>(null)
   // The list moves on. What is open next to it stays until it is closed.
   const [selected, setSelected] = useState<LiveEvent | null>(null)
   const bar = useRef<HTMLDivElement>(null)
   useFilterKey(bar)
-
-  useEffect(() => {
-    void navigate({ search: (before) => ({ ...before, person: filter.person || undefined }), replace: true })
-  }, [navigate, filter.person])
 
   const columns: Column<LiveEvent>[] = [
     {
@@ -136,6 +116,10 @@ export function LivePage() {
           <span className="flex items-center gap-1.5" title="Persons with an event in the last 5 minutes">
             <span aria-hidden className={online ? 'size-2 rounded-full bg-success' : 'size-2 rounded-full bg-muted'} />
             <span className="tabular-nums">Users online: {online === undefined ? '…' : formatNumber(online)}</span>
+          </span>
+          <span className="flex items-center gap-1.5" title="Recordings that got something in the last 5 minutes">
+            <span aria-hidden className={recordings ? 'size-2 rounded-full bg-success' : 'size-2 rounded-full bg-muted'} />
+            <span className="tabular-nums">Recordings running: {recordings === undefined ? '…' : formatNumber(recordings)}</span>
           </span>
           <StatusBadge status={paused ? 'paused' : status} />
           <span className="text-xs text-muted tabular-nums">{plural(total, 'event')} since you opened this page</span>

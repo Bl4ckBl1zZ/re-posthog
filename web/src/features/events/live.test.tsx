@@ -118,6 +118,13 @@ test('narrows the stream down by properties, and stops while nobody looks', asyn
   await waitFor(() => expect(app.streams).toHaveLength(2))
 })
 
+test('counts the recordings that run now', async () => {
+  renderApp(LIVE, (start) => {
+    start.intercept = ({ path }) => (path.endsWith('/session_recordings/live') ? Response.json({ count: 3 }) : undefined)
+  })
+  expect(await screen.findByText('Recordings running: 3')).toBeTruthy()
+})
+
 test('a stream that was refused can be asked for again', async () => {
   const { user, world } = renderApp('/project/1/activity/live', (start) => {
     start.intercept = ({ path }) => (path.includes('live_events') ? fail(403, 'permission_denied', 'No access.') : undefined)
