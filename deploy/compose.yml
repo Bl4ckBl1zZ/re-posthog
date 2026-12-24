@@ -121,14 +121,15 @@ services:
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-hold.service=${COMPOSE_PROJECT_NAME}-hold
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-hold.middlewares=${COMPOSE_PROJECT_NAME}-hold-503,${COMPOSE_PROJECT_NAME}-hold-each,${COMPOSE_PROJECT_NAME}-hold-limit,${COMPOSE_PROJECT_NAME}-hold
       # Traefik also serves other sites, so what it holds has a limit: 4000 requests for 10 s,
-      # and 500 of one address, so that a few cannot use them up.
+      # and 3000 of one address: a server that sends 500 a second fills that in 6 s. What is refused
+      # comes back at the same moment as all the rest, and is refused again until the SDK gives up.
       # Never add `status` here: Traefik then takes maxRequestBodyBytes of memory for each.
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold.retry.attempts=40
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold.retry.initialinterval=250ms
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold.retry.timeout=10s
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-limit.inflightreq.amount=4000
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-limit.inflightreq.sourcecriterion.requesthost=true
-      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-each.inflightreq.amount=500
+      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-each.inflightreq.amount=3000
       # Behind a tunnel, everybody has the address of its end: then by the header.
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-each.inflightreq.sourcecriterion.${CLIENT_IP_HEADER:+requestheadername=}${CLIENT_IP_HEADER:-ipstrategy.depth=${TRAEFIK_DEPTH:-0}}
       # The rest gets 503, which SDKs try again. posthog-js drops events after a 429.

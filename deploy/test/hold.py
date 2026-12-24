@@ -134,9 +134,7 @@ if command == "normal":
     print(f"  normal requests of others: {dict(normal)}, the slowest {slowest[0]:.1f} s")
     if len(sys.argv) > 5: must(set(normal) == {200} and slowest[0] < 5, "others suffer")
 if command == "burst":
-    # One server that sends 500 requests a second, for 10 s, and tries again as posthog-node does. So many of them may
-    # be refused each time, by the limit of 500 for one address. Lost in any other way: none.
-    allowed = int(sys.argv[5]) if len(sys.argv) > 5 else 0
+    # One server that sends 500 requests a second, for 10 s, and tries again as posthog-node does.
     async def burst():
         first, last, away, lost = collections.Counter(), collections.Counter(), [], []
         async def post():
@@ -169,7 +167,5 @@ if command == "burst":
         print(f"  5000 requests in {n / 500:.0f} s from one address: at first {dict(first)}, in the end {dict(last)}")
         if away: print(f"  first tries failed from {min(away):.1f} to {max(away):.1f} s")
         for one_lost in lost[:5]: print(f"  lost, its tries: {one_lost}")
-        must(set(last) <= {"200", "503"}, "requests are lost, and not by the limit")
-        must(last["503"] <= allowed, f"{last['503']} requests are lost, although they were tried again, and {allowed} may be")
-        if last["503"]: print(f"  LOST by the limit: {last['503']} of 5000, up to {allowed} are allowed")
+        must(set(last) == {"200"}, "requests are lost, although they were tried again")
     asyncio.run(burst())

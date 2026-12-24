@@ -41,7 +41,7 @@ Before `--push`, test the image that will be published:
 | `deploy/test/full-disk.sh <image>`: full and broken disks. Needs `sudo` | 6 min |
 | `deploy/test/dokploy-here.sh <image>`: a real Dokploy in a container. Not together with `full-disk.sh` | 6 min |
 | `PART=tunnel deploy/test/dokploy-here.sh <image>`: the same for domains without HTTPS, as behind a Cloudflare Tunnel | 2 min |
-| `deploy/test/hold.sh`: the labels for Traefik, with a real one. Needs no image of ours. **Fails in v0.1.1** at the point with 500 requests a second and 4 s: [why](operations.md#events-during-an-update-or-a-restart) | 4 min |
+| `deploy/test/hold.sh`: the labels for Traefik, with a real one. Needs no image of ours. | 4 min |
 
 `--push` needs the tag in this repository, both images built from its commit and tested, and
 `docker login ghcr.io` with a token that may write packages (`write:packages`). It needs nothing of GitHub Actions. The workflow

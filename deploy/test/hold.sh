@@ -134,7 +134,7 @@ docker stop -t 0 "$name-app-1" > /dev/null
 sleep 2
 docker start "$name-app-1" > /dev/null
 wait "$sender" || fail 'without TLS, requests are lost while the app is away'
-sed -i 's/\(hold-each.inflightreq.amount\)=500/\1=1/' "$work/labels"
+sed -i 's/\(hold-each.inflightreq.amount\)=[0-9]*/\1=1/' "$work/labels"
 grep -q 'hold-each.inflightreq.amount=1$' "$work/labels" || fail 'the limit for each visitor has another name'
 start_holder
 sleep 3
@@ -149,18 +149,16 @@ sleep 3
 
 if client once; then check 'nothing is sent to the app twice'; else problem 'something is sent to the app twice, or not answered as it should be'; fi
 
-# 1 s is an update: nothing may be lost. In 4 s so many come back at the same time that the limit of 500 can refuse
-# one each time, and then posthog-node drops it. docs/operations.md says so, and names this limit.
-for burst in '1 0' '4 5'; do
-  read -r away allowed <<< "$burst"
-  (ulimit -n 20000; client burst "$allowed") & sender=$!
+# 1 s is an update. With a limit of 500 for one address, up to 34 were lost in 4 s: refused each time.
+for away in 1 4; do
+  (ulimit -n 20000; client burst) & sender=$!
   sleep 3
   docker stop -t 0 "$name-app-1" > /dev/null
   sleep "$away"
   docker start "$name-app-1" > /dev/null
   echo "  the app was away for $away s"
-  if wait "$sender"; then check "a server that sends 500 requests a second and tries again, with the app away for $away s: at most $allowed of 5000 are lost"
-  else problem "a server that sends 500 requests a second loses more than $allowed of 5000 while the app is away for $away s"; fi
+  if wait "$sender"; then check "a server that sends 500 requests a second and tries again, with the app away for $away s, loses nothing"
+  else problem "a server that sends 500 requests a second loses some of 5000 while the app is away for $away s"; fi
 done
 
 used() { docker stats --no-stream --format '{{.MemUsage}}' "$name-traefik" | cut -d/ -f1; }
@@ -185,6 +183,8 @@ attack 3000 1 must || few=no
 attack 750 3 must || few=no
 if [[ $few == yes ]]; then check 'a few addresses with many slow connections do not stop others'; else problem 'a few addresses with many slow connections stop others'; fi
 attack 600 9
+# Two can use up the 4000 for all. Then this only measures.
+attack 3000 2
 sleep 3
 client normal must || problem 'after the slow connections, others are not served normally'
 [[ $(docker inspect -f '{{.State.OOMKilled}} {{.RestartCount}}' "$name-traefik") == 'false 0' ]] || fail 'Traefik ended'

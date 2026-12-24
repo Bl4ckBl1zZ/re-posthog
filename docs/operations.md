@@ -89,15 +89,16 @@ Traefik tries again until the app is back. The way is a label of the Postgres co
 port 8000 of the app, and Postgres stays in its own network. It works while Postgres restarts
 too. The domain in Dokploy must stay. It needs Traefik 3.8, as in Dokploy 0.31.
 
-Traefik serves your other sites too, so at most 4,000 requests go this way at a time, 500 of them from one
-address. More get a 503, never a 429, since posthog-js drops events after that. **One server of yours that sends hundreds of requests a second
-loses events that way** if the app is away for longer than an update takes. Of 5,000 requests in 10 s, each tried 4 times as posthog-node does, none was lost while the
-app was away for 1 s. Away for 4 s, 0, 1 and 34 were lost in three runs: they came back at the same moments and were refused each time, some still 10 s after the app was back. A request that waits takes about 0.1 MB
+Traefik serves your other sites too, so at most 4,000 requests go this way at a time, 3,000 of them from one
+address. More get a 503, never a 429, since posthog-js drops events after that. A server of yours that sends 500 requests a second fills
+the 3,000 in 6 s. **If the app is away for longer, it can lose events.** Up to v0.1.1 the limit was 500: of 5,000 requests in 10 s, each tried 4 times as posthog-node
+does, 0, 1 and 34 were lost in three runs with the app away for 4 s, and none with 1 s. **With 3,000 this was not measured yet.** The price: two addresses with many slow
+connections can use up the 4,000. Then others get a 503 at this address, but your other sites do not. A request that waits takes about 0.1 MB
 of Traefik's memory, and none waits longer than 10 s. Large bodies stay with the sender. A request is only tried again
 while no connection to the app was made, so nothing arrives twice. Do not add `retry.status` to the labels: Traefik
 then takes the memory for the largest body for every request, also a small one.
 
-*Behind Cloudflare or another proxy,* all visitors come from few addresses and share the 500. Tell Traefik to trust
+*Behind Cloudflare or another proxy,* all visitors come from few addresses and share the 3,000. Tell Traefik to trust
 that proxy: in Dokploy, under *Traefik File System*, in `traefik.yml`, below `websecure`:
 
     forwardedHeaders:
@@ -110,14 +111,14 @@ the address of the visitor counts (not tried yet with a real Cloudflare). Withou
 Here the proxy is `cloudflared`, a container or a service on this server. Traefik does not trust it, and puts its address in the place
 of the visitor's. The lines above would change that for all your sites. `CLIENT_IP_HEADER=CF-Connecting-IP` leaves Traefik
 as it is: Cloudflare writes the address of the visitor into this header, and Traefik passes it on. `TRUSTED_PROXIES` stays at `1` and
-`TRAEFIK_DEPTH` empty. The 500 requests then count for each visitor too.
+`TRAEFIK_DEPTH` empty. The 3,000 requests then count for each visitor too.
 
 **Anybody can write this header.** Cloudflare replaces it, but who gets around Cloudflare could be anybody they like: false countries,
 and no limit for guesses of passwords from one address (the limit for each account stays). So the app reads it only if the request came to Traefik from a private address, as `cloudflared` has.
 A stranger who sends to port 80 of the server has a public one, and that one counts. What this does not stop:
 - **Other containers in the network of Dokploy, and machines in your own network.** They have private addresses.
 - **Strangers, if Docker hides their address:** over IPv6, when the network of Traefik has none, they all seem to come from the gateway of Docker.
-- The 500 of one address in Traefik, which does not look who sent the header. The 4,000 for all stay.
+- The 3,000 of one address in Traefik, which does not look who sent the header. The 4,000 for all stay.
 
 So close ports 80 and 443 for the internet, in the firewall of the provider: a tunnel needs no open port. Do not set `CLIENT_IP_HEADER` if
 requests also come on another way that you need.
