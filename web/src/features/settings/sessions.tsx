@@ -10,10 +10,11 @@ import { EmptyState } from '@/components/states'
 import { type Column, DataTable } from '@/components/table'
 import { TimeAgo } from '@/components/time'
 import { toast } from '@/components/toast'
+import { ValueIcon, WithIcon } from '@/components/value-icon'
 import { formatDateTime } from '@/lib/format'
 
 import { endOtherSessions, endSession, type LoginSession, sessionsQuery } from './api'
-import { describeDevice } from './device'
+import { describeDevice, readDevice } from './device'
 
 const METHODS: Record<string, string> = {
   password: 'Password',
@@ -23,6 +24,19 @@ const METHODS: Record<string, string> = {
 }
 
 const none = <span className="text-muted">Unknown</span>
+
+/** The logo of the browser, or that of the system if nobody knows the browser. */
+function DeviceIcon({ userAgent }: { userAgent: string }) {
+  const { browser, system } = readDevice(userAgent)
+  return browser === undefined ? <ValueIcon kind="system" value={system} /> : <ValueIcon kind="browser" value={browser} />
+}
+
+/** `Berlin, Germany`: the country is at the end. */
+const Place = ({ name }: { name: string }) => (
+  <WithIcon kind="country" value={name.split(', ').at(-1)}>
+    {name}
+  </WithIcon>
+)
 
 /** Browsers that are signed in, and the way to sign them out. */
 export function Sessions() {
@@ -49,12 +63,13 @@ export function Sessions() {
       sortValue: (session) => describeDevice(session.user_agent),
       cell: (session) => (
         <span className="inline-flex items-center gap-1.5 font-medium whitespace-nowrap">
+          <DeviceIcon userAgent={session.user_agent} />
           {describeDevice(session.user_agent)}
           {session.is_current && <Badge tone="success">This device</Badge>}
         </span>
       ),
     },
-    { id: 'place', belowOnPhone: true, header: 'Location', cell: ({ place }) => place ?? none },
+    { id: 'place', belowOnPhone: true, header: 'Location', cell: ({ place }) => (place ? <Place name={place} /> : none) },
     {
       id: 'method',
       belowOnPhone: true,

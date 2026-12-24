@@ -1,7 +1,8 @@
-import { useId, useMemo, type ReactNode } from 'react'
+import { use, useId, useMemo, type ReactNode } from 'react'
 import { cell, type TableData } from './core/csv'
 import { formatTicks, formatValue } from './core/format'
 import { useHidden, type Hidden } from './core/hooks'
+import { ChartIcons } from './core/icons'
 import { textWidth, truncate } from './core/measure'
 import { linearScale } from './core/scale'
 import { PREVIOUS_ALPHA } from './core/slots'
@@ -25,6 +26,7 @@ export interface BarChartProps extends ChartProps, LegendProps {
 
 const measure = (text: string) => textWidth(text)
 const THICKNESS = 20
+const ICON = 16
 
 export const totalOf = ({ aggregated_value, count }: TrendResult): number | null =>
   aggregated_value === undefined ? count : aggregated_value
@@ -33,6 +35,7 @@ export const totalOf = ({ aggregated_value, count }: TrendResult): number | null
 export function BarChart({ results, orientation = 'horizontal', format, showValues = true, onPointClick, ...props }: BarChartProps) {
   const { locale } = props
   const id = useId()
+  const iconOf = use(ChartIcons)
   const { labels, queries } = useMemo(() => {
     const names = seriesNames(results)
     return { labels: names.labels, queries: [...names.queries] }
@@ -152,7 +155,7 @@ export function BarChart({ results, orientation = 'horizontal', format, showValu
         if (flat) {
           const pitch = 10 + bars * (THICKNESS - (bars - 1) * 6)
           const names = visible.map(({ any }) => truncate(labels[any]!, Math.min(260, width * 0.35), measure))
-          const left = Math.max(0, ...names.map(measure)) + 12
+          const left = Math.max(0, ...names.map(measure)) + 12 + (iconOf ? ICON + 6 : 0)
           const valueRoom = Math.max(0, ...visible.map(({ index }) => (hasValue(index) ? measure(text(index)) : 0))) + 12
           size = { width, height: Math.max(visible.length * pitch, 1, height) }
           const x = barScale(min, max, left + (min < 0 ? valueRoom : 0), Math.max(width - valueRoom, left + 20))
@@ -176,6 +179,12 @@ export function BarChart({ results, orientation = 'horizontal', format, showValu
                 <text x={left - 10} y={y + (pitch - 10) / 2} textAnchor="end" dominantBaseline="central">
                   {names[row]}
                 </text>
+                {iconOf && (
+                  // A picture in a file could not load what is in it.
+                  <foreignObject data-no-export x={left - 16 - ICON - measure(names[row]!)} y={y + (pitch - 10 - ICON) / 2} width={ICON} height={ICON}>
+                    <span className="flex leading-none [&>*]:mr-0">{iconOf(results[any]!.breakdown_value)}</span>
+                  </foreignObject>
+                )}
                 {hasValue(index) && (
                   <text
                     className="muted"

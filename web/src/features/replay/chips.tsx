@@ -6,6 +6,7 @@ import { Button } from '@/components/button'
 import { Input } from '@/components/field'
 import { Popover } from '@/components/popover'
 import { describeFilter, isComplete, type PropertyFilter, PropertyFilterEditor } from '@/components/property-filter'
+import { filterIcon } from '@/components/property-filter/filter-icon'
 import { Select } from '@/components/select'
 import { Checkbox } from '@/components/switch'
 import { cx } from '@/lib/cx'
@@ -90,7 +91,7 @@ export function chipsOf(filters: Filters, names: { person?: string | undefined }
   properties.forEach((filter, index) => {
     chips.push({
       key: `property ${index} ${filter.type} ${filter.key}`,
-      icon: <ListFilter {...icon} />,
+      icon: filterIcon(filter, 12) ?? <ListFilter {...icon} />,
       text: describeFilter(filter),
       remove: { properties: without(properties, index) },
       editor: (change) => (
