@@ -160,7 +160,7 @@ test('searches traces while somebody types, and comes back to the same list', as
   await user.click(await screen.findByRole('link', { name: 'trace-2' }))
   await user.click(within(await drawer('Summarise a review')).getByRole('link', { name: 'Open full page' }))
   await screen.findByRole('heading', { name: 'Summarise a review', level: 1 })
-  await user.click(screen.getByRole('link', { name: 'AI observability' }))
+  await user.click(within(screen.getByRole('main')).getByRole('link', { name: 'AI observability' }))
   expect((await screen.findByLabelText<HTMLInputElement>('Search traces')).value).toBe('review')
   expect(router.state.location.search).toMatchObject({ view: 'traces', search: 'review' })
 })
