@@ -62,6 +62,8 @@ export interface ResultLook {
   trend?: boolean
   /** Whether its values are written at the points, whatever the chart does. */
   showValues?: boolean
+  /** Does not count in the total at the pointer, such as a rate beside counts. */
+  leftOutOfTotal?: boolean
 }
 
 /** What can be chosen for one axis. What is missing is as for the whole chart. */
@@ -75,6 +77,33 @@ export interface AxisLook {
   grid?: boolean | undefined
   /** Numbers beside it. */
   labels?: boolean | undefined
+}
+
+/** The axis at the bottom. */
+export interface BottomAxisLook {
+  /** Text below it. Default true. */
+  labels?: boolean | undefined
+  /** The line itself. Default true. */
+  border?: boolean | undefined
+  /** Turns the text, in degrees. */
+  rotation?: number | undefined
+  /** Form of the dates, such as `MMM D, YYYY`. Only for charts over time. */
+  dates?: string | undefined
+}
+
+/** How `showValues` writes the values. */
+export interface ValueTextLook {
+  /** In the middle of a bar instead of at its end. */
+  position?: 'end' | 'center' | undefined
+  /** A box behind the text. Without it, the text has an edge in the colour of the page. */
+  background?: boolean | undefined
+  /** Any CSS colours. */
+  color?: string | undefined
+  backgroundColor?: string | undefined
+  /** In pixels. Default 12. */
+  size?: number | undefined
+  /** In degrees. */
+  rotation?: number | undefined
 }
 
 /** The first axis. With a log scale or shares of 100% it always covers all values. */
@@ -230,6 +259,12 @@ export interface GoalLine {
   value: number
   /** Leave the line out while the data stays below it. */
   displayIfCrossed?: boolean
+  /** Any CSS colour. */
+  color?: string | undefined
+  /** Only the line. The pointer still says what it is. */
+  hidesLabel?: boolean | undefined
+  /** At which end its name is. Default `end`. */
+  labelAt?: 'start' | 'end' | undefined
 }
 
 export interface Annotation {

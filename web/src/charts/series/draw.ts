@@ -7,6 +7,7 @@ import {
   slotTexture,
 } from '../core/slots'
 import type { Theme } from '../core/theme'
+import type { BottomAxisLook, ValueTextLook } from '../types'
 import { lead, slopesOf } from './curve'
 import type { AxisNames, ChartSeries, Layout } from './layout'
 
@@ -24,6 +25,10 @@ export interface DrawInput {
   /** Curves instead of straight lines between the points. */
   smooth: boolean
   valueText: (series: number, index: number) => string
+  bottomAxis?: BottomAxisLook | undefined
+  /** Draws the line of the axis on the left. */
+  leftBorder?: boolean | undefined
+  valueLook?: ValueTextLook | undefined
 }
 
 const paths = new Map<string, Path2D>()
@@ -50,7 +55,7 @@ export function drawSeries(
   context.font = theme.font
 
   const { layout, series } = input
-  drawGrid(context, theme, layout)
+  drawGrid(context, theme, layout, input)
   drawAxes(context, theme, layout, height, input.names)
   context.save()
   context.beginPath()
@@ -81,15 +86,16 @@ export function drawSeries(
   layout.ends.forEach(({ text, y }) => context.fillText(text, layout.right + 8, y))
 }
 
-function drawGrid(context: CanvasRenderingContext2D, theme: Theme, layout: Layout) {
-  const { left, right, bottom } = layout
+function drawGrid(context: CanvasRenderingContext2D, theme: Theme, layout: Layout, { bottomAxis = {}, leftBorder = false }: DrawInput) {
+  const { left, right, top, bottom } = layout
+  const hasBorder = bottomAxis.border !== false
   context.lineWidth = 1
   context.textAlign = 'right'
   context.textBaseline = 'middle'
   layout.y.ticks.forEach((tick, index) => {
     const y = Math.round(layout.y.at(tick)) + 0.5
-    context.strokeStyle = tick === 0 ? theme.axis : theme.grid
-    if (layout.grid || tick === 0) {
+    context.strokeStyle = tick === 0 && hasBorder ? theme.axis : theme.grid
+    if (layout.grid || (tick === 0 && hasBorder)) {
       context.beginPath()
       context.moveTo(left, y)
       context.lineTo(right, y)
@@ -98,6 +104,28 @@ function drawGrid(context: CanvasRenderingContext2D, theme: Theme, layout: Layou
     context.fillStyle = theme.muted
     context.fillText(layout.yLabels[index]!, left - 8, y)
   })
+  if (leftBorder) {
+    context.strokeStyle = theme.axis
+    context.beginPath()
+    context.moveTo(Math.round(left) + 0.5, top)
+    context.lineTo(Math.round(left) + 0.5, bottom)
+    context.stroke()
+  }
+  if (bottomAxis.labels === false) return
+  if (bottomAxis.rotation) {
+    // The end of the text is at its period, so that long ones go to the left and down.
+    const turn = (-Math.abs(bottomAxis.rotation) * Math.PI) / 180
+    context.textAlign = 'right'
+    context.textBaseline = 'middle'
+    for (const { index, label } of layout.xTicks) {
+      context.save()
+      context.translate(layout.x(index), bottom + 8)
+      context.rotate(turn)
+      context.fillText(label, 0, 0)
+      context.restore()
+    }
+    return
+  }
   context.textAlign = 'center'
   context.textBaseline = 'top'
   layout.xTicks.forEach(({ index, label }) => {
@@ -171,7 +199,9 @@ function drawOverlays(context: CanvasRenderingContext2D, theme: Theme, { layout,
 
 /** Values at their points, as many as fit beside each other. */
 function drawValues(context: CanvasRenderingContext2D, theme: Theme, input: DrawInput) {
-  const { layout, series, count, valueText: text, showValues } = input
+  const { layout, series, count, valueText: text, showValues, valueLook = {} } = input
+  const { position = 'end', background = false, size = 12 } = valueLook
+  const turn = ((valueLook.rotation ?? 0) * Math.PI) / 180
   const taken: { x: number; y: number; half: number }[] = []
   context.save()
   context.textAlign = 'center'
@@ -179,7 +209,7 @@ function drawValues(context: CanvasRenderingContext2D, theme: Theme, input: Draw
   context.lineWidth = 4
   context.lineJoin = 'round'
   context.strokeStyle = theme.surface
-  context.fillStyle = theme.text
+  if (size !== 12) context.font = context.font.replace('12px', `${size}px`)
   // The newest matter most, so they are the last to be left out.
   for (let index = count - 1; index >= 0; index--) {
     for (const s of series.keys()) {
@@ -191,14 +221,28 @@ function drawValues(context: CanvasRenderingContext2D, theme: Theme, input: Draw
       // A part of a stack that is too thin has no room for its value.
       if (inside && Math.abs(to - from) < 14) continue
       const label = text(s, index)
-      const half = context.measureText(label).width / 2 + 2
+      const wide = context.measureText(label).width
+      // The room that it takes when it is turned.
+      const half = (Math.abs(Math.cos(turn)) * wide + Math.abs(Math.sin(turn)) * size) / 2 + 2
+      const tall = (Math.abs(Math.sin(turn)) * wide + Math.abs(Math.cos(turn)) * size) / 2
       const center = isBar ? layout.barX(s, index) + layout.barWidth / 2 : layout.x(index)
       const x = Math.min(Math.max(center, layout.left + half), Math.max(layout.left + half, layout.right + 12 - half))
-      const y = inside ? (from + to) / 2 : to <= from ? to - 11 : to + 11
-      if (taken.some((one) => Math.abs(one.x - x) < one.half + half && Math.abs(one.y - y) < 13)) continue
+      const isInMiddle = inside || (isBar && position === 'center' && Math.abs(to - from) >= 2 * tall)
+      const y = isInMiddle ? (from + to) / 2 : to <= from ? to - tall - 5 : to + tall + 5
+      if (taken.some((one) => Math.abs(one.x - x) < one.half + half && Math.abs(one.y - y) < 2 * tall + 1)) continue
       taken.push({ x, y, half })
-      context.strokeText(label, x, y)
-      context.fillText(label, x, y)
+      context.save()
+      context.translate(x, y)
+      context.rotate(turn)
+      if (background) {
+        context.fillStyle = valueLook.backgroundColor ?? paint(theme, series[s]!)
+        context.beginPath()
+        context.roundRect(-wide / 2 - 4, -size / 2 - 2, wide + 8, size + 4, 3)
+        context.fill()
+      } else context.strokeText(label, 0, 0)
+      context.fillStyle = valueLook.color ?? (background ? theme.surface : theme.text)
+      context.fillText(label, 0, 0)
+      context.restore()
     }
   }
   context.restore()
@@ -207,19 +251,21 @@ function drawValues(context: CanvasRenderingContext2D, theme: Theme, input: Draw
 function drawGoals(context: CanvasRenderingContext2D, theme: Theme, layout: Layout, names: boolean) {
   context.save()
   context.globalAlpha = 1
-  for (const { y, label } of layout.goals) {
+  for (const { y, label, color, hidesLabel, labelAt } of layout.goals) {
     if (names) {
-      context.textAlign = 'right'
+      if (hidesLabel) continue
+      const at = labelAt === 'start' ? layout.left + 4 : layout.right
+      context.textAlign = labelAt === 'start' ? 'left' : 'right'
       const below = y - layout.top < 14
       context.textBaseline = below ? 'top' : 'bottom'
       context.lineWidth = 4
       context.lineJoin = 'round'
       context.strokeStyle = theme.surface
-      context.strokeText(label, layout.right, y + (below ? 4 : -3))
+      context.strokeText(label, at, y + (below ? 4 : -3))
       context.fillStyle = theme.text
-      context.fillText(label, layout.right, y + (below ? 4 : -3))
+      context.fillText(label, at, y + (below ? 4 : -3))
     } else {
-      context.strokeStyle = theme.muted
+      context.strokeStyle = color ?? theme.muted
       context.lineWidth = 1.5
       context.setLineDash([6, 4])
       context.beginPath()

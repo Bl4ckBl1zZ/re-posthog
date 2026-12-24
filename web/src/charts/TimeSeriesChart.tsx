@@ -1,5 +1,8 @@
 import { useMemo, type ReactNode } from 'react'
+import { writeDate } from './core/date-pattern'
+import { parseBuckets } from './core/time'
 import type { Display } from './series/layout'
+import { plainAxis } from './series/plainAxis'
 import { SeriesChart, type SeriesExtras } from './series/SeriesChart'
 import { cumulate, toSeries } from './series/trends'
 import { useTimeAxis } from './series/useTimeAxis'
@@ -73,7 +76,14 @@ export function TimeSeriesChart({
   const previousDays = days(true)
   const own = days(false) ?? previousDays ?? []
   const time = { timezone, ...(weekStart === undefined ? {} : { weekStart }), ...(computedAt ? { computedAt } : {}) }
-  const { axis, marks } = useTimeAxis(own, previousDays, interval, time, rest.locale, annotations)
+  const { axis: usual, marks } = useTimeAxis(own, previousDays, interval, time, rest.locale, annotations)
+  const pattern = rest.bottomAxis?.dates
+  const daysText = own.join('\n')
+  const axis = useMemo(() => {
+    if (!pattern) return usual
+    const labels = parseBuckets(daysText.split('\n'), timezone).map(({ wall }) => writeDate(wall, pattern, rest.locale))
+    return { ...usual, ticks: plainAxis('', labels).ticks }
+  }, [usual, pattern, daysText, timezone, rest.locale])
   return (
     <SeriesChart
       {...rest}

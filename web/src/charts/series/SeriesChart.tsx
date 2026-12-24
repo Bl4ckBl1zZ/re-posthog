@@ -7,7 +7,7 @@ import { repaint } from '../core/png'
 import { colorOf, slotMarker } from '../core/slots'
 import { readTheme, useThemeVersion } from '../core/theme'
 import type { Tick } from '../core/time'
-import type { Annotation, AnnotationStyle, AxisLook, ChartProps, GoalLine, LegendProps, ValueFormat, ValueRange } from '../types'
+import type { Annotation, AnnotationStyle, AxisLook, BottomAxisLook, ChartProps, GoalLine, LegendProps, ValueFormat, ValueRange, ValueTextLook } from '../types'
 import { Frame } from '../ui/Frame'
 import { Legend } from '../ui/Legend'
 import { Plot, type Move, type Tip } from '../ui/Plot'
@@ -56,6 +56,16 @@ export interface SeriesExtras {
   valueText?: ((series: number, index: number) => string | undefined) | undefined
   /** Settings of single axes, by the number that results have in their look. */
   axes?: readonly AxisLook[] | undefined
+  bottomAxis?: BottomAxisLook | undefined
+  /** The line of the axis on the left. Default false. */
+  leftBorder?: boolean | undefined
+  /** The part of a period that stays empty between bars, from 0 to 1. */
+  barGap?: number | undefined
+  valueLook?: ValueTextLook | undefined
+  /** The sum at the pointer. Without it, only stacks have one. */
+  showTotal?: boolean | undefined
+  /** The last period counts as still in progress, whatever the time says. */
+  openEnd?: boolean | undefined
 }
 
 interface SeriesChartProps extends ChartProps, LegendProps, SeriesExtras {
@@ -86,9 +96,10 @@ const measure = (text: string) => textWidth(text)
 
 /** Lines, areas and bars over a shared axis. The charts below are thin layers over this one. */
 export function SeriesChart(props: SeriesChartProps) {
+  const { axis: given, openEnd = false } = props
+  const axis = useMemo(() => (openEnd ? { ...given, incompleteFrom: Math.max(0, Math.min(given.incompleteFrom, given.count - 1)) } : given), [given, openEnd])
   const {
     series,
-    axis,
     display = 'line',
     percent = false,
     stacked = false,
@@ -213,7 +224,7 @@ function Drawing(props: DrawingProps) {
   /** The period under the mouse, also while it is on the marks below. */
   const [near, setNear] = useState<number | null>(null)
   const [isInside, setIsInside] = useState(false)
-  const { showValues = false, smooth = false, range, names, trends = false, average, confidence, axes } = props.extras
+  const { showValues = false, smooth = false, range, names, trends = false, average, confidence, axes, bottomAxis, leftBorder, barGap, valueLook } = props.extras
   const canvas = useRef<HTMLCanvasElement>(null)
   const themeVersion = useThemeVersion()
   const shown = useMemo(() => visible.map((s) => series[s]!), [series, visible])
@@ -233,6 +244,12 @@ function Drawing(props: DrawingProps) {
       }),
     [shown, display, stacked, percent, log, axes, trends, average, confidence, count, incompleteFrom],
   )
+  const turn = bottomAxis?.labels === false ? 0 : (Math.min(90, Math.abs(bottomAxis?.rotation ?? 0)) * Math.PI) / 180
+  /** The height of the longest text when it is turned. With endless room, every period has its own. */
+  const tilt = useMemo(
+    () => (turn > 0 ? Math.min(height / 3, Math.max(0, ...ticks((index) => index * 1e6, measure).map(({ label }) => measure(label))) * Math.sin(turn)) : 0),
+    [turn, ticks, height],
+  )
   const layout = useMemo(
     () =>
       layoutSeries({
@@ -249,14 +266,17 @@ function Drawing(props: DrawingProps) {
         height,
         footer,
         measure,
-        ticks: (x) => ticks(x, measure),
+        // Turned texts need the room of their height beside each other.
+        ticks: (x) => ticks(x, turn > 0 ? (text) => Math.min(measure(text), 14 / Math.sin(turn)) : measure),
+        tilt,
+        barGap,
         range,
         overlays,
         names,
         axes,
         showValues,
       }),
-    [shown, count, display, stacked, percent, log, goals, format, locale, width, height, footer, ticks, range, overlays, names, axes, showValues],
+    [shown, count, display, stacked, percent, log, goals, format, locale, width, height, footer, ticks, turn, tilt, barGap, range, overlays, names, axes, showValues],
   )
   /** All that a part of a stack is measured against. */
   const wholeOf = useCallback(
@@ -284,7 +304,7 @@ function Drawing(props: DrawingProps) {
         const element = canvas.current
         if (!element?.parentElement) return
         const theme = readTheme(element.parentElement)
-        const input = { layout, series: shown, count, incompleteFrom, highlight, names, showValues, smooth, valueText }
+        const input = { layout, series: shown, count, incompleteFrom, highlight, names, showValues, smooth, valueText, bottomAxis, leftBorder, valueLook }
         drawSeries(element, width, height, theme, input)
         repaint.set(element, (scale) => {
           const copy = document.createElement('canvas')
@@ -292,11 +312,11 @@ function Drawing(props: DrawingProps) {
           return copy
         })
       }),
-    [layout, shown, count, incompleteFrom, highlight, names, showValues, smooth, valueText, width, height, themeVersion],
+    [layout, shown, count, incompleteFrom, highlight, names, showValues, smooth, valueText, bottomAxis, leftBorder, valueLook, width, height, themeVersion],
   )
 
   const hit = (x: number, y: number): Focus | null => {
-    if (!count || x < layout.left - 12 || x > layout.right + 12 || y > layout.bottom + 24) return null
+    if (!count || x < layout.left - 12 || x > layout.right + 12 || y > layout.bottom + 24 + tilt) return null
     const span = layout.right - layout.left
     const raw = layout.isBand ? ((x - layout.left) / span) * count - 0.5 : ((x - layout.left) / span) * (count - 1)
     const index = Math.min(count - 1, Math.max(0, Math.round(raw)))
@@ -330,7 +350,8 @@ function Drawing(props: DrawingProps) {
     const sorted = [...shown.keys()].sort((a, b) => (value(b) ?? -Infinity) - (value(a) ?? -Infinity))
     let rows = sorted.slice(0, ROWS)
     if (at !== null && !rows.includes(at)) rows = [...rows.slice(0, -1), at]
-    const parts = sorted.filter((s) => layout.stacks[s] && !shown[s]!.previous)
+    const { showTotal } = props.extras
+    const parts = showTotal === false ? [] : sorted.filter((s) => (showTotal || layout.stacks[s]) && !shown[s]!.previous && !shown[s]!.leftOutOfTotal)
     const total = parts.reduce((sum, s) => sum + (value(s) ?? 0), 0)
     // Values of two axes do not add up.
     const adds = parts.length > 1 && !percent && new Set(parts.map((s) => shown[s]!.axis ?? 0)).size === 1
@@ -469,15 +490,15 @@ function Drawing(props: DrawingProps) {
       {!isHidden &&
         [...groups].map(([index, marks]) =>
           markSlot ? (
-            <span key={index} data-mark className="chart-mark" style={{ left: layout.x(index), top: layout.bottom + 25 }}>
+            <span key={index} data-mark className="chart-mark" style={{ left: layout.x(index), top: layout.bottom + 25 + tilt }}>
               {markSlot(index, axis.title(index, false), marks.map(({ note }) => note))}
             </span>
           ) : (
             <AnnotationBadge
               key={index}
               x={layout.x(index)}
-              y={layout.bottom + 27}
-              plotTop={layout.top - layout.bottom - 27}
+              y={layout.bottom + 27 + tilt}
+              plotTop={layout.top - layout.bottom - 27 - tilt}
               title={axis.title(index, false)}
               texts={marks.map(({ text }) => text)}
               shift={layout.x(index) / width}

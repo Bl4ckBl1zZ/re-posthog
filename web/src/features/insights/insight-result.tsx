@@ -74,6 +74,7 @@ import {
 } from './query'
 import { actorTitle, isActor } from './people-api'
 import { withReadableNames } from './readable'
+import { goalExtras } from './sql-extras'
 import { useOwnColors, WithTheme } from './themes'
 
 export interface InsightResultProps {
@@ -165,10 +166,11 @@ export function formatOf({ trendsFilter: filter = {} }: InsightQuery): ValueForm
 }
 
 function goals(lines: { label: string; value: number; displayIfCrossed?: boolean | undefined }[] | undefined): GoalLine[] {
-  return (lines ?? []).map(({ label, value, displayIfCrossed }) => ({
-    label,
-    value,
-    ...(displayIfCrossed !== undefined && { displayIfCrossed }),
+  return (lines ?? []).map((line) => ({
+    label: line.label,
+    value: line.value,
+    ...(line.displayIfCrossed !== undefined && { displayIfCrossed: line.displayIfCrossed }),
+    ...goalExtras(line),
   }))
 }
 

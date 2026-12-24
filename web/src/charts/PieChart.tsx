@@ -18,6 +18,8 @@ export interface PieChartProps extends ChartProps, LegendProps {
   donut?: boolean
   /** The names of the larger slices beside them. Default true. */
   names?: boolean
+  /** Any text beside the slices. Default true. */
+  labels?: boolean
   /** The sum of all, in the middle of a ring or below a circle. Default for a ring only. */
   total?: boolean | undefined
   /** The value of each slice in place of its share. */
@@ -42,7 +44,7 @@ interface Slice {
   index: number | null
 }
 
-export function PieChart({ results, donut = false, names = true, total: hasTotal = donut, showValues = false, format, onPointClick, ...props }: PieChartProps) {
+export function PieChart({ results, donut = false, names = true, labels = true, total: hasTotal = donut, showValues = false, format, onPointClick, ...props }: PieChartProps) {
   const { locale } = props
   const id = useId()
   const values = useMemo(() => {
@@ -165,7 +167,7 @@ export function PieChart({ results, donut = false, names = true, total: hasTotal
               ))}
               {arcs.map(({ slice, start, end }) => {
                 // Names beside the larger slices, so colour is not the only key.
-                if (end - start < 0.35) return null
+                if (!labels || end - start < 0.35) return null
                 const middle = (start + end) / 2
                 const x = cx + Math.sin(middle) * (radius + 8)
                 const y = cy - Math.cos(middle) * (radius + 10)

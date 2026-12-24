@@ -1,74 +1,15 @@
 {
-  "ChartSettings": {
-    "barGap": { "what": "gap between bars", "same": [0.2] },
-    "boxPlot": { "what": "settings of a box plot" },
-    "metric": { "what": "settings of a single number" },
-    "pie": { "what": "settings of a pie chart" },
-    "scatter": { "what": "settings of a scatter chart" },
-    "showPieTotal": { "what": "total in a pie", "same": [false] },
-    "showTotalRow": { "what": "total in the list of values at the pointer", "same": [false] },
-    "showXAxisBorder": { "what": "line, marks and grid of an axis", "same": [true] },
-    "showXAxisTicks": { "what": "line, marks and grid of an axis", "same": [true] },
-    "showYAxisBorder": { "what": "line, marks and grid of an axis", "same": [true] },
-    "valueLabelBackground": { "what": "look of the values on the chart", "only_with": "showValuesOnSeries" },
-    "valueLabelBackgroundColor": { "what": "look of the values on the chart", "only_with": "showValuesOnSeries" },
-    "valueLabelColor": { "what": "look of the values on the chart", "only_with": "showValuesOnSeries" },
-    "valueLabelFontSize": { "what": "look of the values on the chart", "same": [12], "only_with": "showValuesOnSeries" },
-    "valueLabelPosition": { "what": "look of the values on the chart", "same": ["end"], "only_with": "showValuesOnSeries" },
-    "valueLabelRotation": { "what": "look of the values on the chart", "same": [0], "only_with": "showValuesOnSeries" },
-    "xAxisDateFormat": { "what": "form of the dates on the axis" },
-    "xAxisTickRotation": { "what": "turned text on the axis", "same": [0] }
-  },
   "ChartSettingsDisplay": {
-    "description": { "what": "name of a column in a chart or table" },
-    "excludeFromTotal": { "what": "total in the list of values at the pointer", "same": [false] }
+    "description": { "what": "name of a column in a chart or table" }
   },
   "DataVisualizationNode": {
-    "display": { "what": "kind of chart that SQL insights do not have here, shown as a table", "same": ["Auto", "ActionsTable", "ActionsLineGraph", "ActionsAreaGraph", "ActionsBar", "ActionsStackedBar", "ActionsPie", "ActionsDonut", "ActionsBarValue", "BoldNumber"] }
-  },
-  "GoalLine": {
-    "borderColor": { "what": "colour of a goal line" },
-    "displayLabel": { "what": "goal line without its name", "same": [true] },
-    "position": { "what": "place of the name of a goal line", "same": ["end"] }
-  },
-  "HeatmapSettings": {
-    "gradient": { "what": "settings of a heatmap" },
-    "gradientPreset": { "what": "settings of a heatmap" },
-    "gradientScaleMode": { "what": "settings of a heatmap" },
-    "nullLabel": { "what": "settings of a heatmap" },
-    "nullValue": { "what": "settings of a heatmap" },
-    "sortColumn": { "what": "settings of a heatmap" },
-    "sortOrder": { "what": "settings of a heatmap" },
-    "valueColumn": { "what": "settings of a heatmap" },
-    "xAxisColumn": { "what": "settings of a heatmap" },
-    "xAxisLabel": { "what": "settings of a heatmap" },
-    "xAxisSortOrder": { "what": "settings of a heatmap" },
-    "yAxisColumn": { "what": "settings of a heatmap" },
-    "yAxisLabel": { "what": "settings of a heatmap" }
-  },
-  "LifecycleFilter": {
-    "showPercentagesOnSeries": { "what": "percentages on the bars", "same": [false] }
-  },
-  "RetentionFilter": {
-    "chartStyle": { "what": "curve and colours of the lines" }
-  },
-  "StickinessFilter": {
-    "resultCustomizations": { "what": "colours, names and hidden results that somebody chose" },
-    "showMultipleYAxes": { "what": "second axis", "same": [false] }
-  },
-  "TableSettings": {
-    "pinnedColumns": { "what": "columns that stay in view" },
-    "transpose": { "what": "rows and columns of a table exchanged", "same": [false] }
+    "display": { "what": "kind of chart that SQL insights do not have here, shown as a table", "same": ["Auto", "ActionsTable", "BoldNumber", "ActionsLineGraph", "Metric", "ActionsBar", "ActionsBarValue", "ActionsStackedBar", "ActionsAreaGraph", "ActionsPie", "ActionsDonut", "ActionsProportionBar", "ScatterPlot", "BoxPlot", "TwoDimensionalHeatmap"] }
   },
   "TrendsFilter": {
-    "annotationsStyle": { "what": "how annotations are drawn", "same": ["markers"] },
-    "detailedResultsAggregationType": { "what": "total, average or median in the table" },
     "metricChangeDecreaseColor": { "what": "colours of a single number" },
     "metricChangeIncreaseColor": { "what": "colours of a single number" },
     "metricColorByDirection": { "what": "colours of a single number", "same": [false] },
     "metricLineDecreaseColor": { "what": "colours of a single number" },
-    "metricLineIncreaseColor": { "what": "colours of a single number" },
-    "showLabelsOnSeries": { "what": "names on the lines", "same": [false] },
-    "stackBreakdownValues": { "what": "breakdown values stacked in one bar", "same": [false] }
+    "metricLineIncreaseColor": { "what": "colours of a single number" }
   }
 }
