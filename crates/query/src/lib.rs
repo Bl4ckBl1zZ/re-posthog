@@ -24,6 +24,7 @@ mod newest;
 mod queue;
 mod selector;
 mod sessions_query;
+mod system;
 mod traces;
 mod usage;
 mod web;

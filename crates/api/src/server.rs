@@ -358,8 +358,10 @@ fn connection(
         request.extensions_mut().insert(ConnectInfo(peer));
         // Not of SDKs: they can send events with GET too.
         let path = request.uri().path();
-        let only_reads = path.starts_with("/api/")
-            && (request.method() == Method::GET || path.contains("/query"));
+        // Tools that change something finish on their own when `/mcp` is left.
+        let only_reads = path.trim_end_matches('/') == "/mcp"
+            || path.starts_with("/api/")
+                && (request.method() == Method::GET || path.contains("/query"));
         let (router, client, open) = (router.clone(), client.clone(), open.clone());
         let request = request.map(|body| open.begin(Body::new(body)));
         async move {

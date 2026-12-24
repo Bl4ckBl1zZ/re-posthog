@@ -13,7 +13,7 @@ use axum::body::HttpBody;
 use axum::extract::{
     ConnectInfo, FromRequest, FromRequestParts, Path, Query, Request, rejection::BytesRejection,
 };
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts};
+use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header, request::Parts};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use http_body_util::Limited;
@@ -77,6 +77,15 @@ const WAIT: HeaderValue = HeaderValue::from_static("5");
 const PAUSE: Duration = Duration::from_secs(60);
 /// First parts of the paths for events, logs and the like, which limit bodies themselves.
 const INTAKE: [&str; 8] = ["batch", "capture", "e", "engage", "i", "s", "track", "v1"];
+
+/// How much of a body the sender of a request may send, for those who read it before a
+/// handler does.
+pub(crate) async fn body_limit(extensions: &Extensions, headers: &HeaderMap, most: usize) -> usize {
+    match extensions.get::<Arc<Accounts>>().cloned() {
+        Some(accounts) if accounts.check_known(headers).await.is_err() => STRANGER,
+        _ => most,
+    }
+}
 
 /// Handlers read the body before they ask who sent it, and a list of numbers takes 30 times
 /// the memory of its text. So the sender of a large one has to be known first, and what others

@@ -170,6 +170,16 @@ pub struct Limits {
     pub confirm_mail: Limiter,
     /// Slow checks for old API keys.
     pub old_keys: AddressLimiter,
+    /// Apps that register. Many people can have the same one, which asks from one address.
+    pub registrations: AddressLimiter,
+    /// Documents of apps that one user can have this server read.
+    pub documents: Limiter,
+    /// Answers of one user to apps that ask to be connected.
+    pub consents: Limiter,
+    /// Tokens for apps, of which many ask from the servers of one assistant.
+    pub tokens: AddressLimiter,
+    /// New tokens for one connected app. Each leaves a row for a month.
+    pub refreshes: Limiter,
 }
 
 impl Limits {
@@ -186,6 +196,11 @@ impl Limits {
             mail: Limiter::new(clock, 50, seconds(60)),
             confirm_mail: Limiter::new(clock, 3, seconds(600)),
             old_keys: AddressLimiter::new(clock, 10, seconds(10)),
+            registrations: AddressLimiter::new(clock, 30, seconds(30)),
+            documents: Limiter::new(clock, 10, seconds(30)),
+            consents: Limiter::new(clock, 30, seconds(10)),
+            tokens: AddressLimiter::new(clock, 300, Duration::from_millis(200)),
+            refreshes: Limiter::new(clock, 60, seconds(60)),
         }
     }
 }

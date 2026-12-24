@@ -207,6 +207,12 @@ const onboarding = createRoute({
   component: lazyRouteComponent(() => import('./onboarding-page'), 'OnboardingPage'),
 })
 
+const connectedApps = createRoute({
+  getParentRoute: () => layout,
+  path: 'connected-apps',
+  component: lazyRouteComponent(() => import('@/features/oauth/apps-page'), 'ConnectedAppsPage'),
+})
+
 export const routes = [
   layout.addChildren([
     index,
@@ -238,6 +244,7 @@ export const routes = [
     persons,
     retention,
     security,
+    connectedApps,
   ]),
   eventFiltering,
   onboarding,

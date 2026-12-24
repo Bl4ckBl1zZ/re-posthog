@@ -1232,7 +1232,8 @@ pub struct ResetDone {
 }
 
 /// Sets a new password and ends all sessions of the user, and the invites and links for
-/// a new password that they made for others. The link works once. API keys
+/// a new password that they made for others. Connected apps are disconnected. The link works
+/// once. API keys
 /// and the second factor stay, unless the request or the admin who made the link says
 /// otherwise.
 #[utoipa::path(post, path = "/api/reset/complete/", operation_id = "completePasswordReset",
@@ -1410,7 +1411,8 @@ pub fn invalid_link() -> ApiError {
     }
 }
 
-/// Ends every session but `keep`, and every link for a new password or address.
+/// Ends every session but `keep`, every link for a new password or address, and every connected
+/// app: whoever had a session could connect one without the password.
 pub async fn set_password(
     own: &mut Own,
     hash: &str,
@@ -1425,6 +1427,10 @@ pub async fn set_password(
         .execute(&mut *own.db)
         .await?;
     end_sessions(&mut own.db, user_id, keep).await?;
+    sqlx::query("DELETE FROM oauth_grants WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *own.db)
+        .await?;
     sqlx::query("DELETE FROM one_time_tokens WHERE user_id = $1 AND purpose = ANY($2)")
         .bind(user_id)
         .bind([PASSWORD_RESET.name, CHANGE_EMAIL.name])

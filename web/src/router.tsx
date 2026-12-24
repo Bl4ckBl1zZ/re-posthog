@@ -16,6 +16,7 @@ import {
 } from './app/routes'
 import { publicRoutes, signedInRoutes } from './features/auth/routes'
 import { publicRoutes as sharedRoutes } from './features/dashboards/routes'
+import { signedInRoutes as oauthRoutes } from './features/oauth/routes'
 import { parseSearch, stringifySearch } from './lib/search'
 
 /** The `routes` of every feature folder. Those of `auth` are outside of projects. */
@@ -30,6 +31,7 @@ const routeTree = rootRoute.addChildren([
     startRoute,
     plainLinkRoute,
     ...signedInRoutes,
+    ...oauthRoutes,
     projectRoute.addChildren([
       projectStartRoute,
       unknownPageRoute,

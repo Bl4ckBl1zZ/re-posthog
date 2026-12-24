@@ -11,6 +11,7 @@ mod faults;
 mod invites;
 mod keys;
 mod login;
+mod oauth;
 mod organizations;
 mod own;
 mod recheck;

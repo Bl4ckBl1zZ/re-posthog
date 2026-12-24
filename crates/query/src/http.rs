@@ -30,6 +30,7 @@ use crate::editor::{
 use crate::engine::{self, QueryError};
 use crate::extra;
 use crate::queue::TICKET;
+use crate::system;
 use crate::work::aside;
 
 const READ: Scope = Scope::read("query");
@@ -157,8 +158,10 @@ async fn run(
         Some(Value::String(mode)) => mode.contains("force"),
         _ => false,
     };
+    let mut query = body.query;
+    system::fill(&context, &headers, &access, &mut query).await?;
     let request = QueryRequest {
-        query: body.query,
+        query,
         filters_override: body.filters_override,
         variables_override: body.variables_override,
         freshness: match again {

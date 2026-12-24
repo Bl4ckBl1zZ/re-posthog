@@ -25,6 +25,7 @@ use uuid::Uuid;
 use super::Accounts;
 use super::access::{Caller, Credential, OrganizationAccess, Reach};
 use super::activity::record_for_user;
+use super::oauth;
 
 /// What happens to the organisation or project.
 #[derive(Clone, Copy, PartialEq)]
@@ -311,7 +312,10 @@ async fn recheck(db: &mut PgConnection, caller: &mut Caller) -> Result<(), ApiEr
              EXISTS (SELECT 1 FROM sessions WHERE token_hash = $2 AND user_id = users.id
                  AND verified_at IS NOT NULL AND expires_at > now())
              OR EXISTS (SELECT 1 FROM personal_api_keys WHERE secure_value = $3
-                 AND user_id = users.id AND (expires_at IS NULL OR expires_at > now())))",
+                 AND user_id = users.id AND (expires_at IS NULL OR expires_at > now()))
+             OR EXISTS (SELECT 1 FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id
+                 WHERE t.token_hash = $3 AND NOT t.is_refresh AND t.expires_at > now()
+                     AND g.user_id = users.id))",
     )
     .bind(caller.user_id)
     .bind(session)
@@ -323,11 +327,21 @@ async fn recheck(db: &mut PgConnection, caller: &mut Caller) -> Result<(), ApiEr
     caller.has_2fa = has_2fa;
     if let Credential::Key(key) = &mut caller.credential {
         // The user may have taken rights from the key.
-        let limits = sqlx::query(
-            "SELECT scopes, scoped_teams, scoped_organizations
-             FROM personal_api_keys WHERE id = $1",
-        );
-        let limits = limits.bind(&key.id).fetch_optional(db).await?;
+        let limits = match key.id.starts_with(oauth::GRANT) {
+            true => sqlx::query(
+                "SELECT coalesce(t.scopes, g.scopes) AS scopes, g.scoped_teams,
+                     g.scoped_organizations
+                 FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id
+                 WHERE t.token_hash = $1",
+            )
+            .bind(&key.secure_value),
+            false => sqlx::query(
+                "SELECT scopes, scoped_teams, scoped_organizations
+                 FROM personal_api_keys WHERE id = $1",
+            )
+            .bind(&key.id),
+        };
+        let limits = limits.fetch_optional(db).await?;
         let limits = limits.ok_or(ApiError::NotAuthenticated)?;
         key.scopes = limits.try_get("scopes")?;
         key.teams = limits.try_get("scoped_teams")?;

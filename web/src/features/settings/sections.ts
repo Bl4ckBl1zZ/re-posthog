@@ -277,6 +277,13 @@ export const SECTIONS: Section[] = [
     keywords: 'danger zone',
     settings: [{ id: 'user-delete', title: 'Delete account', keywords: 'remove leave' }],
   },
+  {
+    group: 'You',
+    label: 'Connected apps',
+    to: at('connected-apps'),
+    keywords: 'oauth mcp assistant claude cursor codex chatgpt revoke',
+    settings: [{ id: 'connected-apps', title: 'Connected apps' }],
+  },
 ]
 
 /** `Organisation members`, with the section and the anchor, for every setting there is. */

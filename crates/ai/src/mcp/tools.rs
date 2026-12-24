@@ -2,7 +2,6 @@
 //! what assistants and their users know.
 
 use axum::http::Method;
-use serde_json::{Value, json};
 
 pub(super) struct Tool {
     pub name: &'static str,
@@ -14,11 +13,16 @@ pub(super) struct Tool {
     pub path: &'static str,
     pub fields: Fields,
     pub does: Does,
+    /// It takes everything that the description of our API has for this path. `fields` only
+    /// has what is called something else here, or needs more words.
+    pub is_open: bool,
+    /// Something is gone afterwards, or changes for many people at once.
+    pub is_dangerous: bool,
 }
 
 /// Name, JSON type, description. A `*` at the end of the name: required. `a>b`: our API
 /// calls it `b`.
-type Fields = &'static [(&'static str, &'static str, &'static str)];
+pub(super) type Fields = &'static [(&'static str, &'static str, &'static str)];
 
 /// What happens to the arguments.
 pub(super) enum Does {
@@ -40,7 +44,7 @@ pub(super) enum Does {
     Schema,
 }
 
-const fn tool(
+pub(super) const fn tool(
     name: &'static str,
     scope: &'static str,
     method: Method,
@@ -48,6 +52,7 @@ const fn tool(
     description: &'static str,
     fields: Fields,
 ) -> Tool {
+    let is_dangerous = matches!(method, Method::DELETE);
     Tool {
         name,
         description,
@@ -56,10 +61,25 @@ const fn tool(
         path,
         fields,
         does: Does::Nothing,
+        is_open: false,
+        is_dangerous,
     }
 }
 
-const fn query(
+/// A tool with the arguments of our API.
+pub(super) const fn open(
+    name: &'static str,
+    scope: &'static str,
+    method: Method,
+    path: &'static str,
+    description: &'static str,
+) -> Tool {
+    let mut tool = tool(name, scope, method, path, description, &[]);
+    tool.is_open = true;
+    tool
+}
+
+pub(super) const fn query(
     name: &'static str,
     kind: &'static str,
     description: &'static str,
@@ -71,13 +91,28 @@ const fn query(
 }
 
 impl Tool {
-    const fn does(mut self, does: Does) -> Self {
+    pub const fn does(mut self, does: Does) -> Self {
         self.does = does;
         self
     }
 
-    const fn deletes(self) -> Self {
-        self.does(Does::Adds("deleted", "true"))
+    /// Other names or more words for some of the arguments.
+    pub const fn with(mut self, fields: Fields) -> Self {
+        self.fields = fields;
+        self
+    }
+
+    pub const fn dangerous(mut self) -> Self {
+        self.is_dangerous = true;
+        self
+    }
+
+    pub const fn deletes(self) -> Self {
+        self.does(Does::Adds("deleted", "true")).dangerous()
+    }
+
+    pub fn only_reads(&self) -> bool {
+        self.scope.ends_with(":read")
     }
 
     /// Whether the answer can have text that anybody sent: names of events, errors, prompts.
@@ -92,6 +127,11 @@ impl Tool {
             "error_tracking",
             "person",
             "session_recording",
+            "survey",
+            "logs",
+            "tracing",
+            "group",
+            "comment",
         ]
         .contains(&object)
     }
@@ -108,79 +148,39 @@ impl Tool {
             (given, sent, bare != *name)
         })
     }
-
-    pub fn describe(&self) -> Value {
-        let mut properties = serde_json::Map::new();
-        if self.has_project() {
-            let text = "From projects-get. Can be left out if the key sees one project only";
-            let about = json!({"type": "integer", "description": text});
-            properties.insert("project_id".into(), about);
-        }
-        for ((name, _, _), (_, kind, text)) in self.names().zip(self.fields) {
-            let mut about = json!({"type": kind, "description": text});
-            if *kind == "array" {
-                about["items"] = json!({});
-            }
-            if *kind == "any" {
-                about = json!({"description": text});
-            }
-            properties.insert(name.into(), about);
-        }
-        let required = self.names().filter(|name| name.2).map(|name| name.0);
-        let only_reads = self.scope.ends_with(":read");
-        // The others overwrite, merge or remove something.
-        let adds = ["create", "duplicate", "create-tile", "create-feature-flag"];
-        let adds = adds.iter().any(|end| self.name.ends_with(end))
-            && !["merge-create", "split-create"]
-                .iter()
-                .any(|end| self.name.ends_with(end));
-        json!({
-            "name": self.name,
-            "description": self.description,
-            "inputSchema": {
-                "type": "object", "properties": properties,
-                "required": required.collect::<Vec<_>>(),
-                "additionalProperties": matches!(self.does, Does::Asks(_)),
-            },
-            "annotations": {
-                "readOnlyHint": only_reads,
-                "destructiveHint": !only_reads && !adds,
-                "openWorldHint": false,
-            },
-        })
-    }
 }
 
-const GET: Method = Method::GET;
-const POST: Method = Method::POST;
-const PATCH: Method = Method::PATCH;
-const QUERY: &str = "/api/environments/{project_id}/query/";
+pub(super) const GET: Method = Method::GET;
+pub(super) const POST: Method = Method::POST;
+pub(super) const PATCH: Method = Method::PATCH;
+pub(super) const DELETE: Method = Method::DELETE;
+pub(super) const QUERY: &str = "/api/environments/{project_id}/query/";
 
 type Field = (&'static str, &'static str, &'static str);
-const LIMIT: Field = ("limit", "integer", "Most rows");
-const OFFSET: Field = ("offset", "integer", "Rows to skip");
+pub(super) const LIMIT: Field = ("limit", "integer", "Most rows");
+pub(super) const OFFSET: Field = ("offset", "integer", "Rows to skip");
 const SEARCH: Field = ("search", "string", "Part of the name");
 const ID: Field = ("id*", "integer", "Id");
 const TAGS: Field = ("tags", "array", "List of texts. Replaces the old ones");
 const FLAG: Field = ("id*", "integer", "Id of the flag, not its key");
 const ISSUE: Field = ("id*", "string", "Id of the issue");
 const PROMPT: Field = ("prompt_name*", "string", "Name");
-const SERIES: Field = (
+pub(super) const SERIES: Field = (
     "series*",
     "array",
     "[{\"kind\":\"EventsNode\",\"event\":\"$pageview\",\"math\":\"dau\"}], or ActionsNode with an id. math: total, dau, weekly_active, unique_session, or sum, avg, p90 and others with math_property",
 );
-const DATES: Field = (
+pub(super) const DATES: Field = (
     "dateRange",
     "object",
     "{\"date_from\":\"-7d\",\"date_to\":null}",
 );
-const PROPERTIES: Field = (
+pub(super) const PROPERTIES: Field = (
     "properties",
     "array",
     "Filters: [{\"key\":\"$browser\",\"value\":[\"Chrome\"],\"operator\":\"exact\",\"type\":\"event\"}]. type: event, person, session, group, cohort, hogql",
 );
-const TEST: Field = (
+pub(super) const TEST: Field = (
     "filterTestAccounts",
     "boolean",
     "Leaves out internal and test users",
@@ -191,7 +191,7 @@ const BREAKDOWN: Field = (
     "object",
     "{\"breakdowns\":[{\"property\":\"$browser\",\"type\":\"event\"}]}",
 );
-const COMPARE: Field = (
+pub(super) const COMPARE: Field = (
     "compareFilter",
     "object",
     "{\"compare\":true} for the period before",
