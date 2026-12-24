@@ -5,7 +5,7 @@ use axum::http::{Method, StatusCode};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
-use super::{Answer, Asked, invalid, is_number, not_found, only, refused};
+use super::{Answer, Asked, invalid, is_number, not_found, refused};
 
 /// Of one request, as in PostHog.
 const MOST: usize = 100;

@@ -309,7 +309,10 @@ async fn access() {
         entry("updated", json!({"set": ["a"], "unset": []})),
         entry("updated", json!({"set": [], "unset": ["a"]})),
         entry("people_merged_into", json!({"persons": [api.uuid("q")]})),
-        entry("deleted", json!({"delete_events": false})),
+        entry(
+            "deleted",
+            json!({"delete_events": false, "delete_recordings": false}),
+        ),
     ];
     assert_eq!(log, expected);
     let (_, openapi) = crate::routes().split_for_parts();
