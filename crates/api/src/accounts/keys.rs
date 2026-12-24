@@ -647,19 +647,17 @@ pub async fn revoke_secret(
     reach.caller.needs_session()?;
     let (mut db, reach) = accounts.change_project(reach, Hold::Changed).await?;
     // Kept as revoked, so that a second migration run does not bring it back.
-    let revoked = sqlx::query(
+    let revoked: Option<String> = sqlx::query_scalar(
         "UPDATE team_secret_keys SET revoked_at = now()
-         WHERE id = $1 AND team_id = $2 AND revoked_at IS NULL",
+         WHERE id = $1 AND team_id = $2 AND revoked_at IS NULL RETURNING label",
     )
     .bind(key)
     .bind(team)
-    .execute(&mut *db)
+    .fetch_optional(&mut *db)
     .await?;
-    if revoked.rows_affected() == 0 {
-        return Err(ApiError::NotFound);
-    }
+    let detail = json!({ "name": revoked.ok_or(ApiError::NotFound)? });
     let kind = "ProjectSecretAPIKey";
-    let entry = reach.record(&mut db, Some(team), kind, key, "revoked", json!({}));
+    let entry = reach.record(&mut db, Some(team), kind, key, "revoked", detail);
     entry.await?;
     db.commit().await?;
     Ok(StatusCode::NO_CONTENT)

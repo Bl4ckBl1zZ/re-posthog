@@ -13,6 +13,7 @@ import { PageHeader, Panel } from '@/components/page'
 import { Select } from '@/components/select'
 import { EmptyState, ErrorState, LoadingState } from '@/components/states'
 import { type Column, DataTable } from '@/components/table'
+import { Tabs } from '@/components/tabs'
 import { TimeAgo } from '@/components/time'
 import { toast } from '@/components/toast'
 import { formatNumber } from '@/lib/format'
@@ -38,28 +39,48 @@ export function InstancePage() {
   const isAdmin = useMe().is_staff === true
   return (
     <>
-      <PageHeader title="Instance" description="The state of this installation, for those who run it." />
+      <PageHeader title="System status" description="The state of this installation, for those who run it." />
       {isAdmin ? <Content /> : <Banner>Only administrators of the whole installation can see this page.</Banner>}
     </>
   )
 }
 
 function Content() {
+  const { tab = 'overview' } = route.useSearch()
+  const navigate = route.useNavigate()
+  return (
+    <Tabs
+      label="System status"
+      value={tab}
+      onChange={(next) => void navigate({ search: { tab: next === 'overview' ? undefined : next } })}
+      tabs={[
+        { value: 'overview', label: 'System overview', content: <Overview /> },
+        { value: 'metrics', label: 'Internal metrics', content: <Metrics /> },
+        { value: 'deletions', label: 'Deleted projects', content: <Deletions /> },
+      ]}
+    />
+  )
+}
+
+function Overview() {
   const status = useQuery(statusQuery)
+  if (status.data) {
+    return (
+      <div className="flex flex-col gap-5">
+        <Status status={status.data} />
+      </div>
+    )
+  }
+  return status.error ? <ErrorState error={status.error} onRetry={() => void status.refetch()} /> : <LoadingState />
+}
+
+function Metrics() {
   return (
     <div className="flex flex-col gap-5">
-      {status.data ? (
-        <Status status={status.data} />
-      ) : status.error ? (
-        <ErrorState error={status.error} onRetry={() => void status.refetch()} />
-      ) : (
-        <LoadingState />
-      )}
-      <Deletions />
       <Jobs />
       <Panel
         title="Prometheus"
-        description="All numbers of the server. Needs a personal API key with full access from an administrator of the installation."
+        description="All numbers of the server. Needs a personal API key with all access from an administrator of the installation."
       >
         <CodeBlock
           label="Example"
@@ -306,7 +327,7 @@ function Jobs() {
               inline
               options={STATES}
               value={state}
-              onChange={(next) => void navigate({ search: { state: next, kind } })}
+              onChange={(next) => void navigate({ search: { tab: 'metrics', state: next, kind } })}
             />
             <Select
               aria-label="Kind"
@@ -316,7 +337,7 @@ function Jobs() {
                 ...(kinds ?? []).map((row) => ({ value: row.kind, label: row.kind })),
               ]}
               value={kind ?? ''}
-              onChange={(next) => void navigate({ search: { state, kind: next || undefined } })}
+              onChange={(next) => void navigate({ search: { tab: 'metrics', state, kind: next || undefined } })}
             />
           </div>
         }

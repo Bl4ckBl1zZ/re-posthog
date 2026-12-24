@@ -16,13 +16,14 @@ test('shows the state and runs a failed job again', async () => {
   expect(await screen.findByText('26.8.72.6, 12.5 GB')).toBeTruthy()
   expect(screen.getByText('210 GB free of 400 GB')).toBeTruthy()
   expect(within(screen.getByRole('navigation', { name: 'Main' })).getByRole('link', { name: 'Instance' })).toBeTruthy()
+  await user.click(screen.getByRole('tab', { name: 'Internal metrics' }))
   await user.click(await screen.findByRole('button', { name: 'Run alerts.send 41 now' }))
   await waitFor(() => expect(instance(world).jobs[0]?.state).toBe('ready'))
   expect(await screen.findByText('There are no such jobs.')).toBeTruthy()
 })
 
 test('brings a deleted project back while its data is there', async () => {
-  const { user, world } = renderApp('/project/1/instance', asAdmin)
+  const { user, world } = renderApp('/project/1/instance?tab=deletions', asAdmin)
   const table = within(await screen.findByRole('table', { name: 'Deleted projects and organisations' }))
   await user.click(await table.findByRole('button', { name: 'Bring back Old shop' }))
   expect(await screen.findByText('Old shop is back')).toBeTruthy()
