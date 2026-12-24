@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react'
 
+import { cx } from '@/lib/cx'
+
 import { ErrorBoundary } from './error-boundary'
 
 interface PageHeaderProps {
@@ -38,9 +40,10 @@ interface PanelProps {
 
 /** A titled box for one topic. A fault in one leaves the others alone. */
 export function Panel({ title, description, actions, children, flush = false, id }: PanelProps) {
+  const hasHead = title !== undefined || actions !== undefined
   return (
     <section id={id} className="min-w-0 rounded-lg border border-line bg-surface">
-      {(title !== undefined || actions !== undefined) && (
+      {hasHead && (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-line px-4 py-3">
           <div className="min-w-0 flex-1 basis-48">
             {title !== undefined && <h2 className="text-base font-semibold">{title}</h2>}
@@ -49,7 +52,8 @@ export function Panel({ title, description, actions, children, flush = false, id
           {actions}
         </div>
       )}
-      <div className={flush ? undefined : 'p-4'}>
+      {/* A table takes its round corners from what it stands in. */}
+      <div className={cx(hasHead ? 'rounded-b-[inherit]' : 'rounded-[inherit]', !flush && 'p-4')}>
         <ErrorBoundary>{children}</ErrorBoundary>
       </div>
     </section>

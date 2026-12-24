@@ -1,5 +1,5 @@
 import { getRouteApi, Link } from '@tanstack/react-router'
-import { ChartLine, Ellipsis, LayoutDashboard, Pencil, Plus, Send, Trash2 } from 'lucide-react'
+import { ChartLine, Ellipsis, LayoutDashboard, Mail, Pencil, Plus, Send, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 
 import { usePages } from '@/api/pages'
@@ -9,7 +9,8 @@ import { Badge } from '@/components/badge'
 import { Banner } from '@/components/banner'
 import { Button, IconButton } from '@/components/button'
 import { Menu, MenuItem } from '@/components/menu'
-import { PageHeader, Panel } from '@/components/page'
+import { Panel } from '@/components/page'
+import { SceneHeader } from '@/components/scene'
 import { Select } from '@/components/select'
 import { EmptyState } from '@/components/states'
 import { Switch } from '@/components/switch'
@@ -258,8 +259,10 @@ export function SubscriptionsPage() {
   )
   return (
     <>
-      <PageHeader
-        title="Subscriptions"
+      <SceneHeader
+        name="Subscriptions"
+        canEdit={false}
+        icon={<Mail size={18} aria-hidden />}
         description="Send insights and dashboards to people and chats on a schedule."
         actions={
           <Button variant="primary" icon={<Plus size={14} aria-hidden />} onClick={() => setCreating(true)}>

@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, Link, linkOptions, Navigate } from '@tanstack/react-router'
-import { Ellipsis, Plus, Send, Trash2 } from 'lucide-react'
+import { Bell, Ellipsis, Plus, Send, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
@@ -11,7 +11,8 @@ import { Banner } from '@/components/banner'
 import { Button, IconButton } from '@/components/button'
 import { ConfirmDialog, Dialog, DialogActions } from '@/components/dialog'
 import { Menu, MenuItem } from '@/components/menu'
-import { PageHeader, Panel } from '@/components/page'
+import { Panel } from '@/components/page'
+import { SceneHeader } from '@/components/scene'
 import { EmptyState, ErrorState } from '@/components/states'
 import { Switch } from '@/components/switch'
 import { type Column, DataTable, type Sort } from '@/components/table'
@@ -178,8 +179,10 @@ export function AlertsPage() {
 
   return (
     <>
-      <PageHeader
-        title="Alerts"
+      <SceneHeader
+        name="Alerts"
+        canEdit={false}
+        icon={<Bell size={18} aria-hidden />}
         description="Get told when a number leaves its limits, rises, falls or looks unusual."
         actions={
           <Button variant="primary" icon={<Plus size={14} aria-hidden />} onClick={() => setCreating(true)}>

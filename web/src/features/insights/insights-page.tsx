@@ -10,7 +10,8 @@ import { Badge } from '@/components/badge'
 import { Button, IconButton } from '@/components/button'
 import { ConfirmDialog } from '@/components/dialog'
 import { Input } from '@/components/field'
-import { PageHeader, Panel } from '@/components/page'
+import { Panel } from '@/components/page'
+import { SceneHeader } from '@/components/scene'
 import { Select } from '@/components/select'
 import { EmptyState } from '@/components/states'
 import { type Column, DataTable, type Sort } from '@/components/table'
@@ -66,7 +67,7 @@ export function InsightsPage() {
   const content = tab === 'all' || tab === 'yours' ? <List key={tab} isMine={tab === 'yours'} /> : others[tab]
   return (
     <>
-      <PageHeader title="Insights" description="Charts and tables about what people do in your product." actions={<NewInsightButton />} />
+      <SceneHeader name="Insights" canEdit={false} icon={<ChartLine size={18} aria-hidden />} description="Charts and tables about what people do in your product." actions={<NewInsightButton />} />
       <Tabs<TabName> label="Insights" value={tab} onChange={go} tabs={TABS.map((one) => ({ ...one, content: one.value === tab && content }))} />
     </>
   )
