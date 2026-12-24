@@ -249,7 +249,6 @@ interface KindsProps<Kind extends string> {
 
 /** Switches a kind of line on and off, with finer choices behind the arrow. */
 function Kinds<Kind extends string>({ label, icon, all, labels, chosen, usual, counts, hint, onChange }: KindsProps<Kind>) {
-  const teamId = useTeamId()
   const isOn = chosen.length > 0
   const total = [...counts.values()].reduce((sum, count) => sum + count, 0)
   return (
@@ -276,18 +275,24 @@ function Kinds<Kind extends string>({ label, icon, all, labels, chosen, usual, c
           ))}
         </div>
       </Popover>
-      {hint !== undefined && total === 0 && (
-        <LinkButton
-          size="sm"
-          variant="ghost"
-          aria-label={`${hint} Open the settings`}
-          title={`${hint} Open the settings`}
-          icon={<Settings size={14} aria-hidden />}
-          to="/project/$teamId/replay/settings"
-          params={{ teamId }}
-        />
-      )}
+      {hint !== undefined && total === 0 && <SettingsLink why={hint} />}
     </span>
+  )
+}
+
+/** Not on shared pages: they are in no project. */
+function SettingsLink({ why }: { why: string }) {
+  const teamId = useTeamId()
+  return (
+    <LinkButton
+      size="sm"
+      variant="ghost"
+      aria-label={`${why} Open the settings`}
+      title={`${why} Open the settings`}
+      icon={<Settings size={14} aria-hidden />}
+      to="/project/$teamId/replay/settings"
+      params={{ teamId }}
+    />
   )
 }
 
@@ -324,7 +329,7 @@ function Line({ entry, sessionId, moment, isOpen, onToggle, onSeek, onCopyLink }
           </span>
           <Text entry={entry} />
         </button>
-        <LineMenu entry={entry} sessionId={sessionId} onCopyLink={onCopyLink} />
+        {sessionId !== undefined && <LineMenu entry={entry} sessionId={sessionId} onCopyLink={onCopyLink} />}
         <IconButton
           size="sm"
           label={isOpen ? 'Close details' : 'Open details'}
@@ -402,11 +407,10 @@ function Text({ entry }: { entry: Entry }) {
   return null
 }
 
-function LineMenu({ entry, sessionId, onCopyLink }: Pick<LineProps, 'entry' | 'sessionId' | 'onCopyLink'>) {
+function LineMenu({ entry, sessionId, onCopyLink }: Pick<LineProps, 'entry' | 'onCopyLink'> & { sessionId: string }) {
   const teamId = useTeamId()
   const navigate = useNavigate()
   const [isOpened, setIsOpened] = useState(false)
-  if (sessionId === undefined) return null
   const event = entry.kind === 'event' ? entry.event : null
   return (
     <Menu

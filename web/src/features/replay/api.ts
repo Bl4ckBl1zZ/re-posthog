@@ -475,7 +475,7 @@ export interface RecordingOptions {
   session_recording_sample_rate?: string | null
   session_recording_minimum_duration_milliseconds?: number | null
   session_recording_network_payload_capture_config?: { recordHeaders?: boolean; recordBody?: boolean } | null
-  session_recording_masking_config?: { maskAllInputs?: boolean; maskTextSelector?: string } | null
+  session_recording_masking_config?: MaskingConfig | null
   session_replay_config?: { record_canvas?: boolean } | null
   session_recording_url_trigger_config?: UrlRule[] | null
   session_recording_url_blocklist_config?: UrlRule[] | null
@@ -486,6 +486,14 @@ export interface RecordingOptions {
   /** Newer than the five above. SDKs that know them look at nothing else. */
   session_recording_trigger_groups?: { version?: number; groups?: TriggerGroup[] } | null
   recording_domains?: string[] | null
+}
+
+export interface MaskingConfig {
+  maskAllInputs?: boolean
+  maskTextSelector?: string
+  /** What is left out as a whole, such as pictures. */
+  blockSelector?: string
+  mobile?: { maskAllText?: boolean; maskAllImages?: boolean }
 }
 
 /** `url` is a regular expression of JavaScript, searched in the whole address. */
@@ -500,13 +508,26 @@ export interface LinkedFlag {
   variant?: string | null
 }
 
+/** As PostHog stores it. Older ones can lack anything. */
 export interface TriggerGroup {
   id?: string
   name?: string
+  /** 0 to 1. */
   sampleRate?: number
   minDurationMs?: number
   conditions?: { matchType?: string; events?: unknown[]; urls?: Partial<UrlRule>[]; flag?: unknown }
 }
+
+/** The names of the variants of a flag, to choose one. */
+export const flagVariantsQuery = (teamId: number, flagId: number) =>
+  queryOptions({
+    queryKey: ['flag-variants', teamId, flagId],
+    queryFn: ({ signal }) =>
+      request<{ filters?: { multivariate?: { variants?: { key: string }[] } | null } }>('GET', projectPath(teamId, `feature_flags/${flagId}/`), {
+        signal,
+      }).then(({ filters }) => filters?.multivariate?.variants?.map(({ key }) => key) ?? []),
+    staleTime: 60_000,
+  })
 
 export interface RecordingSettings {
   session_recording_opt_in: boolean

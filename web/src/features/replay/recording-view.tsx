@@ -18,7 +18,7 @@ import {
   SquareDashedMousePointer,
   Trash2,
 } from 'lucide-react'
-import { type ReactNode, useEffect, useMemo, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 
 import { ApiError } from '@/api/request'
 import { useCurrentProject } from '@/app/session'
@@ -92,6 +92,7 @@ export function RecordingView(props: RecordingViewProps) {
   const recording = useQuery(recordingQuery(team.id, recordingId))
   const blocks = useQuery(blocksQuery(team.id, recordingId))
   const error = recording.error ?? blocks.error
+  if (props.bare && error && !(recording.data && blocks.data)) return <Skipped run={props.onNext} />
   if (error instanceof ApiError && error.status === 404) {
     return (
       <EmptyState
@@ -115,6 +116,19 @@ export function RecordingView(props: RecordingViewProps) {
   }
   if (!recording.data || !blocks.data) return <LoadingState label="Loading recording…" />
   return <Loaded {...props} key={recordingId} recording={recording.data} blocks={blocks.data} />
+}
+
+/** Nobody is there to press a button, so a recording that does not load is left out. */
+function Skipped({ run }: { run: (() => void) | undefined }) {
+  const latest = useRef(run)
+  useEffect(() => {
+    latest.current = run
+  })
+  useEffect(() => {
+    const timer = setTimeout(() => latest.current?.(), 5000)
+    return () => clearTimeout(timer)
+  }, [])
+  return <EmptyState title="This recording could not be loaded">The next one follows.</EmptyState>
 }
 
 type Drawer = 'comment' | 'emoji' | null
@@ -147,12 +161,24 @@ function Loaded(props: RecordingViewProps & { recording: Recording; blocks: Bloc
 
   // Also those that I know already: the watch history begins with the last one.
   useEffect(() => {
+    // On a screen on the wall nobody has chosen it.
+    if (bare) return
     const timer = setTimeout(() => {
       // Not worth a message: the mark is only a help.
       mark(queryClient, team.id, [recording.id], true).catch(() => undefined)
     }, WATCHED_AFTER)
     return () => clearTimeout(timer)
-  }, [queryClient, team.id, recording.id])
+  }, [queryClient, team.id, recording.id, bare])
+  const isOver = bare && (state.isEnded || state.error !== null)
+  const goOn = useRef(onNext)
+  useEffect(() => {
+    goOn.current = onNext
+  })
+  useEffect(() => {
+    if (!isOver) return
+    const timer = setTimeout(() => goOn.current?.(), 1000)
+    return () => clearTimeout(timer)
+  }, [isOver])
 
   const recorded = useMemo(() => consoleLines(state.items), [state.items])
   const lines = useMemo(
@@ -210,6 +236,7 @@ function Loaded(props: RecordingViewProps & { recording: Recording; blocks: Bloc
   const player = (
     <Player
       fills
+      isBare={bare}
       controller={controller}
       state={state}
       screen={screen}

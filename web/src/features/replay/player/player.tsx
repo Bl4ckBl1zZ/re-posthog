@@ -63,10 +63,12 @@ interface PlayerProps {
   isInspecting?: boolean
   /** Takes the height of its place, and has no frame of its own. */
   fills?: boolean
+  /** Only the picture, as on a screen on the wall. */
+  isBare?: boolean
 }
 
 export function Player(props: PlayerProps) {
-  const { controller, state, screen, start, end, markers, zone, bar, drawer, tools, next, keys, isInspecting = false, fills = false } = props
+  const { controller, state, screen, start, end, markers, zone, bar, drawer, tools, next, keys, isInspecting = false, fills = false, isBare = false } = props
   const root = useRef<HTMLElement>(null)
   const isFull = useFullScreen()
   const outside = useOutside()
@@ -112,7 +114,7 @@ export function Player(props: PlayerProps) {
       {!isFull && bar}
       <Stage state={state} screen={screen} controller={controller} fills={fills || isFull} isInspecting={isInspecting} next={next} />
       {!isFull && drawer}
-      <div className="flex flex-col gap-1 border-t border-line px-3 py-2">
+      <div className={cx('flex flex-col gap-1 border-t border-line px-3 py-2', isBare && 'hidden')}>
         <Timeline state={state} start={start} end={end} markers={markers} onSeek={(to) => controller.seek(to)} />
         <div className="flex flex-wrap items-center gap-x-1 gap-y-2">
           <IconButton label="Go to start" size="sm" icon={<ChevronFirst size={16} aria-hidden />} onClick={() => controller.seek(start)} />

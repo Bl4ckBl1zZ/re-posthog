@@ -57,10 +57,8 @@ const playlists = createRoute({
 const playlist = createRoute({
   getParentRoute: () => projectRoute,
   path: 'replay/playlists/$playlistId',
-  validateSearch: (search: Record<string, unknown>): { sessionRecordingId?: string | undefined; isNew?: boolean | undefined } => ({
+  validateSearch: (search: Record<string, unknown>): { sessionRecordingId?: string | undefined } => ({
     sessionRecordingId: searchText(search.sessionRecordingId),
-    /** The name is edited at once. */
-    isNew: searchFlag(search.isNew) || undefined,
   }),
   component: lazyRouteComponent(() => import('./playlist-page'), 'PlaylistPage'),
 })
@@ -73,7 +71,7 @@ const builtIn = createRoute({
   }),
   beforeLoad: ({ params }) => {
     if (searchOneOf(params.kind, BUILT_IN) === undefined) {
-      throw redirect({ to: '/project/$teamId/replay/playlists', params: (before) => ({ teamId: before.teamId as number }) })
+      throw redirect({ to: '/project/$teamId/replay/playlists', params: { teamId: params.teamId } })
     }
   },
   component: lazyRouteComponent(() => import('./playlist-page'), 'BuiltInPage'),
