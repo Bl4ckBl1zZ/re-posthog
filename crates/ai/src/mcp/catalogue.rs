@@ -482,12 +482,26 @@ impl Choice {
             found.or_else(header).map(str::trim).unwrap_or_default()
         };
         let is_on = |names: &[&str]| ["true", "1", "yes"].contains(&value(names));
+        // Who writes it wants it, so only a clear no is a no: `?readonly`, `?readOnly=True` and
+        // a header next to the address count too.
+        let only_reads = {
+            let names = ["readonly", "read_only", "x-posthog-read-only"];
+            let is_no = |value: &str| {
+                let value = value.trim().to_ascii_lowercase();
+                ["false", "0", "no", "off"].contains(&value.as_str())
+            };
+            let is_name = |name: &str| names.iter().any(|one| name.eq_ignore_ascii_case(one));
+            let mut in_address = given.iter();
+            let mut in_headers = names.iter().flat_map(|name| headers.get_all(*name));
+            in_address.any(|(name, value)| is_name(name) && !is_no(value))
+                || in_headers.any(|value| !value.to_str().is_ok_and(is_no))
+        };
         let tools = list(value(&["tools"]));
         let groups = list(value(&["features"]));
         let project = value(&["project_id", "x-posthog-project-id"]);
         Self {
             project: (!project.is_empty()).then(|| project.to_owned()),
-            only_reads: is_on(&["readonly", "read_only", "x-posthog-read-only"]),
+            only_reads,
             only_exec: ["exec", "cli"].contains(&value(&["mode"])),
             split: is_on(&["split_writes"]),
             everything: tools.iter().any(|name| name == "all"),
@@ -645,5 +659,30 @@ mod tests {
             (choice.project.as_deref(), choice.only_reads),
             (Some("3"), true)
         );
+    }
+
+    #[test]
+    fn only_a_clear_no_lets_it_write() {
+        let only_reads = |uri: &str, header: Option<&str>| {
+            let mut headers = HeaderMap::new();
+            if let Some(value) = header {
+                headers.insert("x-posthog-read-only", value.parse().unwrap());
+            }
+            Choice::new(&uri.parse().unwrap(), &headers).only_reads
+        };
+        for uri in [
+            "/mcp?readonly",
+            "/mcp?readonly=",
+            "/mcp?readonly=True",
+            "/mcp?readOnly=true",
+            "/mcp?read_only=on",
+            "/mcp?readonly=false&readonly=true",
+        ] {
+            assert!(only_reads(uri, None), "{uri}");
+        }
+        assert!(only_reads("/mcp?readonly=false", Some("true")));
+        assert!(only_reads("/mcp", Some("TRUE")));
+        assert!(!only_reads("/mcp", None));
+        assert!(!only_reads("/mcp?readonly=false", Some("0")));
     }
 }
