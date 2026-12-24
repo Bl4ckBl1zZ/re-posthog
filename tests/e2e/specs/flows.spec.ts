@@ -183,7 +183,8 @@ test("many flags are tagged, archived and deleted at once, and the page says whi
   const all = { groups: [{ properties: [], rollout_percentage: 100 }] };
   for (const key of ["one", "two", "three"]) made[key] = (await ask(data, "POST", "feature_flags/", { key, name: key, active: true, filters: all })).id;
   await ask(data, "POST", "experiments/", { name: "Runs", feature_flag_key: "in-use", start_date: new Date().toISOString() });
-  const row = (key: string) => page.getByRole("row").filter({ has: page.getByRole("link", { name: key, exact: true }) });
+  // The link has the key and the name of the flag.
+  const row = (key: string) => page.getByRole("row").filter({ has: page.getByRole("link", { name: new RegExp(`^${key} `) }) });
   const pick = async (...keys: string[]) => {
     for (const key of keys) await row(key).getByRole("checkbox", { name: "Select this row" }).click();
   };
