@@ -43,8 +43,8 @@ export interface Notifications {
   weekly_web: boolean
   /** Environments that send nothing. */
   muted_teams: number[]
-  /** Organisations that do not tell of new members. */
-  member_joined_off: string[]
+  /** Organisations that tell of new members. */
+  member_joined: string[]
 }
 
 type Stored = Partial<Record<keyof Notifications, unknown>>
@@ -52,7 +52,7 @@ type Stored = Partial<Record<keyof Notifications, unknown>>
 /** All that is stored, also what this page does not know. */
 export const storedNotifications = (me: Pick<Me, 'settings'>): Stored => (me.settings as { notifications?: Stored } | undefined)?.notifications ?? {}
 
-/** Whoever has chosen nothing only hears of mentions and new members. */
+/** Whoever has chosen nothing only hears of mentions. */
 export function readNotifications(me: Pick<Me, 'settings'>): Notifications {
   const stored = storedNotifications(me)
   const failures = Number(stored.pipeline_failures)
@@ -65,6 +65,6 @@ export function readNotifications(me: Pick<Me, 'settings'>): Notifications {
     weekly_errors: stored.weekly_errors === true,
     weekly_web: stored.weekly_web === true,
     muted_teams: Array.isArray(stored.muted_teams) ? stored.muted_teams.filter((id) => typeof id === 'number') : [],
-    member_joined_off: Array.isArray(stored.member_joined_off) ? stored.member_joined_off.filter((id) => typeof id === 'string') : [],
+    member_joined: Array.isArray(stored.member_joined) ? stored.member_joined.filter((id) => typeof id === 'string') : [],
   }
 }

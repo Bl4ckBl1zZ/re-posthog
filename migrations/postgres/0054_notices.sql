@@ -22,6 +22,8 @@ CREATE TABLE reminders (
     frequency text NOT NULL CHECK (frequency IN ('once', 'daily', 'weekly', 'monthly')),
     -- Null: it is over.
     next_at timestamptz,
+    -- The time that was chosen, once it has come. The later ones are counted from it.
+    first_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX reminders_due ON reminders (next_at);

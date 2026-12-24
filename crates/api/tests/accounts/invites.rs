@@ -63,6 +63,9 @@ async fn an_invite_that_is_accepted_in_the_app_gives_its_projects() {
     let guest = server.member(server.organization().await, 15).await;
     confirm(&server, &host).await;
     confirm(&server, &guest).await;
+    // Nobody gets these mails without a choice.
+    let on = json!({ "settings": { "notifications": { "member_joined": [organization] } } });
+    server.call(&host.cookie, "PATCH", "/api/users/@me/", on).await.expect(200);
     let (run, _) = server.project(organization, true, 1).await;
     let (read, _) = server.project(organization, true, 1).await;
     let (hidden, _) = server.project(organization, true, 1).await;

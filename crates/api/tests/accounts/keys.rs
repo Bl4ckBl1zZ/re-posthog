@@ -126,6 +126,19 @@ async fn a_key_is_shown_once_and_can_be_changed() {
         .await
         .expect(200);
     assert_eq!(changed.body["expires_at"], created["expires_at"]);
+    let logged: Value = sqlx::query_scalar(
+        "SELECT detail FROM activity_log
+         WHERE organization_id = $1 AND scope = 'PersonalAPIKey' AND action = 'updated'",
+    )
+    .bind(organization)
+    .fetch_one(&server.pool)
+    .await
+    .unwrap();
+    let scopes = json!({
+        "field": "scopes", "before": ["user:read", "project:write"], "after": ["project:read"]
+    });
+    let changes = json!([scopes, { "field": "scoped_teams" }]);
+    assert_eq!(logged, json!({ "name": "CI", "changes": changes }));
     server.get(&who, &environment(teams[1])).await.expect(200);
     server.get(&who, "/api/users/@me/").await.expect(403);
 

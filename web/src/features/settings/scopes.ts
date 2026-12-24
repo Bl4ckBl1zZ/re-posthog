@@ -17,13 +17,17 @@ export const SCOPE_GROUPS: ScopeGroup[] = [
   {
     label: 'Product analytics',
     objects: [
+      { object: 'alert', label: 'Alerts' },
       { object: 'annotation', label: 'Annotations' },
       { object: 'dashboard', label: 'Dashboards' },
+      { object: 'dashboard_template', label: 'Dashboard templates' },
       { object: 'export', label: 'Exports' },
       { object: 'insight', label: 'Insights' },
+      { object: 'insight_variable', label: 'SQL variables' },
       { object: 'notebook', label: 'Notebooks' },
       { object: 'query', label: 'Queries', note: 'Read is enough to run them, also over all events' },
       { object: 'sharing_configuration', label: 'Public links' },
+      { object: 'subscription', label: 'Subscriptions' },
     ],
   },
   { label: 'Web analytics', objects: [{ object: 'heatmap', label: 'Heatmaps' }] },
@@ -42,7 +46,7 @@ export const SCOPE_GROUPS: ScopeGroup[] = [
     label: 'Session replay',
     objects: [
       { object: 'session_recording', label: 'Session recordings' },
-      { object: 'session_recording_playlist', label: 'Playlists' },
+      { object: 'session_recording_playlist', label: 'Collections' },
     ],
   },
   {

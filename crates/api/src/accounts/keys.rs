@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::hash::Hash;
 
-use app_core::activity::change;
+use app_core::activity::{change, changes, only_name};
 use app_core::auth::{Level, Scope};
 use app_core::error::{ApiError, ErrorBody};
 use axum::Json;
@@ -281,14 +281,15 @@ pub async fn create_personal(
     .bind(description)
     .fetch_one(&mut *own.db)
     .await?;
-    let key = finish(own, &id, "created", Some(key)).await?;
+    let key = finish(own, &id, "created", None, Some(key)).await?;
     Ok((StatusCode::CREATED, key))
 }
 
 /// What a person allowed a connected app, in the form of a key.
 async fn grant_as_key(accounts: &Accounts, id: &str) -> Result<PersonalKey, ApiError> {
     let key = sqlx::query_as(
-        "SELECT $2::text || g.id::text AS id, c.name AS label, '' AS mask_value, g.created_at,
+        "SELECT $2::text || g.id::text AS id, c.name AS label, '' AS description,
+             '' AS mask_value, g.created_at,
              g.last_used_at, NULL::timestamptz AS expires_at, g.scopes, g.scoped_teams,
              g.scoped_organizations, g.default_team
          FROM oauth_grants g JOIN oauth_clients c ON c.id = g.client_id WHERE g.id = $1::text::uuid",
@@ -369,7 +370,9 @@ pub async fn update_personal(
     let limits = accounts.check_limits(&caller, teams.flatten(), organizations.flatten());
     let (teams, organizations) = limits.await?;
     let mut own = accounts.change_own(&mut caller, None).await?;
-    let updated = sqlx::query(
+    let old = personal_keys(&mut *own.db, user_id, Some(&id)).await?.pop();
+    let old = old.ok_or(ApiError::NotFound)?;
+    sqlx::query(
         "UPDATE personal_api_keys SET label = coalesce($3, label), scopes = coalesce($4, scopes),
              scoped_teams = CASE WHEN $5 THEN $6 ELSE scoped_teams END,
              scoped_organizations = CASE WHEN $7 THEN $8 ELSE scoped_organizations END,
@@ -390,25 +393,37 @@ pub async fn update_personal(
     .bind(description)
     .execute(&mut *own.db)
     .await?;
-    if updated.rows_affected() == 0 {
-        return Err(ApiError::NotFound);
-    }
-    finish(own, &id, "updated", None).await
+    finish(own, &id, "updated", Some(old), None).await
+}
+
+/// Every organization that the key reaches has this in its log. So where else the key works is
+/// only named, and the key itself is never part of it.
+fn changes_of(old: &PersonalKey, new: &PersonalKey) -> Vec<Value> {
+    let (before, after) = (json!(old), json!(new));
+    let mut all = changes(&before, &after, &["label", "scopes", "expires_at"]);
+    let others = ["description", "scoped_teams", "scoped_organizations"];
+    let others = others.iter().filter(|field| before[**field] != after[**field]);
+    all.extend(others.map(|field| only_name(field)));
+    all
 }
 
 async fn finish(
     mut own: Own,
     id: &str,
     action: &str,
+    old: Option<PersonalKey>,
     value: Option<String>,
 ) -> Result<Json<PersonalKey>, ApiError> {
     let key = personal_keys(&mut *own.db, own.user_id, Some(id))
         .await?
         .pop();
     let mut key = key.ok_or(ApiError::NotFound)?;
+    let mut detail = json!({ "name": key.label });
+    if let Some(old) = old {
+        detail["changes"] = json!(changes_of(&old, &key));
+    }
     key.value = value;
     own.only(key.scoped_organizations.as_deref());
-    let detail = json!({ "name": key.label });
     own.record("PersonalAPIKey", id, action, detail).await?;
     own.db.commit().await?;
     Ok(Json(key))
@@ -466,7 +481,7 @@ pub async fn roll_personal(
     if updated.rows_affected() == 0 {
         return Err(ApiError::NotFound);
     }
-    finish(own, &id, "rolled", Some(key)).await
+    finish(own, &id, "rolled", None, Some(key)).await
 }
 
 #[derive(Serialize, ToSchema, sqlx::FromRow)]

@@ -68,7 +68,7 @@ function Mails() {
   const { current, change } = useNotifications()
   const [failures, setFailures] = useState(String(current.pipeline_failures))
   return (
-    <Panel title="Mails" description="From all projects that you can open, unless one is switched off below. Only those about mentions and new members come before you switch them on.">
+    <Panel title="Mails" description="From all projects that you can open, unless one is switched off below. Only those about mentions come before you switch them on.">
       <div className="flex flex-col gap-4">
         <Switch
           label="Mentions"
@@ -134,7 +134,7 @@ function Mails() {
 function NewMembers() {
   const { organizations } = useMe()
   const { current, change } = useNotifications()
-  const off = current.member_joined_off
+  const on = current.member_joined
   return (
     <fieldset className="flex flex-col gap-2">
       <legend className="mb-2 font-medium">New members</legend>
@@ -143,8 +143,8 @@ function NewMembers() {
         <Checkbox
           key={id}
           label={name}
-          checked={!off.includes(id)}
-          onChange={(isOn) => change({ member_joined_off: isOn ? off.filter((other) => other !== id) : [...off, id] })}
+          checked={on.includes(id)}
+          onChange={(isOn) => change({ member_joined: isOn ? [...on, id] : on.filter((other) => other !== id) })}
         />
       ))}
     </fieldset>

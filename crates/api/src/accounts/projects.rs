@@ -1285,10 +1285,16 @@ pub async fn update_environment(
 }
 
 /// With old and new values, and each setting for itself. Of settings that this server does not
-/// know, such as the address of a webhook, only the name.
+/// know, such as the address of a webhook, only the name. The same for filters that often hold
+/// addresses of people: all members of the project can read the log.
 fn changes_of(before: &Value, after: &Value, fields: &[&str]) -> Vec<Value> {
-    let own: Vec<&str> = fields.iter().copied().filter(|f| *f != "settings").collect();
+    const PRIVATE: &str = "test_account_filters";
+    let is_shown = |field: &&str| *field != "settings" && *field != PRIVATE;
+    let own: Vec<&str> = fields.iter().copied().filter(is_shown).collect();
     let mut changes = activity::changes(before, after, &own);
+    if fields.contains(&PRIVATE) && before[PRIVATE] != after[PRIVATE] {
+        changes.push(activity::only_name(PRIVATE));
+    }
     let settings = |value: &Value| value["settings"].as_object().cloned().unwrap_or_default();
     let (before, after) = (settings(before), settings(after));
     let names: BTreeSet<&String> = before.keys().chain(after.keys()).collect();

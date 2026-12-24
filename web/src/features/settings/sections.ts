@@ -272,17 +272,17 @@ export const SECTIONS: Section[] = [
   },
   {
     level: 'You',
-    label: 'Delete account',
-    to: at('account-danger-zone'),
-    keywords: 'danger zone',
-    settings: [{ id: 'user-delete', title: 'Delete account', keywords: 'remove leave' }],
-  },
-  {
-    group: 'You',
     label: 'Connected apps',
     to: at('connected-apps'),
     keywords: 'oauth mcp assistant claude cursor codex chatgpt revoke',
     settings: [{ id: 'connected-apps', title: 'Connected apps' }],
+  },
+  {
+    level: 'You',
+    label: 'Delete account',
+    to: at('account-danger-zone'),
+    keywords: 'danger zone',
+    settings: [{ id: 'user-delete', title: 'Delete account', keywords: 'remove leave' }],
   },
 ]
 

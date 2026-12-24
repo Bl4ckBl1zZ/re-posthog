@@ -11,7 +11,7 @@ import { shell } from './mock'
 const PAGE = '/project/1/settings/notifications'
 const heading = () => screen.findByRole('heading', { level: 1, name: 'Notifications' })
 
-test('without a choice, somebody only hears of mentions and new members', () => {
+test('without a choice, somebody only hears of mentions', () => {
   expect(readNotifications({})).toEqual({
     mentions: true,
     issue_assigned: false,
@@ -21,22 +21,22 @@ test('without a choice, somebody only hears of mentions and new members', () => 
     weekly_errors: false,
     weekly_web: false,
     muted_teams: [],
-    member_joined_off: [],
+    member_joined: [],
   })
 })
 
-test('mentions and new members can be switched off, and what others have stored stays', async () => {
+test('mentions can be switched off and new members on, and what others have stored stays', async () => {
   const { user, world } = renderApp(PAGE, (start) => {
     ownSettings(start).value = { notifications: { from_elsewhere: 1 } }
   })
   await heading()
   const last = () => sent(world, 'PATCH', '/api/users/@me/').at(-1)
   await user.click(screen.getByRole('switch', { name: 'Mentions' }))
-  await waitFor(() => expect(last()).toMatchObject({ settings: { notifications: { mentions: false, member_joined_off: [], from_elsewhere: 1 } } }))
+  await waitFor(() => expect(last()).toMatchObject({ settings: { notifications: { mentions: false, member_joined: [], from_elsewhere: 1 } } }))
   const members = within(screen.getByRole('group', { name: 'New members' }))
   await user.click(members.getByRole('checkbox', { name: 'Side project' }))
   const id = world.organizations[1]?.id
-  await waitFor(() => expect(last()).toMatchObject({ settings: { notifications: { mentions: false, member_joined_off: [id], from_elsewhere: 1 } } }))
+  await waitFor(() => expect(last()).toMatchObject({ settings: { notifications: { mentions: false, member_joined: [id], from_elsewhere: 1 } } }))
 })
 
 test('mails are chosen one by one', async () => {
