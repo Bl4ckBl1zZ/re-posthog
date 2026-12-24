@@ -44,7 +44,8 @@ in a pie, an unfinished last point, and the switch for annotations. The settings
 - **insights**: "Edit" of an SQL insight goes to `/project/$teamId/sql` with `search={{ insight: short_id }}`, and the small `SqlEditor` in
   `insight-page.tsx` goes away. That closes 91.
 - **insights** (`charts/`): what is missing of 95 needs settings of `PieChart`, `TimeSeriesChart` and `CategoryChart`.
-- **parts**: this lane uses `SceneHeader`, which is only in `ux/parts`. **Without that branch `sql-page.tsx` does not compile.**
+- **parts** and **shell**: this lane uses `SceneHeader` of `ux/parts`, which needs `app/scene-panel.tsx` of `ux/shell`. **Without both branches `sql-page.tsx`
+  does not compile.**
 - **shell**: a place in the navigation for `/data-management/variables`. Until then the menu "Variables" and the command "SQL variables" lead there.
 
 ## Changes of the API
@@ -68,7 +69,7 @@ Not in PostHog; the web app asks with `request()`, as `openapi.json` and `schema
 - `sql.test.tsx` and `e2e/sql.spec.ts` are almost all new, for the new names and layout. All pictures of the SQL page change.
 - `@base-ui/react`: `context-menu`, a menu without a trigger that opens at the pointer (`editor-menu.tsx`), and a menu inside a popover (`variables.tsx`).
 - `exactOptionalPropertyTypes` in `looks-editor.tsx`, `results.tsx` and `address.ts`.
-- `address.ts` expects that the router writes the text behind the `#` as it is given. If it encodes it a second time, the address
-  test and the first test of `sql.test.tsx` fail.
+- `address.ts` builds on how the router (1.172.0, read, not run) writes what is behind the `#`: as it is given, and without line breaks when the app is
+  opened. `arrival.ts` keeps the original for that. After an update of the router, open a link to a query with several lines.
 - `versions.rs`: the `concat!` with `user_json!`, and the types of its parameters in SQL.
 - `insights.rs` is also changed by `ux/insights`: `change()` has the new lines of both.

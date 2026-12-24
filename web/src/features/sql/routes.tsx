@@ -3,6 +3,8 @@ import { createRoute, lazyRouteComponent } from '@tanstack/react-router'
 import { projectRoute } from '@/app/routes'
 import { searchNumber, searchText } from '@/lib/search'
 
+import './arrival'
+
 /** What a link can open in a tab. The page itself keeps its state behind the `#`: see `address.ts`. */
 export interface SqlSearch {
   q?: string | undefined
