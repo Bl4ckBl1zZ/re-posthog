@@ -5,32 +5,37 @@
 #       programs       loadgen, loadcheck, standin, and the test programs whole_move and rehearsal
 #       speed          insight_speed, web_speed and speed, see tools/test/insight-speed
 #       web            the web app as files
-#       tests1 to 5    all server tests in four parts, and as the fourth the checks of the code. They
-#                      run where they were built: sending them would take longer than building them
+#       tests1 to 5    all server tests in four parts that take about the same time, and as the fourth
+#                      the checks of the code. They run where they were built: sending them would
+#                      take longer than building them
 #     The files are then in /home/dev/round/<commit> of the distribution, with SHA256SUMS.
 #   tools/round take <commit> <file>...   checks files and copies them to round.tmp here. boat-run
 #                                         sends them along. Never commit that folder.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-jobs=(amd64 arm64 programs speed web tests1 tests2 tests3 tests4 tests5)
+# The longest first, since not all get a VM at once.
+jobs=(arm64 amd64 tests3 tests5 tests2 tests1 programs speed tests4 web)
 # A lane for each, because each has its own VM.
 port() { case $1 in amd64) echo 27100 ;; arm64) echo 27200 ;; programs) echo 27300 ;; speed) echo 27400 ;; web) echo 27500 ;; tests1) echo 27600 ;; tests2) echo 27700 ;; tests3) echo 27800 ;; tests4) echo 28100 ;; tests5) echo 28200 ;; *) echo "no such job: $1" >&2; return 2 ;; esac; }
 lane() { if [[ $1 == tests5 ]]; then echo roundtests; else echo "round$1"; fi; }
 size() { case $1 in web) echo small ;; amd64 | arm64) echo large ;; *) echo default ;; esac; }
 
-# A new crate gets into tests3 by itself.
+# Parts of about the same time: 7 to 8 minutes of tests each, by the times of 24 December 2026, when
+# the longest of the parts before took 14. A new crate gets into tests3 by itself.
 server_tests() { # part
-  local parts code=0 log failed id name
+  local parts only=() code=0 log failed id name
   case $1 in
-    tests1) parts=(-p app-api) ;;
-    tests2) parts=(-p app-migrate -p app-ingest) ;;
-    tests3) parts=(--workspace --exclude app-api --exclude app-migrate --exclude app-ingest --exclude app-query) ;;
-    tests5) parts=(-p app-query) ;;
+    tests1) parts=(-p app-api -p app-query -p app-jobs -p app-destinations) ;;
+    tests2) parts=(-p app-migrate -p app-ingest) only=(-E 'package(app-ingest) or binary_id(app-migrate::history)') ;;
+    tests3) parts=(--workspace --exclude app-api --exclude app-query --exclude app-jobs --exclude app-destinations
+      --exclude app-migrate --exclude app-ingest --exclude app-flags --exclude app-errors --exclude app-surveys) ;;
+    tests5) parts=(-p app-migrate -p app-flags -p app-errors -p app-surveys) only=(-E 'not binary_id(app-migrate::history)') ;;
   esac
   log=$(mktemp)
   cargo nextest run --locked --no-fail-fast --cargo-quiet --status-level all --final-status-level slow \
-    --success-output never --failure-output final "${parts[@]}" 2>&1 | tee "$log" || code=$?
+    --success-output never --failure-output final "${parts[@]}" "${only[@]}" 2>&1 | tee "$log" || code=$?
   # Each failed one again, alone. The part stays failed: this only says which depend on the load.
+  # Without `only`: a second -E would add to it.
   failed=$(sed -nE 's/^ +(FAIL|TIMEOUT|LEAK-FAIL|SIG[A-Z]+) +\[[^]]*\] +(\([^)]*\) +)?([^ ]+) ([^ ]+)$/\3 \4/p' "$log" | sort -u)
   while read -r id name; do
     if [[ -z $id ]]; then continue; fi
@@ -57,7 +62,8 @@ on_vm() { # job commit
       [[ $job == amd64 || -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]] ||
         docker run --privileged --rm "$(sed -n 's/^BINFMT=//p' tools/dev/provision.sh)" --install arm64 > /dev/null
       PLACES=yes COMMIT=$commit BUILD_MEMORY=14g BUILD_JOBS=8 SMOKE_PORT=22489 tools/release "$job" > "$out/log" 2>&1 || { tail -60 "$out/log"; return 1; }
-      grep -aE '^==>|^image' "$out/log"
+      # With the time at which each of our crates began: what the build waits for.
+      grep -aE '^==>|^image|Compiling app-|Finished .release|^#[0-9]+ DONE [0-9]{2,}' "$out/log"
       # Only with a test. tools/release does not test what cannot run.
       [[ $(docker image inspect -f '{{index .Config.Labels "tested"}}' "analytics:$job-tested") == yes ]]
       [[ $(docker image inspect -f '{{index .Config.Labels "places"}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "analytics:$job") == "yes $commit" ]]
@@ -89,12 +95,21 @@ on_vm() { # job commit
       code=0
       cargo fmt --all --check || code=1
       cargo clippy -q --workspace --all-targets --locked -- -D warnings || code=1
-      pnpm --dir web install --frozen-lockfile --silent
-      bash tools/generate-api --check || code=1
-      cargo test -q --workspace --locked --doc || code=1
       return "$code"
       ;;
-    tests*) server_tests "$job"; return ;;
+    tests*)
+      code=0
+      server_tests "$job" || code=1
+      # Checks of what these parts have compiled anyway. clippy in tests4 compiles nothing that they could use.
+      case $job in
+        tests1)
+          { pnpm --dir web install --frozen-lockfile --silent && ANALYTICS=$target/debug/analytics bash tools/generate-api --check; } ||
+            { echo 'error: the OpenAPI document or its client is out of date, or could not be made'; code=1; }
+          ;;
+        tests3) cargo test -q --workspace --locked --doc || { echo 'error: an example in the documentation fails'; code=1; } ;;
+      esac
+      return "$code"
+      ;;
   esac
   (cd "$out/files" && sha256sum -- *) | tee "$out/files/SHA256SUMS.$job"
   echo 'BEGIN FILES'
@@ -120,7 +135,7 @@ one() { # job commit source
   grep -avE '^([A-Za-z0-9+/=]{100,}|BEGIN FILES|END FILES)$' "$logs/$job.out" > "$logs/$job.log" || true
   cat "$logs/$job.err" >> "$logs/$job.log"
   if ((code)); then echo "FAILED: $job, exit $code"; else echo "ok: $job"; fi
-  if [[ $job == tests* ]]; then grep -E "^ +(Summary|FAIL|TIMEOUT|SIG)|^ALONE|error|other guests" "$logs/$job.log" | sort -u | tail -n 40; else tail -n 25 "$logs/$job.log"; fi
+  if [[ $job == tests* ]]; then grep -avE '^ +PASS ' "$logs/$job.log" | grep -aE "^ +(Summary|FAIL|TIMEOUT|SIG)|^ALONE|error|other guests" | sort -u | tail -n 40; else tail -n 25 "$logs/$job.log"; fi
   return "$code"
 }
 
@@ -139,7 +154,8 @@ case $command in
     trap 'git worktree remove --force "$logs/source"' EXIT
     # Of the commit too, so that nothing else gets into it.
     cmp -s tools/round "$logs/source/tools/round" || { echo "tools/round is another one in $commit" >&2; exit 1; }
-    for job in "${jobs[@]}"; do one "$job" "$commit" "$(cygpath -m "$logs/source")" & pids+=($!); done
+    # A second apart, so that they stand in line for the VMs in this order.
+    for job in "${jobs[@]}"; do one "$job" "$commit" "$(cygpath -m "$logs/source")" & pids+=($!); sleep 1; done
     for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
     echo "logs: $logs"
     MSYS_NO_PATHCONV=1 wsl -d rewrite -e bash -c 'cd "/home/dev/round/$0" && pwd && ls -l && cat SHA256SUMS' "$commit" || true
