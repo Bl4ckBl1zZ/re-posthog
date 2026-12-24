@@ -2207,6 +2207,40 @@ async fn folders_hold_things() {
 }
 
 #[tokio::test]
+async fn folders_have_limits() {
+    let api = Api::start().await;
+    let insight = api.insight("Sign-ups").await;
+    let item = json!([{"type": "insight", "ref": insight["short_id"]}]);
+    let long = "a".repeat(199);
+    // Several names that are fine alone, but not together.
+    let deep = [long.as_str(); 6].join("/");
+    let body = json!({"items": item, "folder": deep});
+    assert_eq!(api.call("POST", "folders/move/", body).await.0, 400);
+    let inside = format!("Old/{}", [long.as_str(); 4].join("/"));
+    api.ok("POST", "folders/", json!({"path": inside})).await;
+    let to = [long.as_str(); 2].join("/");
+    let rename = json!({"path": "Old", "to": to});
+    assert_eq!(api.call("PATCH", "folders/", rename).await.0, 400);
+
+    // Moving things makes no more folders than there may be, but still uses those there are.
+    sqlx::query(
+        "INSERT INTO folders (project_id, path)
+         SELECT $1, 'Folder ' || number FROM generate_series(1, 5000) number",
+    )
+    .bind(api.team.project_id)
+    .execute(&api.context.postgres)
+    .await
+    .unwrap();
+    let body = json!({"items": item, "folder": "One more"});
+    assert_eq!(api.call("POST", "folders/move/", body).await.0, 400);
+    let body = json!({"type": "insight", "ref": insight["short_id"], "folder": "One more"});
+    assert_eq!(api.call("POST", "folders/shortcuts/", body).await.0, 400);
+    let body = json!({"items": item, "folder": "Folder 7"});
+    let moved = api.ok("POST", "folders/move/", body).await;
+    assert_eq!(moved["moved"][0]["from"], "Unfiled/Insights", "the refused move did nothing");
+}
+
+#[tokio::test]
 async fn the_search_has_filters() {
     let api = Api::start().await;
     api.insight("Weekly revenue").await;
