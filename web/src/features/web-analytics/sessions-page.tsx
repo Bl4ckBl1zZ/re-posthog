@@ -27,8 +27,8 @@ export function SessionsPage() {
     { id: 'entry', header: 'Entry page', belowOnPhone: true, cell: ({ entry }) => <span className="wrap-anywhere">{shorten(entry)}</span> },
     { id: 'exit', header: 'Exit page', belowOnPhone: true, cell: ({ exit }) => <span className="wrap-anywhere">{shorten(exit)}</span> },
     { id: 'channel', header: 'Channel', belowOnPhone: true, cell: ({ channel }) => channel ?? NOT_SET },
-    { id: 'pages', header: 'Pages', align: 'right', cell: ({ pages }) => formatNumber(pages) },
-    { id: 'duration', header: 'Duration', align: 'right', cell: ({ duration }) => formatDuration(duration) },
+    { id: 'pages', header: 'Pages', belowOnPhone: true, align: 'right', cell: ({ pages }) => formatNumber(pages) },
+    { id: 'duration', header: 'Duration', belowOnPhone: true, align: 'right', cell: ({ duration }) => formatDuration(duration) },
     { id: 'bounce', header: 'Bounced', belowOnPhone: true, cell: ({ isBounce }) => (isBounce ? 'Yes' : 'No') },
     { id: 'recording', header: 'Recording', hideHeader: true, align: 'right', cell: ({ id, start }) => <RecordingButton sessionId={id} at={start} /> },
   ]
