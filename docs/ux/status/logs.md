@@ -34,7 +34,7 @@ Branch `ux/logs`. **Nothing here was compiled, type-checked or tested**, neither
 | 26 | Nothing found | done | Longer time, link to the drop rules |
 | 27 | Tabs in the details | done | Details, Raw, Related errors with number (within 12 hours) |
 | 28 | Link to one log | done | Found by its id and time, wherever the list is |
-| 29 | Alerts on logs | partly | List, four steps, trial, "x of y", pause, quiet hours, snooze, page with form and history. No message when an alert ends: `crates/alerts` has none |
+| 29 | Alerts on logs | partly | List, four steps, trial, a button that takes the filters of the viewer, "x of y", pause, quiet hours, snooze, page with form and history. No message when an alert ends: `crates/alerts` has none |
 | 30 | SQL inside Logs | done | Tab with an editor; "Open the SQL editor" for the rest |
 | 31 | Drop rules | done | Page for each, volume preview, order by dragging or arrow keys, number of the last 24 hours |
 | 32 | Metrics from logs | not | A product of its own (known) |

@@ -214,6 +214,15 @@ test('makes an alert in four steps', async () => {
   expect(await within(await screen.findByRole('table', { name: 'Alerts on logs' })).findByText('Many errors')).toBeTruthy()
 })
 
+test('an alert from the viewer takes its filters', async () => {
+  const { user } = renderApp('/project/1/logs?services=["payments"]&levels=["warn"]')
+  await table()
+  await user.click(screen.getByRole('button', { name: 'New alert with these filters' }))
+  const dialog = await screen.findByRole('dialog', { name: 'New alert' })
+  expect(within(dialog).getByText('payments')).toBeTruthy()
+  expect(within(dialog).getByText('warn')).toBeTruthy()
+})
+
 test('makes, moves, stops and deletes a drop rule', async () => {
   const first: SamplingRule = {
     id: 'old',

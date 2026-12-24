@@ -62,7 +62,8 @@ export function toDraft(alert: Alert | null, filter: Partial<LogsFilter>, me: st
   const quiet = alert?.schedule_restriction?.blocked_windows[0]
   return {
     name: alert?.name ?? '',
-    levels: from.severityLevels ?? (alert ? [] : ['error', 'fatal']),
+    // Those of the list stay as they are, also if it shows all levels.
+    levels: from.severityLevels ?? (alert || Object.keys(filter).length > 0 ? [] : ['error', 'fatal']),
     services: from.serviceNames ?? [],
     filters: from.filterGroup ?? [],
     search: from.searchTerm ?? '',
