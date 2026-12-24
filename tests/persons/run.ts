@@ -97,6 +97,11 @@ try {
   };
 
   const measured: Record<string, { times: number[]; note: string }> = {};
+  /** Each time of slow ones, for after the table. */
+  const slow: string[] = [];
+  const saySlow = () => {
+    if (slow.length) say(`\n${slow.splice(0).join("\n")}`);
+  };
   /** `check` says what is wrong with an answer. */
   const measure = async (name: string, times: number, make: (round: number) => Promise<Answer>, check?: (body: any) => string | undefined) => {
     // `--only group:` measures just the pages with that in their name.
@@ -118,7 +123,7 @@ try {
     const [median, most] = [sorted[Math.floor(sorted.length / 2)], sorted.at(-1) ?? 0];
     say(`| ${name} | ${median.toFixed(0)} | ${most.toFixed(0)} | ${stolenSince(before)} | ${entry.note} |`);
     // One slow of many is a wait, all of them slow can be the machine.
-    if (most > MOST_MS / 2) say(`  ${name}, each in ms: ${entry.times.map((ms) => ms.toFixed(0)).join(", ")}`);
+    if (most > MOST_MS / 2) slow.push(`- ${name}, each in ms: ${entry.times.map((ms) => ms.toFixed(0)).join(", ")}`);
     if (entry.note) problems.push(`${name}: ${entry.note}`);
     if (most > MOST_MS) problems.push(`${name} took ${most.toFixed(0)} ms`);
   };
@@ -210,6 +215,7 @@ try {
   await sleep(10_000);
   say(`\n## Pages, with ${RATE} events a second\n`);
   await pages(8);
+  saySlow();
   if (!only) for (const name of ["person: events", "person: events of all time"]) if (!rowsOfPersons[name]) problems.push(`${name}: no rows for any person`);
 
   if (!only) {
@@ -235,13 +241,15 @@ try {
       return deleting(persons, () => call("POST", "/persons/bulk_delete/", { distinct_ids, delete_events: true }));
     });
 
+    [afterDeletes, sentBefore] = [Date.now(), traffic.sent];
+    const asked = afterDeletes;
     const stolen = stolenSince(changing);
-    say(`\nDuring the changes, other guests of the host took ${stolen} % of the CPU time. ${stolen < 5 ? "The times can be trusted" : "The times CANNOT be compared with those of other runs"}.`);
+    saySlow();
+    say(`\nDuring the changes, other guests of the host took ${stolen} % of the CPU time. ${stolen < 5 ? "That does not explain slow times; a slow disk is not measured here" : "The times CANNOT be compared with those of other runs"}.`);
     const waits = (await stack.logs("app", 5000)).replace(/\x1b\[[0-9;]*m/g, "").split("\n").filter((line) => line.includes("slow statement") && Date.parse(line.split(" ")[0]) >= changesBegan)
       .map((line) => ({ at: line.slice(11, 23), seconds: Number(/elapsed_secs=([\d.]+)/.exec(line)?.[1] ?? 0), what: /summary="([^"]*)"/.exec(line)?.[1] }))
       .sort((a, b) => b.seconds - a.seconds);
     say(`Statements of the app over 1 s meanwhile: ${waits.length}. The slowest: ${waits.slice(0, 6).map((one) => `${one.at} ${one.seconds.toFixed(1)} s ${one.what}`).join("; ") || "none"}.`);
-    [afterDeletes, sentBefore] = [Date.now(), traffic.sent];
     say("\n## Jobs, with the same events\n");
     const job = async (kind: string, minutes: number) => {
       const from = Date.now();
@@ -256,7 +264,6 @@ try {
       const [, failures, error] = (await state()).trim().split("|");
       if (failures !== "0") problems.push(`${kind} was tried again: ${error}`);
     };
-    const asked = Date.now();
     const took = () => ((Date.now() - asked) / 1000).toFixed(0);
     // Slow is a finding, but stuck or lost would be worse: so it goes on to the real end.
     const isDone = await done("persons.delete_events", 10).then(() => true, async (error) => {
