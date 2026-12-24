@@ -400,26 +400,17 @@ async fn many_events_of_a_large_person_take_little_room() {
         .await;
 }
 
-/// As failed logins that all have one distinct id: 120 events a second beside a few others, with
-/// the times of a real server.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_stream_of_events_of_one_person_holds_nobody_up() {
-    let world = world(|_| {}).await;
-    let context = world.context.clone();
-    let consumer = tokio::spawn(async move {
-        let mut consumer = Consumer::open(context, Options::default()).await;
-        consumer.run().await;
-    });
+/// Sends `each` events of one person every tenth of a second, `parts` times. Beside them another
+/// project has one event a second. Returns how long each of these waited, once all are stored.
+async fn send_stream(world: &World, parts: u32, each: u32) -> Vec<Duration> {
     let person = json!({"$set": {"text": "x".repeat(20_000)}});
     append(
         &*world.context.log,
         &[event(&world.team, "start", "login", 0, &person)],
     )
     .await;
-    // Twelve seconds, so more than two batches.
-    let (parts, each) = (120_u32, 12_u32);
-    let mut sent = vec![];
-    let mut waited = vec![];
+    let mut sent: Vec<Instant> = vec![];
+    let mut waited: Vec<Duration> = vec![];
     let mut ticks = tokio::time::interval(Duration::from_millis(100));
     for part in 0..parts {
         ticks.tick().await;
@@ -441,19 +432,17 @@ async fn a_stream_of_events_of_one_person_holds_nobody_up() {
         append(&*world.context.log, &events).await;
         if part % 5 == 0 {
             let count = stored(&world.context, &world.other).await.len();
-            waited.extend(sent[waited.len()..count].iter().map(Instant::elapsed));
+            let new = &sent[waited.len()..count];
+            waited.extend(new.iter().map(Instant::elapsed));
         }
     }
     while waited.len() < sent.len() {
         assert!(sent[waited.len()].elapsed() < Duration::from_secs(30));
         tokio::time::sleep(Duration::from_millis(100)).await;
         let count = stored(&world.context, &world.other).await.len();
-        waited.extend(sent[waited.len()..count].iter().map(Instant::elapsed));
+        let new = &sent[waited.len()..count];
+        waited.extend(new.iter().map(Instant::elapsed));
     }
-    let longest = waited.iter().max().unwrap();
-    println!("the others waited at most {longest:?}");
-    // A batch begins every five seconds.
-    assert!(*longest < Duration::from_secs(12), "{waited:?}");
     tokio::time::timeout(Duration::from_secs(20), async {
         while !is_drained(&*world.context.log).await {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -461,7 +450,25 @@ async fn a_stream_of_events_of_one_person_holds_nobody_up() {
     })
     .await
     .unwrap();
-    consumer.abort();
+    waited
+}
+
+/// As failed logins that all have one distinct id: 120 events a second beside a few others, with
+/// the times of a real server.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_of_events_of_one_person_holds_nobody_up() {
+    let world = world(|_| {}).await;
+    // Twelve seconds, so more than two batches.
+    let (parts, each) = (120, 12);
+    let mut consumer = Consumer::open(world.context.clone(), Options::default()).await;
+    let waited = tokio::select! {
+        () = consumer.run() => panic!("the consumer goes on for ever"),
+        waited = send_stream(&world, parts, each) => waited,
+    };
+    let longest = waited.iter().max().unwrap();
+    println!("the others waited at most {longest:?}");
+    // A batch begins every five seconds.
+    assert!(*longest < Duration::from_secs(12), "{waited:?}");
     let rows = stored(&world.context, &world.team).await;
     assert_eq!(rows.len() as u32, parts * each + 1);
     for (n, row) in rows.iter().enumerate().skip(1) {
