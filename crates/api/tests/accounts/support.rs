@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use app_api::accounts::Accounts;
 use app_api::accounts::clock::Clock;
-use app_api::accounts::mail::{Mail, MailError, Mailer};
+use app_api::accounts::mail::{Mail, MailError, Mailer, SmtpMailer};
 use app_core::context::Context;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
@@ -78,13 +78,16 @@ impl TestClock {
     }
 }
 
-/// Keeps mails in memory.
+/// Keeps mails in memory. Those to an address that begins with `broken-` fail.
 #[derive(Default)]
 pub struct LogMailer(pub Mutex<Vec<Mail>>);
 
 #[async_trait::async_trait]
 impl Mailer for LogMailer {
     async fn send(&self, mail: Mail) -> Result<(), MailError> {
+        if mail.to.starts_with("broken-") {
+            return SmtpMailer::new("", "").map(drop);
+        }
         self.0.lock().unwrap().push(mail);
         Ok(())
     }
