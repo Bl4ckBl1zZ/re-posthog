@@ -318,18 +318,25 @@ async fn a_day_later_nothing_is_left_of_a_project_and_all_of_the_one_beside_it()
         let done = job.unwrap().run(&server.context, Value::Null, stop).await;
         done.unwrap();
     };
-    let theirs = rows(server, beside, neighbours[0]).await;
+    // Without the marks of sessions: a server of another test takes away those of all projects
+    // when it has made the sessions again.
+    let lasting = async |project, team| {
+        let mut rows = rows(server, project, team).await;
+        assert!(rows.remove("ClickHouse sessions_changed").is_some());
+        rows
+    };
+    let theirs = lasting(beside, neighbours[0]).await;
     let filled = theirs
         .iter()
         .filter(|(table, _)| table.contains("ClickHouse"));
     assert!(filled.clone().count() > 5 && filled.clone().all(|(_, any)| *any == 1));
 
-    let mine = rows(server, world.project, world.teams[0]).await;
+    let mine = lasting(world.project, world.teams[0]).await;
     world
         .delete(&format!("/api/projects/{}/", world.project))
         .await;
     job().await;
-    let kept = rows(server, world.project, world.teams[0]).await;
+    let kept = lasting(world.project, world.teams[0]).await;
     for (table, count) in &mine {
         assert!(kept[table] >= *count, "{table} was emptied before its time");
     }
@@ -353,7 +360,7 @@ async fn a_day_later_nothing_is_left_of_a_project_and_all_of_the_one_beside_it()
         left.retain(|_, count| *count > 0);
         assert_eq!(left, BTreeMap::new());
     }
-    assert_eq!(rows(server, beside, neighbours[0]).await, theirs);
+    assert_eq!(lasting(beside, neighbours[0]).await, theirs);
     server
         .get(cookie, &format!("/api/environments/{}/", neighbours[0]))
         .await
