@@ -1,0 +1,394 @@
+//! Addresses of PostHog that this server has under another name or in another form, for its
+//! MCP server and for other programs that were written for it. See `docs/compat/mcp.md`.
+//!
+//! Each of them asks our own endpoints with the headers of the caller, so rights are
+//! checked there and nowhere else. They only step in where no endpoint answers: once a real
+//! one is there, it counts.
+
+use app_ai::mcp::missing;
+use app_core::context::Context;
+use axum::body::{Body, Bytes, HttpBody};
+use axum::extract::{Request, State};
+use axum::http::{Extensions, HeaderMap, Method, StatusCode, header};
+use axum::middleware::{Next, from_fn_with_state};
+use axum::response::{IntoResponse, Response};
+use axum::{Json, Router};
+use http_body_util::BodyExt as _;
+use serde_json::{Map, Value, json};
+use tower::{Layer as _, ServiceExt as _};
+
+use crate::accounts::body_limit;
+
+mod destinations;
+mod errors;
+mod flags;
+mod other;
+mod query;
+#[cfg(test)]
+mod tests;
+
+const MAX_BODY: usize = 4 * 1024 * 1024;
+/// Of a list that is read as a whole, at a time and in all.
+const PAGE: usize = 500;
+const MOST: usize = 10_000;
+
+/// The answer, or one that an endpoint of ours gave instead.
+type Answer = Result<Value, Box<Response>>;
+
+#[derive(Clone)]
+struct Shared {
+    /// Our own endpoints.
+    modules: Router,
+    /// Only a few translations look into the database themselves.
+    context: Option<Context>,
+}
+
+/// Puts the translations around `router`. `modules` has the endpoints that they ask.
+pub(crate) fn with(router: Router, modules: Router, context: Option<Context>) -> Router {
+    let shared = Shared { modules, context };
+    Router::new().fallback_service(from_fn_with_state(shared, answer).layer(router))
+}
+
+/// A request to one of the addresses, with what the translations need of it.
+struct Asked {
+    modules: Router,
+    context: Option<Context>,
+    headers: HeaderMap,
+    extensions: Extensions,
+    method: Method,
+    query: Vec<(String, String)>,
+    /// The body as JSON, or null.
+    body: Value,
+}
+
+async fn answer(State(shared): State<Shared>, request: Request, next: Next) -> Response {
+    let path = request.uri().path().to_owned();
+    let Some(place) = Place::new(&path) else {
+        return next.run(request).await;
+    };
+    let is_known = plan(request.method(), &place).is_some();
+    let product = place.product();
+    if !is_known && product.is_none() {
+        return next.run(request).await;
+    }
+    let (head, body) = request.into_parts();
+    let limit = match HttpBody::is_end_stream(&body) {
+        true => 0,
+        false => body_limit(&head.extensions, &head.headers, MAX_BODY).await,
+    };
+    let Ok(body) = axum::body::to_bytes(body, limit).await else {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    };
+    let again = Request::from_parts(head.clone(), Body::from(body.clone()));
+    let first = next.run(again).await;
+    let is_missing = [StatusCode::NOT_FOUND, StatusCode::METHOD_NOT_ALLOWED];
+    if !is_missing.contains(&first.status()) {
+        return first;
+    }
+    let query = axum::extract::Query::<Vec<(String, String)>>::try_from_uri(&head.uri);
+    let asked = Asked {
+        modules: shared.modules,
+        context: shared.context,
+        headers: head.headers,
+        extensions: head.extensions,
+        method: head.method,
+        query: query.map(|query| query.0).unwrap_or_default(),
+        body: read(&body),
+    };
+    let Some(plan) = plan(&asked.method, &place) else {
+        return match product {
+            Some(product) => not_here(&asked, product).await,
+            None => first,
+        };
+    };
+    match asked.run(plan).await {
+        Ok(answer) => Json(answer).into_response(),
+        Err(response) => *response,
+    }
+}
+
+fn read(body: &Bytes) -> Value {
+    serde_json::from_slice(body).unwrap_or_default()
+}
+
+/// Strangers learn nothing, not even this.
+async fn not_here(asked: &Asked, product: &str) -> Response {
+    if let Err(refused) = asked.get("/api/users/@me/").await
+        && refused.status() == StatusCode::UNAUTHORIZED
+    {
+        return *refused;
+    }
+    let detail = format!("This server does not have {product}.");
+    *refuse(StatusCode::NOT_FOUND, "product_not_available", &detail)
+}
+
+fn refuse(status: StatusCode, code: &str, detail: &str) -> Box<Response> {
+    let body = json!({"type": "invalid_request", "code": code, "detail": detail, "attr": null});
+    Box::new((status, Json(body)).into_response())
+}
+
+fn invalid(attr: &str, detail: &str) -> Box<Response> {
+    let body = json!({"type": "validation_error", "code": "invalid_input", "detail": detail,
+        "attr": attr});
+    Box::new((StatusCode::BAD_REQUEST, Json(body)).into_response())
+}
+
+fn not_found() -> Box<Response> {
+    refuse(StatusCode::NOT_FOUND, "not_found", "Not found.")
+}
+
+/// Where an address points: into a project or an organisation, and then further.
+#[derive(Debug, PartialEq)]
+struct Place<'a> {
+    owner: Owner<'a>,
+    rest: Vec<&'a str>,
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Owner<'a> {
+    Project(&'a str),
+    Organization(&'a str),
+}
+
+impl<'a> Place<'a> {
+    fn new(path: &'a str) -> Option<Self> {
+        let mut parts = path.strip_prefix("/api/")?.trim_end_matches('/').split('/');
+        let (kind, id) = (parts.next()?, parts.next()?);
+        let owner = match kind {
+            "projects" | "environments" => Owner::Project(id),
+            "organizations" => Owner::Organization(id),
+            _ => return None,
+        };
+        let rest: Vec<_> = parts.collect();
+        // A part that is empty or only dots would be another address for our own router.
+        let is_odd = rest.iter().any(|part| part.trim_matches('.').is_empty());
+        (!rest.is_empty() && !is_odd).then_some(Self { owner, rest })
+    }
+
+    fn product(&self) -> Option<&'static str> {
+        match self.rest.as_slice() {
+            ["mcp_tools", "docs_search"] => Some("a search in PostHog's documentation"),
+            [first, ..] => missing::path(first),
+            [] => None,
+        }
+    }
+}
+
+/// What answers an address.
+#[derive(Debug, PartialEq)]
+enum Plan {
+    Flags(String, flags::Plan),
+    Errors(String, errors::Plan),
+    Destinations(String, destinations::Plan),
+    Query(String, query::Plan),
+    Other(String, other::Plan),
+    Organization(String, other::Shared),
+}
+
+fn plan(method: &Method, place: &Place) -> Option<Plan> {
+    let rest = place.rest.as_slice();
+    match place.owner {
+        Owner::Organization(id) => {
+            other::shared(method, rest).map(|plan| Plan::Organization(id.into(), plan))
+        }
+        Owner::Project(id) => {
+            let own = || id.to_owned();
+            let found = flags::plan(method, rest).map(|plan| Plan::Flags(own(), plan));
+            let found = found
+                .or_else(|| errors::plan(method, rest).map(|plan| Plan::Errors(own(), plan)))
+                .or_else(|| {
+                    destinations::plan(method, rest).map(|plan| Plan::Destinations(own(), plan))
+                });
+            found
+                .or_else(|| query::plan(method, rest).map(|plan| Plan::Query(own(), plan)))
+                .or_else(|| other::plan(method, rest).map(|plan| Plan::Other(own(), plan)))
+        }
+    }
+}
+
+/// Whether a translation answers this address.
+#[cfg(test)]
+fn knows(method: &str, path: &str) -> bool {
+    let method = Method::from_bytes(method.as_bytes()).unwrap_or_default();
+    Place::new(path).is_some_and(|place| plan(&method, &place).is_some())
+}
+
+impl Asked {
+    async fn run(&self, plan: Plan) -> Answer {
+        match plan {
+            Plan::Flags(team, plan) => flags::run(self, &team, plan).await,
+            Plan::Errors(team, plan) => errors::run(self, &team, plan).await,
+            Plan::Destinations(team, plan) => destinations::run(self, &team, plan).await,
+            Plan::Query(team, plan) => query::run(self, &team, plan).await,
+            Plan::Other(team, plan) => other::run(self, &team, plan).await,
+            Plan::Organization(id, plan) => other::run_shared(self, &id, plan).await,
+        }
+    }
+
+    /// A value from the address.
+    fn given(&self, name: &str) -> Option<&str> {
+        let mut all = self.query.iter();
+        let found = all.find(|(key, _)| key == name)?;
+        Some(found.1.as_str()).filter(|value| !value.is_empty())
+    }
+
+    fn number(&self, name: &str, usual: usize) -> usize {
+        let given = self.given(name).and_then(|value| value.parse().ok());
+        given.unwrap_or(usual)
+    }
+
+    /// The query of the address again, for the one that is asked instead.
+    fn again(&self, path: &str) -> String {
+        let pairs = self.query.iter();
+        let pairs = pairs.map(|(name, value)| format!("{}={}", encoded(name), encoded(value)));
+        match pairs.collect::<Vec<_>>() {
+            pairs if pairs.is_empty() => path.to_owned(),
+            pairs => format!("{path}?{}", pairs.join("&")),
+        }
+    }
+
+    async fn get(&self, path: &str) -> Answer {
+        self.ask(Method::GET, path, None).await
+    }
+
+    /// All rows of a list that comes in pages.
+    async fn all(&self, path: &str) -> Result<Vec<Value>, Box<Response>> {
+        let mut all = Vec::new();
+        loop {
+            let answer = self
+                .get(&format!("{path}?limit={PAGE}&offset={}", all.len()))
+                .await?;
+            let more = rows(answer);
+            let is_last = more.len() < PAGE;
+            all.extend(more);
+            if is_last || all.len() >= MOST {
+                return Ok(all);
+            }
+        }
+    }
+
+    async fn post(&self, path: &str, body: Value) -> Answer {
+        self.ask(Method::POST, path, Some(body)).await
+    }
+
+    async fn patch(&self, path: &str, body: Value) -> Answer {
+        self.ask(Method::PATCH, path, Some(body)).await
+    }
+
+    /// Asks one of our endpoints as the caller. Some have a `/` at the end and some have none.
+    async fn ask(&self, method: Method, path: &str, body: Option<Value>) -> Answer {
+        let first = self.once(&method, path, body.as_ref()).await?;
+        let is_missing = [StatusCode::NOT_FOUND, StatusCode::METHOD_NOT_ALLOWED];
+        // Endpoints say something about what they do not find, the router does not.
+        let is_no_endpoint = is_missing.contains(&first.0) && first.1.is_empty();
+        let (status, bytes) = match is_no_endpoint {
+            true => {
+                self.once(&method, &other_slash(path), body.as_ref())
+                    .await?
+            }
+            false => first,
+        };
+        if status.is_success() {
+            return Ok(read(&bytes));
+        }
+        if bytes.is_empty() {
+            return Err(not_found());
+        }
+        let kind = [(header::CONTENT_TYPE, "application/json")];
+        Err(Box::new((status, kind, bytes).into_response()))
+    }
+
+    async fn once(
+        &self,
+        method: &Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<(StatusCode, Bytes), Box<Response>> {
+        let mut request = Request::builder().method(method).uri(path);
+        if let Some(headers) = request.headers_mut() {
+            *headers = self.headers.clone();
+            for name in [
+                header::CONTENT_LENGTH,
+                header::TRANSFER_ENCODING,
+                header::CONTENT_TYPE,
+            ] {
+                headers.remove(name);
+            }
+            if body.is_some() {
+                let json = header::HeaderValue::from_static("application/json");
+                headers.insert(header::CONTENT_TYPE, json);
+            }
+        }
+        let body = body.map_or_else(Body::empty, |body| Body::from(body.to_string()));
+        let Ok(mut request) = request.body(body) else {
+            return Err(not_found());
+        };
+        *request.extensions_mut() = self.extensions.clone();
+        let Ok(response) = self.modules.clone().oneshot(request).await;
+        let status = response.status();
+        match response.into_body().collect().await {
+            Ok(body) => Ok((status, body.to_bytes())),
+            Err(_) => {
+                let detail = "The answer broke off.";
+                Err(refuse(StatusCode::BAD_GATEWAY, "error", detail))
+            }
+        }
+    }
+}
+
+fn other_slash(path: &str) -> String {
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let path = match path.strip_suffix('/') {
+        Some(path) => path.to_owned(),
+        None => format!("{path}/"),
+    };
+    match query {
+        "" => path,
+        query => format!("{path}?{query}"),
+    }
+}
+
+/// Only one part of a path, or one value.
+fn encoded(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        match byte.is_ascii_alphanumeric() || b"-_~".contains(&byte) {
+            true => out.push(byte.into()),
+            false => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// A list in the form that PostHog gives them.
+fn page(results: Vec<Value>) -> Value {
+    json!({"count": results.len(), "next": null, "previous": null, "results": results})
+}
+
+/// A part of a list, with how many there are in all.
+fn part(results: Vec<Value>, offset: usize, limit: usize) -> Value {
+    let count = results.len();
+    let results: Vec<_> = results.into_iter().skip(offset).take(limit).collect();
+    json!({"count": count, "next": null, "previous": null, "results": results})
+}
+
+/// The rows of an answer that is a list, or has one in `results`.
+fn rows(mut answer: Value) -> Vec<Value> {
+    let list = match answer.is_array() {
+        true => answer.take(),
+        false => answer["results"].take(),
+    };
+    match list {
+        Value::Array(rows) => rows,
+        _ => vec![],
+    }
+}
+
+/// Only these fields, if they are there.
+fn only(value: &Value, names: &[&str]) -> Map<String, Value> {
+    let fields = names.iter().filter_map(|name| {
+        let field = value.get(*name)?;
+        Some(((*name).to_owned(), field.clone()))
+    });
+    fields.collect()
+}

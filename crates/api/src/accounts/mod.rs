@@ -220,6 +220,11 @@ fn origin(site: &str) -> Option<String> {
     }
 }
 
+/// The address of this server without a path at the end, as the metadata for apps has it.
+pub(crate) fn site(public_url: &str) -> String {
+    origin(public_url).unwrap_or_else(|| public_url.trim_end_matches('/').to_owned())
+}
+
 /// Adds the path without its last slash as well, for tools that leave it out.
 /// The description only has the form with the slash.
 fn add(

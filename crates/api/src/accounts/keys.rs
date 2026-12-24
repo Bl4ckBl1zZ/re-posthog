@@ -29,14 +29,16 @@ const MAX_LIST: usize = 100;
 
 /// PostHog's names. Those of features that we do not have are left out, so that
 /// nobody makes a key that seems to do more than it does.
-pub const SCOPE_OBJECTS: [&str; 34] = [
+pub const SCOPE_OBJECTS: [&str; 38] = [
     "action",
     "activity_log",
+    "alert",
     "annotation",
     "batch_export",
     "cohort",
     "comment",
     "dashboard",
+    "dashboard_template",
     "early_access_feature",
     "error_tracking",
     "event_definition",
@@ -48,6 +50,7 @@ pub const SCOPE_OBJECTS: [&str; 34] = [
     "hog_function",
     "ingestion_warning",
     "insight",
+    "insight_variable",
     "llm_analytics",
     "llm_prompt",
     "logs",
@@ -61,6 +64,7 @@ pub const SCOPE_OBJECTS: [&str; 34] = [
     "session_recording",
     "session_recording_playlist",
     "sharing_configuration",
+    "subscription",
     "survey",
     "tracing",
     "user",

@@ -9,6 +9,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 pub mod accounts;
 mod addresses;
+mod compat;
 pub mod connections;
 pub mod disk;
 mod instance;
@@ -84,10 +85,14 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
 /// The whole server. Without a context it only has the health check and the web app.
 pub fn router(context: Option<Context>) -> Router {
     let auth = context.as_ref().map(|context| context.auth.clone());
-    let router = plain_router(context);
-    match auth {
-        Some(auth) => addresses::with_own_team(router, auth),
-        None => router,
+    let router = plain_router(context.clone());
+    match (auth, context) {
+        (Some(auth), Some(context)) => {
+            let modules = modules().split_for_parts().0.with_state(context.clone());
+            let router = compat::with(router, modules, Some(context));
+            addresses::with_own_team(router, auth)
+        }
+        _ => router,
     }
 }
 
@@ -96,8 +101,14 @@ pub fn router(context: Option<Context>) -> Router {
 pub fn plain_router(context: Option<Context>) -> Router {
     let mut router = base().split_for_parts().0.fallback(web::serve);
     if let Some(context) = context {
-        let modules = modules().split_for_parts().0.with_state(context);
-        let mcp = app_ai::mcp::router(modules.clone());
+        let setup = app_ai::mcp::Setup {
+            doc: serde_json::to_value(openapi()).unwrap_or_default(),
+            secrets: context.secrets.clone(),
+            site: accounts::site(&context.config.public_url),
+        };
+        let modules = modules().split_for_parts().0.with_state(context.clone());
+        let tools = compat::with(modules.clone(), modules.clone(), Some(context));
+        let mcp = app_ai::mcp::router(tools, setup);
         router = router.fallback_service(addresses::others(modules.clone()));
         router = router.merge(modules).merge(mcp);
     }
