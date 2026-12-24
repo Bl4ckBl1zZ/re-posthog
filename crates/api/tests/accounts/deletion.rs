@@ -221,9 +221,17 @@ async fn fill(server: &Server, project: i64, team: i64) {
     for table in tables(server).await {
         // Else the rows are long expired, and a server that another test runs at the same
         // time removes them.
-        let insert = match expiring.iter().any(|row| row["table"] == table) {
-            true => format!("(team_id, expires_at) SELECT {team}, now() + INTERVAL 9 DAY"),
-            false => format!("(team_id) VALUES ({team})"),
+        let insert = match table.as_str() {
+            // ClickHouse makes the session of this event itself. One without an event is removed
+            // when a server of another test makes the marked ones again.
+            "events" => format!("(team_id, session_id) VALUES ({team}, 's')"),
+            "sessions" => continue,
+            // Not the day of that event, so that its session stays.
+            "sessions_changed" => format!("(team_id, day) VALUES ({team}, '2000-01-01')"),
+            _ if expiring.iter().any(|row| row["table"] == table) => {
+                format!("(team_id, expires_at) SELECT {team}, now() + INTERVAL 9 DAY")
+            }
+            _ => format!("(team_id) VALUES ({team})"),
         };
         let insert = clickhouse.statement(format!("INSERT INTO `{table}` {insert}"));
         insert.execute().await.unwrap();
