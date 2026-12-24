@@ -3,22 +3,14 @@ import { cell, type TableData } from './core/csv'
 import { formatTicks, formatValue } from './core/format'
 import { useHidden, type Hidden } from './core/hooks'
 import { textWidth, truncate } from './core/measure'
-import { linearScale, logScale } from './core/scale'
-import { colorOf, PREVIOUS_ALPHA } from './core/slots'
+import { linearScale } from './core/scale'
+import { PREVIOUS_ALPHA } from './core/slots'
 import { queryKey, seriesKey, seriesNames } from './series/trends'
-import type { AxisLook, ChartProps, LegendProps, TrendPoint, TrendResult, ValueFormat, ValueTextLook } from './types'
+import type { ChartProps, LegendProps, TrendPoint, TrendResult, ValueFormat } from './types'
 import { Frame } from './ui/Frame'
 import { Legend } from './ui/Legend'
 import { MarkPlot, type Mark } from './ui/Plot'
 import { slotFill, Textures } from './ui/Swatch'
-
-/** The two axes of horizontal bars. */
-export interface FlatAxes {
-  /** The one at the bottom, with the numbers. It always starts at zero. */
-  values: Omit<AxisLook, 'range'> & { border?: boolean | undefined }
-  /** The one at the left. */
-  names: { name?: string | undefined; labels?: boolean | undefined; border?: boolean | undefined }
-}
 
 export interface BarChartProps extends ChartProps, LegendProps {
   /** One bar per result, from `aggregated_value`, or `count` without it. */
@@ -26,13 +18,8 @@ export interface BarChartProps extends ChartProps, LegendProps {
   /** Default horizontal, which has room for long names. */
   orientation?: 'horizontal' | 'vertical'
   format?: ValueFormat
-  /** For horizontal bars, which have none otherwise. The bars then fill the height. */
-  axes?: FlatAxes | undefined
-  /** The part between bars that stays empty, from 0 to 1. Only with `axes`. */
-  barGap?: number | undefined
   /** Writes the values at the bars, for results that do not say so themselves. Default true. */
   showValues?: boolean
-  valueLook?: ValueTextLook | undefined
   onPointClick?: (point: TrendPoint) => void
 }
 
@@ -43,7 +30,7 @@ export const totalOf = ({ aggregated_value, count }: TrendResult): number | null
   aggregated_value === undefined ? count : aggregated_value
 
 /** Ranked values. Bars of one query share a colour, since their names tell them apart. */
-export function BarChart({ results, orientation = 'horizontal', format, axes, barGap = 0.2, showValues = true, valueLook, onPointClick, ...props }: BarChartProps) {
+export function BarChart({ results, orientation = 'horizontal', format, showValues = true, onPointClick, ...props }: BarChartProps) {
   const { locale } = props
   const id = useId()
   const { labels, queries } = useMemo(() => {
@@ -96,7 +83,6 @@ export function BarChart({ results, orientation = 'horizontal', format, axes, ba
   const valueOf = (index: number | undefined) => (index === undefined ? null : totalOf(results[index]!))
 
   const hasValue = (index: number | undefined) => (index === undefined ? undefined : results[index]!.look?.showValues) ?? showValues
-  const fillOf = (index: number) => colorOf({ slot: slotOf(results[index]!), color: results[index]!.look?.color })
 
   const seriesOf = (result: TrendResult) => queries.find(([key]) => key === queryKey(result))![1]
 
@@ -164,61 +150,21 @@ export function BarChart({ results, orientation = 'horizontal', format, axes, ba
         let grid: ReactNode = null
         let size: { width: number; height: number }
         if (flat) {
-          const foot = axes ? 24 + (axes.values.name ? 16 : 0) : 0
-          const pitch = axes ? Math.max(bars * 16 + 8, (height - foot) / Math.max(1, visible.length)) : 10 + bars * (THICKNESS - (bars - 1) * 6)
-          const space = axes ? pitch * Math.min(0.9, Math.max(0, barGap)) : 10
-          const names = visible.map(({ any }) => (axes?.names.labels === false ? '' : truncate(labels[any]!, Math.min(260, width * 0.35), measure)))
-          const left = Math.max(0, ...names.map(measure)) + 12 + (axes?.names.name ? 18 : 0)
-          const valueRoom = Math.max(0, ...visible.map(({ index }) => (hasValue(index) ? (measure(text(index)) * (valueLook?.size ?? 12)) / 12 : 0))) + 12
-          const tall = Math.max(visible.length * pitch, 1)
-          size = { width, height: Math.max(tall + foot, height) }
-          const [start, end] = [left + (min < 0 ? valueRoom : 0), Math.max(width - valueRoom, left + 20)]
-          const most = Math.max(1, Math.floor(width / 90))
-          const own = results[0]?.look?.format ?? format
-          const above = values.filter((value) => value > 0)
-          const scale = !axes ? null : axes.values.log ? logScale(Math.min(...above) * 0.999, Math.max(...above), start, end, most) : linearScale(min, max, start, end, most, own)
-          const x = scale ? scale.at : barScale(min, max, start, end)
-          const zero = scale ? scale.base : x(0)
-          if (axes && scale) {
-            const floor = size.height - foot
-            const tickText = formatTicks(scale.ticks, own, locale)
-            grid = (
-              <>
-                {scale.ticks.map((tick, index) => (
-                  <g key={tick}>
-                    {axes.values.grid !== false && <path d={`M${Math.round(x(tick)) + 0.5} 0V${floor}`} stroke="var(--chart-grid)" />}
-                    {axes.values.labels !== false && (
-                      <text className="muted" x={x(tick)} y={floor + 15} textAnchor="middle">
-                        {tickText[index]}
-                      </text>
-                    )}
-                  </g>
-                ))}
-                {axes.values.border !== false && <path d={`M${left} ${Math.round(floor) - 0.5}H${end}`} stroke="var(--chart-axis)" />}
-                {axes.names.border !== false && <path d={`M${Math.round(zero) + 0.5} 0V${floor}`} stroke="var(--chart-axis)" />}
-                {axes.values.name && (
-                  <text className="muted" x={(start + end) / 2} y={size.height - 5} textAnchor="middle">
-                    {axes.values.name}
-                  </text>
-                )}
-                {axes.names.name && (
-                  <text className="muted" transform={`translate(12 ${floor / 2}) rotate(-90)`} textAnchor="middle">
-                    {axes.names.name}
-                  </text>
-                )}
-              </>
-            )
-          }
+          const pitch = 10 + bars * (THICKNESS - (bars - 1) * 6)
+          const names = visible.map(({ any }) => truncate(labels[any]!, Math.min(260, width * 0.35), measure))
+          const left = Math.max(0, ...names.map(measure)) + 12
+          const valueRoom = Math.max(0, ...visible.map(({ index }) => (hasValue(index) ? measure(text(index)) : 0))) + 12
+          size = { width, height: Math.max(visible.length * pitch, 1, height) }
+          const x = barScale(min, max, left + (min < 0 ? valueRoom : 0), Math.max(width - valueRoom, left + 20))
+          const zero = x(0)
           content = visible.map(({ any, index, previous }, row) => {
-            const y = row * pitch + space / 2
-            const thick = (pitch - space) / bars - (bars - 1)
+            const y = row * pitch + 5
+            const thick = (pitch - 10) / bars - (bars - 1)
             ;[index, previous].forEach((i, bar) => {
               const value = valueOf(i)
               if (i === undefined || value === null) return
               const from = zero
               const to = x(value)
-              // A log scale has no place for it.
-              if (Number.isNaN(to)) return
               const top = y + bar * (thick + 2)
               const box = { x: Math.min(from, to), y: top, width: Math.max(1, Math.abs(to - from)), height: thick }
               add(i, bar === 1, { ...box, x: 0, width }, barPath(box, value < 0 ? 'left' : 'right'))
@@ -227,12 +173,10 @@ export function BarChart({ results, orientation = 'horizontal', format, axes, ba
             const value = valueOf(index) ?? 0
             return (
               <g key={any}>
-                <text x={left - 10} y={y + (pitch - space) / 2} textAnchor="end" dominantBaseline="central">
+                <text x={left - 10} y={y + (pitch - 10) / 2} textAnchor="end" dominantBaseline="central">
                   {names[row]}
                 </text>
-                {!hasValue(index) || Number.isNaN(x(value)) ? null : valueLook ? (
-                  <ValueText look={valueLook} text={text(index)} fill={fillOf(any)} from={zero} to={x(value)} y={y + thick / 2} />
-                ) : (
+                {hasValue(index) && (
                   <text
                     className="muted"
                     x={x(value) + (value < 0 ? -6 : 6)}
@@ -327,22 +271,6 @@ export function BarChart({ results, orientation = 'horizontal', format, axes, ba
         )
       }}
     </Frame>
-  )
-}
-
-/** A value at the end of a horizontal bar, or in it. */
-function ValueText({ look, text, fill, from, to, y }: { look: ValueTextLook; text: string; fill: string; from: number; to: number; y: number }) {
-  const { size = 12, rotation = 0, background = false } = look
-  const wide = (measure(text) * size) / 12 + 8
-  const isIn = look.position === 'center' && Math.abs(to - from) >= wide
-  const x = isIn ? (from + to) / 2 : to + (to < from ? -1 : 1) * (wide / 2 + 2)
-  return (
-    <g transform={`translate(${x} ${y}) rotate(${rotation})`}>
-      {background && <rect data-value-box x={-wide / 2} y={-size / 2 - 2} width={wide} height={size + 4} rx={3} fill={look.backgroundColor ?? fill} />}
-      <text textAnchor="middle" dominantBaseline="central" style={{ fontSize: size, fill: look.color ?? (background ? 'var(--color-surface)' : 'var(--color-text)') }}>
-        {text}
-      </text>
-    </g>
   )
 }
 

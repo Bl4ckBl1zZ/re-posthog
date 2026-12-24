@@ -6,15 +6,16 @@ import { EmptyState } from '@/components/states'
 import { LEGEND_PLACES } from '@/features/insights/query'
 import { axisExtras } from '@/features/insights/sql-extras'
 
-import { byName, byRow, type Choice, choose, isNumeric, isTime, type Looks, overTime, parts, type Rows, toLabel, typesOf } from './chart-data'
+import { byName, byRow, type Choice, choose, isNumeric, isTime, type Looks, overTime, parts, type Rows, toLabel, typesOf, writeTime } from './chart-data'
 import { BoxChart } from './charts/BoxChart'
 import { boxesOf, heatColumns, isHeat, metricOf, pointColumns, pointsOf, settingOf } from './charts/data'
+import { FlatBars, type FlatGroup } from './charts/FlatBars'
 import { HeatMap } from './charts/HeatMap'
 import { MetricChart } from './charts/MetricChart'
 import { Notes } from './charts/parts'
 import { ProportionBar } from './charts/ProportionBar'
 import { ScatterChart } from './charts/ScatterChart'
-import { type AxisSettings, type BoxSettings, fitLooks, formatOf, goalsOf, type HeatSettings, isSmooth, legendPlace, type MetricSettings, pieOf, record, type SeriesKind, seriesLook, withUsual } from './looks'
+import { type BoxSettings, fitLooks, formatOf, goalsOf, type HeatSettings, isSmooth, legendPlace, type MetricSettings, pieOf, record, type SeriesKind, seriesLook, withUsual } from './looks'
 import { type Display, fromInsight, isUnknown, looksOf, type StoredLooks } from './node'
 
 type Drawn = Exclude<Display, 'ActionsTable' | 'Auto'>
@@ -102,7 +103,7 @@ export function SqlChart({ data, choice, display, looks, title, timezone, comput
     const format = formatOf(looks.columns[first]?.formatting)
     const { sliceContent, valueDisplay, showTotal } = pieOf(look)
     const inside = sliceContent === 'labels' ? 'names' : sliceContent
-    return <PieChart {...common} inside={inside} showValues={valueDisplay === 'absolute'} total={showTotal} results={parts(data, choice, { ...looks, kind: 'bar' })} donut={display === 'ActionsDonut'} format={format} />
+    return <PieChart {...common} inside={inside} showValues={valueDisplay === 'absolute'} total={showTotal} results={parts(data, choice, { ...looks, kind: 'bar' })} every donut={display === 'ActionsDonut'} format={format} />
   }
   return <Axes {...{ data, choice, display, looks: { ...looks, look }, timezone, computedAt, lines, notes, common }} />
 }
@@ -148,18 +149,29 @@ function Axes({ data, choice, display, looks, timezone, computedAt, lines, notes
     average: averageOf(look),
     smooth: isSmooth(look),
   }
-  if (isFlat || (labels && isByCategory && !hasExtras)) {
-    const bars = isFlat ? made : byRow(data, choice, { look, columns, kind })
-    const { label, scale, showGridLines, showTicks } = record<AxisSettings>(look.leftYAxisSettings)
-    // The names are at the left here, and still have the settings of the X-axis.
-    const flat = {
-      values: { name: label, log: scale === 'logarithmic', grid: showGridLines !== false, labels: showTicks !== false, border: look.showYAxisBorder !== false },
-      names: { name: look.xAxisLabel, labels: look.showXAxisTicks !== false, border: look.showXAxisBorder !== false },
-    }
+  if (isFlat) {
+    const xAt = choice.x === null ? -1 : data.columns.indexOf(choice.x)
+    const step = Math.max(1, choice.y.length)
+    const nameOf = (name: string) => record<{ label?: string }>(columns[name]?.display).label || name
+    const groups = Array.from({ length: Math.floor(results.length / step) }, (_, row): FlatGroup => ({
+      name: xAt < 0 ? `Row ${row + 1}` : writeTime(data.rows[row]?.[xAt], data.types[xAt], look.xAxisDateFormat, timezone),
+      bars: results.slice(row * step, (row + 1) * step).map((one, order) => ({ ...one, label: nameOf(choice.y[order] ?? '') })),
+    }))
+    // Lines that follow from the numbers need those of a column together.
+    const columnsOf = choice.y.map((name, order) => ({ ...results[order]!, label: nameOf(name), data: groups.map(({ bars }) => bars[order]?.aggregated_value ?? null) }))
+    return (
+      <>
+        <Notes notes={made.notes} />
+        <FlatBars {...common} groups={groups} look={look} goals={[...goalsOf(look, columnsOf), ...lines]} valueLook={extras.valueLook} />
+      </>
+    )
+  }
+  if (labels && isByCategory && !hasExtras) {
+    const bars = byRow(data, choice, { look, columns, kind })
     return (
       <>
         <Notes notes={bars.notes} />
-        <BarChart {...common} results={bars.results} showValues={look.showValuesOnSeries === true} {...(isFlat ? { axes: flat, barGap: look.barGap, valueLook: extras.valueLook } : { orientation: 'vertical' as const })} />
+        <BarChart {...common} results={bars.results} showValues={look.showValuesOnSeries === true} orientation="vertical" />
       </>
     )
   }

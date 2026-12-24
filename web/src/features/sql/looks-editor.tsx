@@ -578,7 +578,7 @@ function DisplayTab({ data, choice, display, chart, looks, onChange }: SettingsB
             </>
           ) : (
             <>
-              {hasAxes && hasTimes && (
+              {(hasAxes || isFlat) && hasTimes && (
                 <Row label="Date format">
                   <Input aria-label="Date format" title="For example, YYYY-MM-DD, MMM YYYY, or DD/MM/YYYY." placeholder="Automatic" value={look.xAxisDateFormat ?? ''} onValueChange={(xAxisDateFormat) => change({ xAxisDateFormat: xAxisDateFormat || undefined })} />
                 </Row>
@@ -639,7 +639,7 @@ function DisplayTab({ data, choice, display, chart, looks, onChange }: SettingsB
           )}
         </Folded>
       )}
-      {hasAxes && (
+      {(hasAxes || isFlat) && (
         <Folded title="Goal lines" tag={goals.length > 0 ? String(goals.length) : undefined}>
           <GoalLines goals={goals} usual={meanOf(data, y)} onChange={(goalLines) => change({ goalLines: goalLines.length > 0 ? goalLines : undefined })} />
         </Folded>
