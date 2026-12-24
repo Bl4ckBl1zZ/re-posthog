@@ -35,7 +35,7 @@ export function CreatedBy({ value, onChange }: { value: string | undefined; onCh
 /** Search at the left, filters at the right, as above all lists of messages. */
 export function ListFilters({ search, onSearch, placeholder, children }: {
   search: string
-  onSearch: (search: string | undefined) => void
+  onSearch: (search: string) => void
   placeholder: string
   children: ReactNode
 }) {
@@ -48,7 +48,7 @@ export function ListFilters({ search, onSearch, placeholder, children }: {
           label={placeholder}
           placeholder={placeholder}
           value={search}
-          onValueChange={(next) => onSearch(next === '' ? undefined : next)}
+          onValueChange={onSearch}
         />
         {search === '' && <Search size={14} aria-hidden className="pointer-events-none absolute top-2.25 right-2.5 text-muted" />}
       </div>

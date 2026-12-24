@@ -1,13 +1,13 @@
 import { type ReactNode, useState } from 'react'
 
 import { DateRangePicker } from '@/components/date-range-picker'
+import { Dialog } from '@/components/dialog'
 import { FilterBar } from '@/components/filter-bar'
 
 import type { TileTable } from './exports'
 import { rangeOf } from './search'
 import { CopyTable, InsightLink } from './tile'
 import { useWebState } from './use-search'
-import { WideDialog } from './wide-dialog'
 
 interface LargeViewProps {
   title: string
@@ -24,7 +24,7 @@ export function LargeView({ title, withFilters = true, insight, onClose, childre
   const { search, change } = useWebState()
   const [table, setTable] = useState<TileTable | null>(null)
   return (
-    <WideDialog title={title} onClose={onClose}>
+    <Dialog open size="xl" title={title} onOpenChange={(next) => !next && onClose()}>
       <div className="@container flex flex-col gap-4">
         <div className="flex flex-wrap items-start gap-2">
           {withFilters && (
@@ -50,6 +50,6 @@ export function LargeView({ title, withFilters = true, insight, onClose, childre
           </div>
         )}
       </div>
-    </WideDialog>
+    </Dialog>
   )
 }

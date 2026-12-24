@@ -17,7 +17,7 @@ import { Tabs } from '@/components/tabs'
 import { TimeAgo } from '@/components/time'
 import { toast } from '@/components/toast'
 import { useListMemory } from '@/lib/list-memory'
-import { useSettled } from '@/lib/use-settled'
+import { useSearchText } from '@/lib/search-text'
 
 import { channelLabel, CHANNELS, type Subscription, subscriptionsKey, subscriptionsPath } from './api'
 import { CreatedBy, ListFilters } from './created-by'
@@ -63,11 +63,11 @@ export function SubscriptionsPage() {
   const teamId = useTeamId()
   const me = useMe()
   const search = route.useSearch()
-  const { tab = 'all', search: text = '', channel, created_by, insight, dashboard, order = 'next_delivery_date' } = search
+  const { tab = 'all', channel, created_by, insight, dashboard, order = 'next_delivery_date' } = search
   const navigate = route.useNavigate()
   const [editing, setEditing] = useState<Subscription | null>(null)
   const { toggle, test, remove, refresh } = useSubscriptionActions()
-  const change = (next: Partial<SubscriptionsSearch>, replace = false) => void navigate({ search: { ...search, ...next }, replace })
+  const change = (next: Partial<SubscriptionsSearch>) => void navigate({ search: { ...search, ...next } })
   // The dialog, which keeps people on the page, is only just closing.
   const setCreating = (create: boolean) =>
     void navigate({ search: { ...search, create: create || undefined }, replace: true, ignoreBlocker: true })
@@ -77,7 +77,11 @@ export function SubscriptionsPage() {
     navigate: (next) => void navigate({ search: next, replace: true }),
     keep: ['tab', 'search', 'channel', 'created_by', 'order'],
   })
-  const wanted = useSettled(text.trim())
+  // A dialog may have been opened since, which holds other changes of the address back.
+  const [text, setText] = useSearchText(search.search, (next) =>
+    void navigate({ search: (now) => ({ ...now, search: next }), replace: true, ignoreBlocker: true }),
+  )
+  const wanted = search.search?.trim() ?? ''
   const person = tab === 'mine' ? me.uuid : created_by
   const query = {
     order,
@@ -205,7 +209,7 @@ export function SubscriptionsPage() {
           </Banner>
         </div>
       )}
-      <ListFilters search={text} placeholder="Search by name" onSearch={(next) => change({ search: next }, true)}>
+      <ListFilters search={text} placeholder="Search by name" onSearch={setText}>
         <div className="flex items-center gap-2">
           <span className="whitespace-nowrap">Filter to:</span>
           <Select

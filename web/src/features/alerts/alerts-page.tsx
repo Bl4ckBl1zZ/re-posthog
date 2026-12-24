@@ -17,7 +17,7 @@ import { type Column, DataTable, type Sort } from '@/components/table'
 import { TimeAgo } from '@/components/time'
 import { toast } from '@/components/toast'
 import { useListMemory } from '@/lib/list-memory'
-import { useSettled } from '@/lib/use-settled'
+import { useSearchText } from '@/lib/search-text'
 
 import { AlertDialog } from './alert-form'
 import { type Alert, alertQuery, alertsKey, alertsPath, deleteAlert, intervalOf, isOnLogs, testAlert, updateAlert } from './api'
@@ -36,7 +36,7 @@ export function AlertsPage() {
   const teamId = useTeamId()
   const client = useQueryClient()
   const search = route.useSearch()
-  const { alert: open, insight, dashboard, search: text = '', created_by, order } = search
+  const { alert: open, insight, dashboard, created_by, order } = search
   const navigate = route.useNavigate()
   const [creating, setCreating] = useState(false)
   const [deleting, setDeleting] = useState<Alert | null>(null)
@@ -46,7 +46,11 @@ export function AlertsPage() {
     navigate: (next) => void navigate({ search: next, replace: true }),
     keep: ['search', 'created_by', 'order'],
   })
-  const wanted = useSettled(text.trim())
+  // A dialog may have been opened since, which holds other changes of the address back.
+  const [text, setText] = useSearchText(search.search, (next) =>
+    void navigate({ search: (now) => ({ ...now, search: next }), replace: true, ignoreBlocker: true }),
+  )
+  const wanted = search.search?.trim() ?? ''
   const query = {
     ...(insight !== undefined && { insight }),
     ...(dashboard !== undefined && { dashboard }),
@@ -84,7 +88,7 @@ export function AlertsPage() {
       toast.success('Alert deleted')
     },
   })
-  const isFiltering = text !== '' || created_by !== undefined || insight !== undefined || dashboard !== undefined
+  const isFiltering = wanted !== '' || created_by !== undefined || insight !== undefined || dashboard !== undefined
   const columns: Column<Alert>[] = [
     {
       id: 'name',
@@ -194,11 +198,7 @@ export function AlertsPage() {
           </Banner>
         </div>
       )}
-      <ListFilters
-        search={text}
-        placeholder="Search for alerts"
-        onSearch={(next) => void navigate({ search: { ...search, search: next }, replace: true })}
-      >
+      <ListFilters search={text} placeholder="Search for alerts" onSearch={setText}>
         <CreatedBy value={created_by} onChange={(next) => void navigate({ search: { ...search, created_by: next } })} />
       </ListFilters>
       <Panel flush>

@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { cleanup, screen, waitFor, within } from '@testing-library/react'
 import { expect, test } from 'vitest'
 
 import { dashboards } from '@/features/dashboards/mock'
@@ -125,6 +125,20 @@ test('searches and sorts on the server, and keeps it in the address', async () =
   await waitFor(() => expect(world.requests.at(-1)?.query).toContain('order=last_checked_at'))
   await user.type(screen.getByLabelText('Search for alerts'), 'xyz')
   expect(await screen.findByText('No alerts match your filters')).toBeTruthy()
+})
+
+test.each([
+  ['alerts', 'Search for alerts', ALERTS],
+  ['subscriptions', 'Search by name', SUBSCRIPTIONS],
+])('the box of %s shows the text that the list remembers', async (page, label, path) => {
+  const first = renderApp(`/project/1/${page}`)
+  await first.user.type(await screen.findByLabelText(label), 'sign')
+  await waitFor(() => expect(first.router.state.location.search).toMatchObject({ search: 'sign' }))
+  cleanup()
+  const { router, world } = renderApp(`/project/1/${page}`)
+  await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>(label).value).toBe('sign'))
+  expect(router.state.location.search).toMatchObject({ search: 'sign' })
+  await waitFor(() => expect(world.requests.some((one) => one.path === path && one.query.includes('search=sign'))).toBe(true))
 })
 
 test('says that an alert is gone, and that the list did not load', async () => {

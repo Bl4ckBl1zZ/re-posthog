@@ -4,7 +4,7 @@ Branch `ux/web`, entries 61 to 104 of [3-dashboards.md](../3-dashboards.md). **N
 neither Rust nor web. The tests were written and not run.
 
 It imports parts of other branches that are not in this one, so it only compiles once they are together: `parts` (`scene`,
-`filter-bar`, `app-link`, `shortcuts`, `list-memory`, `stored`, `labels`, new props of `DataTable`), `insights` (`links`),
+`filter-bar`, `app-link`, `shortcuts`, `list-memory`, `stored`, `search-text`, `labels`, new props of `DataTable`, `size="xl"` of `Dialog`), `insights` (`links`),
 `replay` (`recording-dialog`, search of the list), `errors` (search of the list), `people` (`person-card`, page `activity/sessions/$sessionId`), `logs` (`logs/alerts/$alertId`).
 
 ## Entries
@@ -79,7 +79,6 @@ PostHog was read in its code, with all flags off. Nothing was looked at in a bro
 
 - `logs`: a switch "Tell me when it is over" in the form of an alert, saved as `config.notify_on_end`. The form keeps the key already, and the server does the rest. Links to `/alerts?alert=` of such alerts go to your page now.
 - `insights`: the mock answers every `TrendsQuery` and `RetentionQuery`, also those of other features, and `testing/query.ts` refuses two answers. It should skip queries whose `tags.productKey` is set. Until then the mock of web analytics comes before it.
-- `parts`: `useListMemory` forgets everything when the open page is pressed again in the sidebar, as the address is empty then. A wide `Dialog` (100rem) would replace `web-analytics/wide-dialog.tsx` and that of `errors`.
 - `insights`, `dashboards`: `AlertButton` and `SubscriptionButton` in the place of `MessagesMenu`, which can go once nobody uses it.
 
 ## API
