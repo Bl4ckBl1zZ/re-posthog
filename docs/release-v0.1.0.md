@@ -203,7 +203,7 @@ Known gaps:
 
 - Only members can cause it: long lists of insights, templates, experiments, surveys, actions, alerts and variables, and dashboards with 300 tiles.
 - The clicked elements in one very large AI event can take 100 to 200 MB, by calculation.
-- During a move, one AI event of up to 25 MB can need 2.2 GB. The copy then stops, and can go on.
+- During a move, one AI event of up to 25 MB can need 2.2 GB. The copy then stops, and can go on with more memory. A fix for v0.1.1 is written, not tested yet.
 - **Not looked at:** memory inside libraries, ClickHouse and Postgres, and the web app.
 - **Not measured:** slow senders, a move of full size, and how long ordinary large requests get a 503 while there is no room.
 
@@ -503,7 +503,7 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 - [ ] **OPEN** The overload test, and the requests that the server sends to others, on the build that is used
 - [ ] **OPEN** The way behind a Cloudflare Tunnel
 - [ ] **OPEN** Restore, update and load on a real ARM server. The [first look](first-look.md) and the [early check](move-early-check.md) give a part of it
-- [ ] **OPEN** The run of the move again, since its code changed, and with [more memory for the command that copies](migration.md)
+- [ ] **OPEN** The run of the move again, since its code changed, also with [little memory](migration.md)
 - [ ] **OPEN** A run of the test of persons under load that passes
 
 **Around it:**

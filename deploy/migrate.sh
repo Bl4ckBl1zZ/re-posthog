@@ -87,7 +87,7 @@ migrate() {
   memory=${memory:-1536}
   free=$(free -m | awk '$1 == "Mem:" { print $7 }')
   if ((free < memory)); then
-    die "only $free MB of memory are free, and this command may use $memory. Free some, or set MIGRATE_MEMORY_MB in $settings lower: 512 is enough without recordings"
+    die "only $free MB of memory are free, and this command may use $memory. Free some, or set MIGRATE_MEMORY_MB in $settings lower. Below 1024 the command can stop at a large recording or AI event"
   fi
   share_files "$files"
   for old in $(migration -a); do forget_migration "$old"; done

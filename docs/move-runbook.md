@@ -74,12 +74,16 @@ free -h
 | Needed by | Memory |
 |---|---|
 | The new instance, at most | 3.3 GB |
-| The command that copies, at most | 4 GB |
+| The command that copies, at most | 1.5 GB |
 | What must stay free, or the copy pauses | 3 GB |
 
-With less than 11 GB available, put `MIGRATE_MIN_FREE_MEMORY_MB=1024` into the settings in step 3.
-With less than 9 GB, do not start: enlarge the server for the time of the move. The command gets 4 GB because a single
-large AI event [can need more than 2](migration.md), and it does not start if they are not free.
+| Available | What to do |
+|---|---|
+| 8 GB or more | Nothing |
+| 5 to 8 GB | [Small mode](#only-with-5-to-8-gb-small-mode), in step 3. The copy is slower and can pause |
+| Less than 5 GB | Do not start: enlarge the server for the time of the move |
+
+The 3 GB that stay free keep PostHog alive. Do not lower them.
 
 **Disk.** The new instance needs about what the old one uses for the same data, at most. These are
 the sizes of events and recordings there:
@@ -196,13 +200,12 @@ MIGRATE_SOURCE_SECRET_KEY=$(old SECRET_KEY)
 MIGRATE_SOURCE_ENCRYPTION_SALT_KEYS=$(old ENCRYPTION_SALT_KEYS)
 MIGRATE_SOURCE_SITE_URL=$(old SITE_URL)
 MIGRATE_SOURCE_API_URL=https://old.example.com
-MIGRATE_MEMORY_MB=4096
 MIGRATE_SOURCE_API_KEY=
 END
 grep -cE '^MIGRATE_[A-Z0-9_]+=.' "/etc/dokploy/compose/$NEW/migrate.env"
 ```
 
-It must say `15`. Then enter the personal API key of step 1 behind `MIGRATE_SOURCE_API_KEY=`, without
+It must say `14`. Then enter the personal API key of step 1 behind `MIGRATE_SOURCE_API_KEY=`, without
 quotes:
 
 ```bash
@@ -211,6 +214,50 @@ nano "/etc/dokploy/compose/$NEW/migrate.env"
 
 An older PostHog stored recordings in a container named `minio`. If that is still there, add it as
 `MIGRATE_SOURCE_STORE_2_…` with the same five settings.
+
+The next two parts are only for those who need them. **Neither was run yet.**
+
+### Only with 5 to 8 GB: small mode
+
+If step 1 showed 8 GB or more, leave this out.
+
+```bash
+cat >> "/etc/dokploy/compose/$NEW/migrate.env" <<'END'
+MIGRATE_MEMORY_MB=1024
+MIGRATE_MAX_MEMORY_MB=768
+MIGRATE_MAX_THREADS=1
+MIGRATE_COPY_MB_PER_SECOND=5
+MIGRATE_LARGEST_AI_EVENT_MB=25
+END
+```
+
+In Dokploy, also add `CLICKHOUSE_MEMORY=1536m` to the *Environment* of the new service, and press *Deploy*. Take it out again when the copy is done.
+
+- **The copy of events is about three times slower.** It pauses while less than 3 GB are free. After 15 minutes of that it stops cleanly, and
+  the same command goes on where it was.
+- **AI events over 25 MB, with their texts and files, are put aside.** The command names each one, and they block the end of the move. Later, with more memory, delete
+  the line `MIGRATE_LARGEST_AI_EVENT_MB=25` and run `./analytics migrate copy --events` again. **Do that within 30 days of the event:** then PostHog
+  forgets its texts, if nobody has set another time there.
+- **Leave `MIGRATE_SOURCE_API_KEY` empty until a quiet hour.** With the key, `verify` makes PostHog calculate every insight.
+
+### Only if you want to leave events out
+
+To leave out events by name, such as those of a test that nobody needs, write the names with commas between them, exactly as PostHog shows them and
+without quotes:
+
+```bash
+cat >> "/etc/dokploy/compose/$NEW/migrate.env" <<'END'
+MIGRATE_LEAVE_OUT_EVENTS=old test event,load test finished
+END
+```
+
+- **Do this before step 4.** After each change, `check` must run again.
+- `check`, `copy` and `verify` count these events as "left out on the user's order". A name that no event has is a warning: look at the spelling.
+- `check` lists the insights and cohorts that use them. Their numbers are lower for the time before the move, and `verify` does not compare those
+  insights.
+- New events with these names are taken in as always, if your app sends them to the new instance.
+- Names that begin with `$ai_` are not possible.
+- If you take a name off the list later, `copy --events` copies all days again. That works as long as PostHog is still there.
 
 ## 4. Check
 
@@ -678,10 +725,9 @@ Other messages:
 
 | Message | What to do |
 |---|---|
-| `paused, the source is busy`, or `the source was too busy for 15 minutes` | The server is busy or short of memory. Start the command again at night, or see `MIGRATE_MIN_FREE_MEMORY_MB` in step 1 |
+| `paused, the source is busy`, or `the source was too busy for 15 minutes` | The server is busy or short of memory. Start the command again at night: it goes on where it was. If memory is short, use [small mode](#only-with-5-to-8-gb-small-mode) or enlarge the server |
 | `a command of the migration is running` | `./analytics migrate log` shows it |
-| `the command needed more than … MB` | Put more behind `MIGRATE_MEMORY_MB=` in `migrate.env`: 4096, or 6144 if it has 4096. Start the command again, it goes on where it was |
-| `only … MB of memory are free, and this command may use 4096` | Free some, or enlarge the server. A lower number starts too, but the copy of events can then stop at a large AI event |
+| `the command needed more than … MB` | Put a higher number behind `MIGRATE_MEMORY_MB=` in `migrate.env`, such as 2560, or add that line. Start the command again: it goes on at the last page that it had saved |
 | `` `migrate check` has not run to its end `` | Settings have changed. Run `./analytics migrate check` again |
 
 **Backups during the move:** stop the command, make the backup, and start the command again. Do not

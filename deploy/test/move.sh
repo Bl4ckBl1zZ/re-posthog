@@ -344,7 +344,7 @@ expect 'ready: 200'
 step settings
 follow 'CREATE ROLE migrate'
 follow 'MIGRATE_NETWORK='
-expect 15
+expect 14
 sed 's/^nano /sed -i "s,^MIGRATE_SOURCE_API_KEY=,\&'"${OLD_KEY:-phx_made_up}"'," /' "$(block 'nano ')" > "$work/key.sh"
 # shellcheck disable=SC1091
 source "$work/key.sh" || fail 'the key was not written'
