@@ -16,6 +16,7 @@ use uuid::Uuid;
 use super::outbox::rows;
 use super::support::{EVENTS, Setup, change, merge, personless};
 use crate::edit::{self, Also, Selection};
+use crate::events::Alone;
 use crate::{erase, expire, fold, outbox, sessions};
 
 pub async fn insert(setup: &Setup, events: Vec<Value>) {
@@ -1039,6 +1040,36 @@ async fn sessions_whose_events_are_on_their_way_stay() {
     assert_eq!(wrong, 0, "of {checked}");
     assert!(keep().await);
     assert_eq!(sessions::wrong(clickhouse, team).await, "0");
+    setup.finish().await;
+}
+
+/// A server that was stopped while it made sessions leaves that to ClickHouse, which goes on.
+/// Whoever changes events next must not be overtaken by these older sessions.
+#[tokio::test]
+async fn changes_wait_for_sessions_that_are_still_being_made() {
+    let setup = Setup::new().await;
+    let _alone = setup.clickhouse_alone().await;
+    let clickhouse = &setup.context.clickhouse;
+    let team = setup.team();
+    let count = async || {
+        let sql = format!("SELECT count() FROM sessions WHERE team_id = {team}");
+        let rows = clickhouse.statement(sql).execute().await.unwrap();
+        String::from_utf8_lossy(&rows).trim().to_owned()
+    };
+    let making = clickhouse.statement(format!(
+        "INSERT INTO sessions (team_id, day, session_key, distinct_id)
+         SELECT {team}, today(), number, toString(sleepEachRow(1)) FROM numbers(4)
+         SETTINGS max_block_size = 1"
+    ));
+    let changing = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(count().await, "0", "it is still being made");
+        let alone = Alone::wait(&setup.context, &CancellationToken::new()).await;
+        let _lock = alone.map_err(|error| error.0).unwrap();
+        assert_eq!(count().await, "4");
+    };
+    let (made, ()) = tokio::join!(making.execute(), changing);
+    made.unwrap();
     setup.finish().await;
 }
 

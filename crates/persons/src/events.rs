@@ -120,7 +120,9 @@ impl EventsLock {
     }
 }
 
-/// ClickHouse goes on with a change after the process that asked for it is gone.
+/// ClickHouse goes on with a change after the process that asked for it is gone. The same for
+/// sessions that are being made: they are what the events said when that began, so whatever
+/// deletes or changes events now has to come after them, or they would bring back what is gone.
 async fn end_earlier_changes(context: &Context, stop: &CancellationToken) -> Result<(), Retry> {
     #[derive(Deserialize)]
     struct Running {
@@ -142,7 +144,15 @@ async fn end_earlier_changes(context: &Context, stop: &CancellationToken) -> Res
         ));
         let running: Vec<Running> = running.rows().await?;
         if running.iter().all(|running| running.all == "0") {
-            return Ok(());
+            let making = context.clickhouse.statement(
+                "SELECT 1 FROM system.processes WHERE current_database = currentDatabase()
+                     AND startsWith(query, 'INSERT INTO sessions ') LIMIT 1",
+            );
+            if making.execute().await?.is_empty() {
+                return Ok(());
+            }
+            pause(stop).await?;
+            continue;
         }
         if running.iter().any(|running| running.without_table != "0") {
             let kill = format!("KILL MUTATION WHERE {condition} AND {without_table} SYNC");
