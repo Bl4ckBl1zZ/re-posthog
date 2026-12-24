@@ -9476,6 +9476,16 @@ export interface components {
             changed: components["schemas"]["Changed"][];
             failed: components["schemas"]["NotChanged"][];
         };
+        /** @description As in PostHog. */
+        FlagsDeleted: {
+            deleted: components["schemas"]["Changed"][];
+            errors: components["schemas"]["NotChanged"][];
+        };
+        /** @description As in PostHog. */
+        FlagsTagged: {
+            skipped: components["schemas"]["NotChanged"][];
+            updated: components["schemas"]["TaggedFlag"][];
+        };
         FormUpload: {
             fields: {
                 [key: string]: string;
@@ -13133,6 +13143,13 @@ export interface components {
             /** Format: int64 */
             id: number;
             /** @description All tags that it has now. */
+            tags: string[];
+        };
+        TaggedFlag: {
+            /** Format: int64 */
+            id: number;
+            key: string;
+            /** @description All that it has now. */
             tags: string[];
         };
         Tags: {
@@ -24884,7 +24901,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["FlagsChanged"];
+                    "application/json": components["schemas"]["FlagsDeleted"];
                 };
             };
         };
@@ -24909,7 +24926,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["FlagsChanged"];
+                    "application/json": components["schemas"]["FlagsTagged"];
                 };
             };
         };

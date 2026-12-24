@@ -18294,7 +18294,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/FlagsChanged"
+                  "$ref": "#/components/schemas/FlagsDeleted"
                 }
               }
             }
@@ -18335,7 +18335,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/FlagsChanged"
+                  "$ref": "#/components/schemas/FlagsTagged"
                 }
               }
             }
@@ -41808,6 +41808,50 @@
           }
         }
       },
+      "FlagsDeleted": {
+        "type": "object",
+        "description": "As in PostHog.",
+        "required": [
+          "deleted",
+          "errors"
+        ],
+        "properties": {
+          "deleted": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Changed"
+            }
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NotChanged"
+            }
+          }
+        }
+      },
+      "FlagsTagged": {
+        "type": "object",
+        "description": "As in PostHog.",
+        "required": [
+          "updated",
+          "skipped"
+        ],
+        "properties": {
+          "skipped": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NotChanged"
+            }
+          },
+          "updated": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaggedFlag"
+            }
+          }
+        }
+      },
       "FormUpload": {
         "type": "object",
         "required": [
@@ -52676,6 +52720,30 @@
               "type": "string"
             },
             "description": "All tags that it has now."
+          }
+        }
+      },
+      "TaggedFlag": {
+        "type": "object",
+        "required": [
+          "id",
+          "key",
+          "tags"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "key": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "All that it has now."
           }
         }
       },
