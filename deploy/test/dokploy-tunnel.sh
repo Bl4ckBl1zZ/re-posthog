@@ -29,6 +29,12 @@ assert first["name"] == f"{sys.argv[1]}-hold@docker" and first.get("priority") =
 for it in routers: assert it["status"] == "enabled" and it["entryPoints"] == ["web"] and not it.get("tls")
 assert not second.get("middlewares")
 P
+python3 - "$app" 3< <(traefik middlewares) <<'P' || fail 'Traefik does not count the waiting requests of each visitor'
+import json, os, sys
+found = {it["name"]: it for it in json.load(os.fdopen(3))}[f"{sys.argv[1]}-hold-each@docker"]
+print(" ", found["status"], found["inFlightReq"])
+assert found["status"] == "enabled" and found["inFlightReq"]["sourceCriterion"] == {"requestHeaderName": "CF-Connecting-IP"}
+P
 check 'without HTTPS, both ways are at the entrypoint web, first the one that holds requests, and nothing is redirected'
 
 ORIGIN=https://analytics.test python3 "$ROOT/deploy/test/real.py" http://analytics.test:8090 "$work/session" signup
