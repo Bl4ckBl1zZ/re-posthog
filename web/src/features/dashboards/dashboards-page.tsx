@@ -293,7 +293,7 @@ export function DashboardsPage() {
               aria-label="Created by"
               options={[
                 { value: ANY, label: 'Created by anyone' },
-                ...(members.data ?? []).map(({ user: { id, name, email } }) => ({ value: String(id), label: name || email, description: email })),
+                ...(members.data ?? []).map(({ user_id, user: { name, email } }) => ({ value: String(user_id), label: name || email, description: email })),
               ]}
               value={created_by === undefined ? ANY : String(created_by)}
               onChange={(next) => set({ created_by: next === ANY ? undefined : Number(next) })}

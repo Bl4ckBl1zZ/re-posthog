@@ -1,4 +1,4 @@
-import { keepPreviousData, queryOptions } from '@tanstack/react-query'
+import { queryOptions } from '@tanstack/react-query'
 
 import { environmentPath, type Page, projectPath, request } from '@/api/request'
 
@@ -35,7 +35,7 @@ export const filteredSurveysQuery = (teamId: number, filter: ListFilter) =>
     queryKey: [...surveysKey(teamId), 'list', filter],
     queryFn: ({ signal }) =>
       request<Page<Survey>>('GET', path(teamId), { query: { ...filter, limit: 500 }, signal }).then(({ results }) => results),
-    placeholderData: keepPreviousData,
+    placeholderData: (before: Survey[] | undefined) => before,
   })
 
 /** Answers by survey. */

@@ -138,7 +138,7 @@ function List({ isMine }: { isMine: boolean }) {
   const order = search.order ?? '-last_modified_at'
   const column = Object.keys(ORDER).find((id) => ORDER[id] === order.replace(/^-/, ''))
   const sort: Sort | undefined = column === undefined ? undefined : { column, descending: order.startsWith('-') }
-  const isFiltered = Boolean(settled || search.type || search.favorited || search.created_by || search.tags)
+  const isFiltered = Boolean(search.search || search.type || search.favorited || search.created_by || search.tags)
   const link = (insight: Insight, isEdit = false) => ({
     to: isEdit ? ('/project/$teamId/insights/$shortId/edit' as const) : ('/project/$teamId/insights/$shortId' as const),
     params: { teamId, shortId: insight.short_id },

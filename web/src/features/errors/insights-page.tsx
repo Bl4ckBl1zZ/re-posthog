@@ -110,7 +110,7 @@ export function InsightsPage() {
   const common: Common = {
     dateRange: scope.date_range,
     // Filters of which one is enough are a group, and an insight has groups inside of a group.
-    properties: 'values' in scope.filters && scope.filters.type === 'OR' ? { type: 'AND', values: [scope.filters] } : scope.filters,
+    properties: 'type' in scope.filters ? { type: 'AND', values: [scope.filters] } : scope.filters,
     filterTestAccounts: scope.filter_test_accounts,
   }
   const volume = trends(common, interval, [EXCEPTIONS!], { trendsFilter: { display: 'ActionsBar' } })

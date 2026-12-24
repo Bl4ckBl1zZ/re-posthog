@@ -31,10 +31,10 @@ export function useStars() {
     await client.cancelQueries({ queryKey })
     const before = client.getQueryData(queryKey)
     if (before) client.setQueryData(queryKey, next(before))
-    return before
+    return { before }
   }
-  const back = (error: Error, _: unknown, before: StarredItem[] | undefined) => {
-    client.setQueryData(queryKey, before)
+  const back = (error: Error, _: unknown, shown: { before: StarredItem[] | undefined } | undefined) => {
+    client.setQueryData(queryKey, shown?.before)
     toast.error('Your starred items could not be changed', error.message)
   }
   const settle = () => client.invalidateQueries({ queryKey })

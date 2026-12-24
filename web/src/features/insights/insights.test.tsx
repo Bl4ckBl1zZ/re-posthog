@@ -95,8 +95,8 @@ test('the list has tabs, filters and an order in its address', async () => {
   await user.click(screen.getByRole('tab', { name: 'Notifications' }))
   expect(await screen.findByRole('table', { name: 'Notifications' })).toBeTruthy()
   await user.click(screen.getByRole('tab', { name: 'Alerts' }))
-  const table = within(await screen.findByRole('table', { name: 'Alerts' }))
-  expect((await table.findAllByRole('link', { name: 'Visits per day' })).length).toBeGreaterThan(0)
+  const alerts = within(await screen.findByRole('table', { name: 'Alerts' }))
+  expect((await alerts.findAllByRole('link', { name: 'Visits per day' })).length).toBeGreaterThan(0)
   expect(router.state.location.search).toEqual({ tab: 'alerts' })
 })
 

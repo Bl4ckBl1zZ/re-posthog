@@ -151,7 +151,7 @@ export function useExperimentActions({ onDeleted }: { onDeleted?: () => void } =
     onSuccess: async ({ id }) => {
       await client.invalidateQueries({ queryKey: ['dashboards', team.id] })
       toast.success('Dashboard created')
-      await navigate({ to: '/project/$teamId/dashboard/$dashboardId', params: { teamId: team.id, dashboardId: String(id) }, search: {} })
+      await navigate({ to: '/project/$teamId/dashboard/$dashboardId', params: { teamId: team.id, dashboardId: id }, search: {} })
     },
     onError: failed('The dashboard could not be created'),
   })

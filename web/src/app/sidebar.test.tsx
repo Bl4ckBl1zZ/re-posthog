@@ -11,7 +11,7 @@ import { isCollapsed, showFolder } from './files-state'
 const PAGE = '/project/1/annotations'
 const main = async () => within(await screen.findByRole('navigation', { name: 'Main' }))
 const starred = async () => within(await (await main()).findByRole('list', { name: 'Starred' }))
-const linksOf = (list: ReturnType<typeof within>) => list.getAllByRole('link').map(({ textContent }) => textContent)
+const linksOf = (list: Pick<typeof screen, 'getAllByRole'>) => list.getAllByRole('link').map(({ textContent }) => textContent)
 
 const withStars = (world: World) => {
   shell(world).starred = [

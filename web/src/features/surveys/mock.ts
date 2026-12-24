@@ -138,6 +138,7 @@ export const mock: MockFeature = (world) => {
       throw fail(400, 'unique', 'There is already a survey with this name.', 'name')
     }
   }
+  const isWanted = (value: string, wanted: string | null) => wanted === null || wanted === value
   const add = (survey: Partial<Survey>) => {
     const added: Survey = {
       ...draft,
@@ -156,8 +157,8 @@ export const mock: MockFeature = (world) => {
           (item) =>
             String(item.archived) === (query.get('archived') ?? 'false') &&
             item.name.toLowerCase().includes((query.get('search') ?? '').toLowerCase()) &&
-            [null, item.type].includes(query.get('type')) &&
-            [null, statusOf(item)].includes(query.get('status')),
+            isWanted(item.type, query.get('type')) &&
+            isWanted(statusOf(item), query.get('status')),
         ),
       ),
     'POST /api/projects/:team/surveys/': ({ body }) => {

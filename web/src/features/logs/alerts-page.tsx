@@ -13,7 +13,7 @@ import { EmptyState } from '@/components/states'
 import { type Column, DataTable } from '@/components/table'
 import { TimeAgo } from '@/components/time'
 import { toast } from '@/components/toast'
-import { type Alert, type AlertCheck, alertsKey, updateAlert } from '@/features/alerts/api'
+import { type Alert, type AlertCheck, alertsKey, deleteAlert, updateAlert } from '@/features/alerts/api'
 import { StateBadge } from '@/features/alerts/status'
 import { cx } from '@/lib/cx'
 import { plural } from '@/lib/format'
@@ -21,7 +21,6 @@ import { plural } from '@/lib/format'
 import { AlertWizard } from './alert-wizard'
 import { dayQuery, describeTrigger, logAlertsQuery, logsOf } from './log-alerts'
 import { LogsScene } from './logs-scene'
-import { removeAlert } from './save-alert'
 
 export const SNOOZES = [
   { value: '1h', label: 'Snooze for 1 hour' },
@@ -45,7 +44,7 @@ export function DeleteAlert({ alert, onClose, onDeleted }: { alert: Alert | null
   const teamId = useTeamId()
   const queryClient = useQueryClient()
   const remove = useMutation({
-    mutationFn: (one: Alert) => removeAlert(teamId, one),
+    mutationFn: (one: Alert) => deleteAlert(teamId, one),
     onSuccess: async () => {
       onClose()
       onDeleted?.()

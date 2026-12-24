@@ -29,7 +29,7 @@ export function withOldSearch(target: string, old: string, oldHash = ''): string
   return `${path}${all === '' ? '' : `?${all}`}${hash || (oldHash && `#${oldHash}`)}`
 }
 
-export function findRedirect(path: string, table = ALL): string | undefined {
+export function findRedirect(path: string, table: readonly Redirect[] = ALL): string | undefined {
   const parts = path.replace(/\/$/, '').split('/')
   for (const [from, to] of table) {
     const names = new Map<string, string>()

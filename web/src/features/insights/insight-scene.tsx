@@ -70,6 +70,14 @@ import { rememberedTestAccounts } from './test-accounts'
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 const hasKeys = (value: object | undefined) => value !== undefined && Object.keys(value).length > 0
+/** The pages of one insight. */
+const PLACES = {
+  '': '/project/$teamId/insights/$shortId',
+  '/edit': '/project/$teamId/insights/$shortId/edit',
+  '/alerts': '/project/$teamId/insights/$shortId/alerts',
+  '/subscriptions': '/project/$teamId/insights/$shortId/subscriptions',
+  '/sharing': '/project/$teamId/insights/$shortId/sharing',
+} as const
 /** The looks beside the query, by the form of the chart. */
 const vizOf = ({ vizSpecificOptions }: QueryNode): Record<string, unknown> => (isObject(vizSpecificOptions) ? vizSpecificOptions : {})
 
@@ -187,8 +195,7 @@ export function InsightScene({ insight, isEditing, start: wanted, q, forDashboar
   const [isSourceShown, setSourceShown] = useState(false)
 
   const link = { params: { teamId, shortId: insight?.short_id ?? '' } }
-  const goTo = (to: '' | '/edit' | '/alerts' | '/subscriptions' | '/sharing') =>
-    navigate({ to: `/project/$teamId/insights/$shortId${to}`, ...link, search: (before) => before, ignoreBlocker: true } as Parameters<typeof navigate>[0])
+  const goTo = (to: keyof typeof PLACES) => navigate({ to: PLACES[to], ...link, search: true, ignoreBlocker: true })
   const refreshLists = () => client.invalidateQueries({ queryKey: ['insights', teamId, 'list'] })
   const keepSaved = (saved: Insight) => {
     client.setQueryData(insightQuery(teamId, saved.short_id).queryKey, saved)

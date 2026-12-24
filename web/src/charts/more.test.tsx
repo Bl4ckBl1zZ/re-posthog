@@ -115,7 +115,7 @@ test('a drag over a chart over time gives its first and last period, and is no c
 })
 
 test('the page can draw the marks of notes, also below a period without one', () => {
-  const notes = [{ date: '2026-12-18T10:00:00Z', content: 'Version 2' }]
+  const notes = [{ id: 1, date: '2026-12-18T10:00:00Z', content: 'Version 2' }]
   const chart = (style?: 'hover') => (
     <TimeSeriesChart
       {...time}

@@ -1,5 +1,4 @@
-import { projectPath, request } from '@/api/request'
-import { type Alert, createAlert, deleteAlert, updateAlert } from '@/features/alerts/api'
+import { type Alert, createAlert, updateAlert } from '@/features/alerts/api'
 import { createInsight, updateInsight } from '@/features/sql/api'
 
 import { alertSql } from './api'
@@ -28,11 +27,4 @@ export async function saveAlert(teamId: number, draft: Draft, old: Alert | null,
     made.push({ key, id })
   }
   return createAlert(teamId, toInput(draft, id, null))
-}
-
-/** With the insight that was only made for it. */
-export async function removeAlert(teamId: number, alert: Alert): Promise<void> {
-  await deleteAlert(teamId, alert.id)
-  // The alert is gone, and an insight that stays does no harm.
-  await request('PATCH', projectPath(teamId, `insights/${alert.insight.id}/`), { body: { deleted: true } }).catch(() => undefined)
 }

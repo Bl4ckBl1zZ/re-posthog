@@ -116,7 +116,8 @@ type Open =
   | { what: 'pick'; tile: number; keep: boolean }
   /** With a tile, it goes into the new group. */
   | { what: 'new group'; tile: number | null }
-  | { what: 'rename group' | 'copy group'; group: string }
+  | { what: 'rename group'; group: string }
+  | { what: 'copy group'; group: string }
 
 const NEW_TILES: Record<TileType, Open> = {
   text: { what: 'text', tile: null, group: null },
@@ -247,7 +248,7 @@ export function DashboardView({ dashboard }: { dashboard: Dashboard }) {
       client.setQueryData<Dashboard>(query.queryKey, (now) => {
         if (!now) return now
         // The stored result belongs to the query of before.
-        const next = { name: called, description, query: asked, ...(body.query && { result: undefined, last_refresh: null }) }
+        const next = { name: called, description, ...(asked && { query: asked }), ...(body.query && { result: undefined, last_refresh: null }) }
         return { ...now, tiles: now.tiles.map((tile) => (tile.insight?.id === insight.id ? { ...tile, insight: { ...tile.insight, ...next } } : tile)) }
       })
       void client.invalidateQueries({ queryKey: ['insights', teamId] })

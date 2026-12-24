@@ -163,6 +163,7 @@ function NewNotification({ triggers, condition, templates, onClose }: NewNotific
         template_id: template.id,
         inputs: toInputs(template.inputs, texts, null),
         filters: { events: [{ id: trigger, name: trigger, type: 'events' }], ...(condition.length > 0 && { properties: condition }) },
+        masking: null,
       }),
     onSuccess: async () => {
       await client.invalidateQueries({ queryKey: destinationKeys(teamId) })

@@ -42,7 +42,7 @@ export function SurveyFlow({ draft, onSelect }: { draft: Pick<Draft, 'questions'
   return (
     <ol aria-label="Flow of the survey" className="flex flex-col gap-1">
       {hasIntro(appearance) && <li className={cx(step, 'border-dashed border-line text-muted')}>Intro</li>}
-      {questions.map((question, index) => (
+      {questions.map((_, index) => (
         <li key={index} className="flex flex-col gap-1">
           <button
             type="button"

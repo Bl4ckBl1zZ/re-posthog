@@ -36,7 +36,7 @@ export function useLinkedPreset() {
     if (!preset || seen.current === preset.short_id) return
     seen.current = preset.short_id
     if (!hasFilters(search) && Object.keys(preset.filters).length > 0) {
-      void navigate({ to: '.', search: (before) => withSaved(before, preset.filters), replace: true })
+      void navigate({ to: '.', search: withSaved(search, preset.filters), replace: true })
     }
   }, [preset, search, navigate])
 }
@@ -51,6 +51,7 @@ export function Presets() {
   const [open, setOpen] = useState(false)
   const [editing, setEditing] = useState<Editing | null>(null)
   const [deleting, setDeleting] = useState<Preset | null>(null)
+  const edited = editing === 'new' ? null : editing
   const refresh = () => client.invalidateQueries({ queryKey: presetsKey(teamId) })
 
   const save = useMutation({
@@ -154,9 +155,9 @@ export function Presets() {
             save.mutate(editing === 'new' ? { id: null, body: { ...body, filters: savedFilters(search) } } : { id: editing!.short_id, body })
           }}
         >
-          <TextField label="Name" name="name" required maxLength={400} autoFocus placeholder="US visitors on phones" defaultValue={editing === 'new' ? '' : editing?.name} />
+          <TextField label="Name" name="name" required maxLength={400} autoFocus placeholder="US visitors on phones" defaultValue={edited?.name ?? ''} />
           <Field label="Description (optional)" name="description">
-            <TextArea rows={2} maxLength={1000} placeholder="What these filters are for" defaultValue={editing === 'new' ? '' : editing?.description} />
+            <TextArea rows={2} maxLength={1000} placeholder="What these filters are for" defaultValue={edited?.description ?? ''} />
           </Field>
           <DialogActions>
             <Button onClick={() => setEditing(null)}>Cancel</Button>

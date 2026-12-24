@@ -140,7 +140,7 @@ const PLANS = { results: [['free', 812], ['pro', 97]], columns: ['plan', 'count(
 export const mock: MockFeature = (world) => {
   const state = dashboards(world)
   // The insights of the tiles are in the list of all insights too.
-  insights(world).items.push(...INSIGHTS.map(({ id, name, query, ...rest }) => makeInsight(id, name, query, rest)))
+  insights(world).items.push(...INSIGHTS.map(({ id, name, query, short_id, description }) => makeInsight(id, name, query, { short_id, description })))
   answerQueries(world, 'dashboards', {
     InsightVizNode: ({ source }) => {
       const { tags } = source as { tags?: { productKey?: string } }
@@ -159,9 +159,10 @@ export const mock: MockFeature = (world) => {
     tiles: item.tiles.flatMap((tile) => {
       const now = tile.insight && insights(world).items.find(({ id }) => id === tile.insight?.id)
       if (!tile.insight) return tile
-      if (now === undefined) return tile
+      if (!now) return tile
       if ((now as { deleted?: boolean }).deleted) return []
       const { name, description, query } = now
+      if (!query) return tile
       return { ...tile, insight: { ...tile.insight, name, description, query } }
     }),
   })

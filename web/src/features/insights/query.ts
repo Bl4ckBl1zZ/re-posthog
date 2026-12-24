@@ -148,7 +148,7 @@ export interface RetentionEntity {
   [key: string]: unknown
 }
 
-export interface RetentionFilter {
+export interface RetentionFilter extends Pick<DrawnFilter, 'chartStyle'> {
   period?: string | undefined
   totalIntervals?: number | undefined
   retentionType?: string | undefined

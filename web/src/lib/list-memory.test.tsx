@@ -1,4 +1,4 @@
-import { Link, useNavigate, useSearch } from '@tanstack/react-router'
+import { Link, type LinkProps, useNavigate, useSearch } from '@tanstack/react-router'
 import { act, screen, waitFor } from '@testing-library/react'
 import { useEffect, useState } from 'react'
 import { expect, test, vi } from 'vitest'
@@ -100,7 +100,7 @@ function Page({ field }: { field: 'shared' | 'eager' }) {
   return (
     <>
       <nav>
-        <Link {...({ to: '/project/$teamId/things', params: { teamId: 1 } } as object)}>Things</Link>
+        <Link {...({ to: '/project/$teamId/things', params: { teamId: 1 } } as unknown as LinkProps)}>Things</Link>
       </nav>
       <main>
         <p>{`q=${search.q ?? ''} state=${search.state ?? ''} page=${search.page ?? ''}`}</p>

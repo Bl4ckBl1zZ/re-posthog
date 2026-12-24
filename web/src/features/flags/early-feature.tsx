@@ -548,7 +548,7 @@ const CHOICE = `replaceAll(JSONExtractRaw(properties, {property}), '"', '')`
 function Users({ flagKey, tab, onTab }: { flagKey: string; tab: 'in' | 'out'; onTab: (tab: 'in' | 'out') => void }) {
   const teamId = useTeamId()
   const property = `$feature_enrollment/${flagKey}`
-  const counts = useQueryRun<[joined: number, left: number]>(teamId, {
+  const counts = useQueryRun<[joined: number, left: number][]>(teamId, {
     query: {
       kind: 'HogQLQuery',
       query: `SELECT countIf(${CHOICE} = 'true'), countIf(${CHOICE} = 'false') FROM persons`,

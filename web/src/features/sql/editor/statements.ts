@@ -84,7 +84,8 @@ const closes = ({ kind, text }: Token) => kind === 'sign' && (text === ')' || te
 export function statementsOf(sql: string): Range[] {
   const found: Range[] = []
   let depth = 0
-  let range: Range | null = null
+  // Not narrowed to `null`, as `end` sets it too.
+  let range = null as Range | null
   let hasCode = false
   const end = () => {
     if (range && hasCode) found.push(range)

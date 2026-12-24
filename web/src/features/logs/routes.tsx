@@ -17,10 +17,11 @@ const logs = createRoute({
     const old = fromOldLogs(location.search as Raw)
     if (old === null) return
     if (old.page === 'logs') throw redirect({ to: '/project/$teamId/logs', params, search: old.search, replace: true })
-    if (old.page === 'sql') throw redirect({ to: '/project/$teamId/logs/sql', params, replace: true })
-    if (old.page === 'settings') throw redirect({ to: '/project/$teamId/logs/settings', params, replace: true })
-    if (old.alert === undefined) throw redirect({ to: '/project/$teamId/logs/alerts', params, replace: true })
-    throw redirect({ to: '/project/$teamId/logs/alerts/$alertId', params: { ...params, alertId: old.alert }, replace: true })
+    if (old.page === 'alerts') {
+      if (old.alert === undefined) throw redirect({ to: '/project/$teamId/logs/alerts', params, replace: true })
+      throw redirect({ to: '/project/$teamId/logs/alerts/$alertId', params: { ...params, alertId: old.alert }, replace: true })
+    }
+    throw redirect({ to: old.page === 'sql' ? '/project/$teamId/logs/sql' : '/project/$teamId/logs/settings', params, replace: true })
   },
   component: lazyRouteComponent(() => import('./logs-page'), 'LogsPage'),
 })

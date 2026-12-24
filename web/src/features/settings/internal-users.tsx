@@ -20,7 +20,7 @@ import { useEnvironmentSave } from './save'
 const KEEPS_ONLY = new Set(['exact', 'icontains', 'regex', 'is_set', 'in'])
 /** Filters that say whom to keep by name, and so drop everybody else. */
 const inclusive = (filters: readonly PropertyFilter[]) =>
-  filters.filter((filter) => KEEPS_ONLY.has(filter.operator ?? (filter.type === 'cohort' ? 'in' : 'exact')))
+  filters.filter(({ type, operator }: { type: string; operator?: string }) => KEEPS_ONLY.has(operator ?? (type === 'cohort' ? 'in' : 'exact')))
 
 /** So long after the last key a filter is saved. */
 const PAUSE = 700

@@ -99,8 +99,8 @@ export function FiltersEditor({ teamId, filters, onChange }: FiltersEditorProps)
         {events.length + actions.length === 0 && !adding && <p className="text-muted">Every event is sent. Pick some to send only those.</p>}
         {chosen.length > 0 && (
           <ul aria-label="Events that are sent" className="flex w-full flex-col gap-2">
-            {chosen.map((one) => (
-              <Matcher key={one.key} teamId={teamId} {...one} />
+            {chosen.map(({ key, ...one }) => (
+              <Matcher key={key} teamId={teamId} {...one} />
             ))}
           </ul>
         )}

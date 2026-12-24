@@ -60,7 +60,7 @@ function leavesOf(group: unknown, reader: Reader): Fields[] {
 // --- Errors ------------------------------------------------------------------------------
 
 export interface IssuesSettings {
-  query: Omit<ListQuery, 'filter_test_accounts'>
+  query: Omit<ListQuery, 'filter_test_accounts' | 'filters'> & { filters: readonly PropertyFilter[] }
   limit: number
   withoutTests: TestUsers
 }
