@@ -19,11 +19,11 @@ import { TimeAgo } from '@/components/time'
 import { toast } from '@/components/toast'
 import { History } from '@/features/discussion'
 import { membersQuery } from '@/features/settings/api'
-import { formatNumber } from '@/lib/format'
+import { formatNumber, plural } from '@/lib/format'
 import { useListMemory } from '@/lib/list-memory'
-import { useShortcut } from '@/lib/shortcuts'
 import { useSettled } from '@/lib/use-settled'
 
+import { AlertsTab } from './alerts-tab'
 import { createInsight, type Insight, type InsightChanges, insightsQuery, PAGE_SIZE, updateInsight } from './api'
 import { BulkActions } from './bulk-actions'
 import { DraftRow } from './draft-row'
@@ -42,7 +42,7 @@ const TYPES = [
   { value: 'JSON', label: 'Other' },
 ]
 
-type TabName = 'all' | 'alerts' | NonNullable<ListSearch['tab']>
+type TabName = 'all' | NonNullable<ListSearch['tab']>
 const TABS: { value: TabName; label: string }[] = [
   { value: 'all', label: 'All insights' },
   { value: 'yours', label: 'My insights' },
@@ -60,12 +60,9 @@ export function InsightsPage() {
   const teamId = useTeamId()
   const navigate = useNavigate()
   const { tab = 'all' } = useSearch({ from: '/signed-in/project/$teamId/insights' })
-  useShortcut('s then q', 'SQL editor', () => void navigate({ to: '/project/$teamId/sql', params: { teamId } }), { group: 'Insights' })
-  const go = (next: TabName) => {
-    if (next === 'alerts') void navigate({ to: '/project/$teamId/alerts', params: { teamId } })
-    else void navigate({ to: '/project/$teamId/insights', params: { teamId }, search: next === 'all' ? {} : { tab: next } })
-  }
-  const content = tab === 'notifications' ? <Notifications /> : tab === 'history' ? <History scope="Insight" /> : <List key={tab} isMine={tab === 'yours'} />
+  const go = (next: TabName) => void navigate({ to: '/project/$teamId/insights', params: { teamId }, search: next === 'all' ? {} : { tab: next } })
+  const others = { alerts: <AlertsTab />, notifications: <Notifications />, history: <History scope="Insight" /> }
+  const content = tab === 'all' || tab === 'yours' ? <List key={tab} isMine={tab === 'yours'} /> : others[tab]
   return (
     <>
       <PageHeader title="Insights" description="Charts and tables about what people do in your product." actions={<NewInsightButton />} />
@@ -336,7 +333,7 @@ function PageLine({ page, count, onPage }: { page: number; count: number; onPage
   return (
     <nav aria-label="Pages" className="flex items-center justify-end gap-2 border-t border-line px-3 py-2 text-muted">
       <span className="tabular-nums">
-        {from > count ? 'No insights here' : `${formatNumber(from)}–${formatNumber(to)}`} of {formatNumber(count)} {count === 1 ? 'insight' : 'insights'}
+        {from > count ? 'Nothing on this page' : `${formatNumber(from)}–${formatNumber(to)}`} of {plural(count, 'insight')}
       </span>
       <IconButton size="sm" label="Previous page" disabled={page <= 1} icon={<ChevronLeft size={14} aria-hidden />} onClick={() => onPage(Math.min(last, page - 1))} />
       <IconButton size="sm" label="Next page" disabled={page >= last} icon={<ChevronRight size={14} aria-hidden />} onClick={() => onPage(page + 1)} />

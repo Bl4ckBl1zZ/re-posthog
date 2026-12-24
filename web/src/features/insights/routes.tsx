@@ -6,7 +6,7 @@ import { searchFlag, searchJson, searchNumber, searchOneOf, searchText } from '@
 
 const TYPES = ['TRENDS', 'FUNNELS', 'RETENTION', 'PATHS', 'STICKINESS', 'LIFECYCLE', 'SQL', 'JSON'] as const
 
-const TABS = ['yours', 'notifications', 'history'] as const
+const TABS = ['yours', 'alerts', 'notifications', 'history'] as const
 
 export interface ListSearch {
   /** Without it, all insights. */

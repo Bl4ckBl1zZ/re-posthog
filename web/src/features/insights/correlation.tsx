@@ -13,6 +13,7 @@ import { EmptyState } from '@/components/states'
 import { type Column, DataTable } from '@/components/table'
 import { Tabs } from '@/components/tabs'
 import { formatNumber } from '@/lib/format'
+import { eventLabel, propertyLabel } from '@/lib/labels'
 import { useSettled } from '@/lib/use-settled'
 
 import type { Actors } from './actors'
@@ -81,7 +82,7 @@ export function correlationActors(query: QueryNode, { name, value }: Found, conv
   }
 }
 
-const label = ({ name, value }: Pick<Found, 'name' | 'value'>) => (value === undefined ? name : `${name}: ${value || 'not set'}`)
+const label = ({ name, value }: Pick<Found, 'name' | 'value'>) => (value === undefined ? eventLabel(name) : `${propertyLabel(name)}: ${value || 'not set'}`)
 
 /** 3 for odds that are three times higher or three times lower. */
 const strength = ({ odds_ratio: odds }: Found) => (odds < 1 ? 1 / odds : odds)
@@ -180,7 +181,7 @@ interface ListProps {
   onChange: (values: string[]) => void
 }
 
-const toOption = (name: string) => ({ value: name, label: name })
+const toOption = (labelOf: (name: string) => string) => ({ name }: { name: string }) => ({ value: name, label: labelOf(name) })
 
 function EventsLeftOut({ teamId, values, onChange }: ListProps) {
   const [search, setSearch] = useState('')
@@ -191,7 +192,7 @@ function EventsLeftOut({ teamId, values, onChange }: ListProps) {
         allowCustom
         aria-label="Without these events"
         placeholder="Events"
-        options={(events.data ?? []).map(({ name }) => toOption(name))}
+        options={(events.data ?? []).map(toOption(eventLabel))}
         loading={events.isFetching}
         onSearch={setSearch}
         values={values}
@@ -210,7 +211,7 @@ function PropertiesOf({ teamId, values, onChange, group }: ListProps & { group: 
         allowCustom
         aria-label="Properties to compare"
         placeholder="Properties"
-        options={(found.data ?? []).map(({ name }) => toOption(name))}
+        options={(found.data ?? []).map(toOption(propertyLabel))}
         loading={found.isFetching}
         onSearch={setSearch}
         values={values}
@@ -266,7 +267,7 @@ function Table({ teamId, query, onPick, onLeaveOut }: TableProps) {
       id: 'without',
       header: 'Leave out',
       hideHeader: true,
-      cell: (row) => <IconButton label={`Leave out ${row.name}`} icon={<Ban size={14} aria-hidden />} onClick={() => onLeaveOut(row)} />,
+      cell: (row) => <IconButton label={`Leave out ${row.value === undefined ? eventLabel(row.name) : propertyLabel(row.name)}`} icon={<Ban size={14} aria-hidden />} onClick={() => onLeaveOut(row)} />,
     },
   ]
   return (

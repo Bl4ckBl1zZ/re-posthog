@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { Bell, ChevronDown, Heart, Mail, Plus, RefreshCw } from 'lucide-react'
+import { Bell, ChevronDown, Heart, Plus, RefreshCw, TriangleAlert } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
@@ -19,7 +19,9 @@ import { EmptyState } from '@/components/states'
 import { TimeAgo } from '@/components/time'
 import { toast } from '@/components/toast'
 import { UnsavedGuard } from '@/components/unsaved-guard'
+import { AlertButton } from '@/features/alerts/alert-button'
 import { useAlertLines } from '@/features/alerts/lines'
+import { SubscriptionButton } from '@/features/alerts/subscription-button'
 import { kindOf as alertKindOf } from '@/features/alerts/values'
 import type { Annotation } from '@/features/annotations/api'
 import { NotesMark } from '@/features/annotations/chart-notes'
@@ -70,6 +72,20 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
 const hasKeys = (value: object | undefined) => value !== undefined && Object.keys(value).length > 0
 /** The looks beside the query, by the form of the chart. */
 const vizOf = ({ vizSpecificOptions }: QueryNode): Record<string, unknown> => (isObject(vizSpecificOptions) ? vizSpecificOptions : {})
+
+const Count = ({ value }: { value: number | undefined }) =>
+  value === undefined || value === 0 ? null : <span className="rounded-sm bg-sunken px-1 text-xs text-muted tabular-nums">{value}</span>
+
+/** An entry of a menu with a line that says what it does. */
+const Described = ({ name, text, count }: { name: string; text: string; count: number | undefined }) => (
+  <span className="flex min-w-0 flex-col">
+    <span className="flex items-center gap-1.5">
+      {name}
+      <Count value={count} />
+    </span>
+    <span className="text-xs text-muted">{text}</span>
+  </span>
+)
 
 interface InsightSceneProps {
   insight: Insight | null
@@ -324,22 +340,42 @@ export function InsightScene({ insight, isEditing, start: wanted, q, forDashboar
       <Button icon={<Plus size={14} aria-hidden />} onClick={() => setOpen('dashboards')}>
         Add to dashboard
       </Button>
-      <Menu
-        align="end"
-        trigger={
-          <Button icon={<Bell size={14} aria-hidden />}>
-            Subscribe
-            <ChevronDown size={14} aria-hidden />
-          </Button>
-        }
-      >
-        <MenuItem icon={<Mail size={14} aria-hidden />} onSelect={() => void goTo('/subscriptions')}>
-          Subscriptions
-        </MenuItem>
-        <MenuItem icon={<Bell size={14} aria-hidden />} disabledReason={canAlert ? undefined : 'Alerts work with trends, funnels and SQL insights.'} onSelect={() => void goTo('/alerts')}>
-          Alerts
-        </MenuItem>
-      </Menu>
+      {insight && !canAlert && (
+        <SubscriptionButton
+          kind="insight"
+          id={insight.id}
+          name={title}
+          render={(_open, count) => (
+            <Button icon={<Bell size={14} aria-hidden />} onClick={() => void goTo('/subscriptions')}>
+              Subscribe
+              <Count value={count} />
+            </Button>
+          )}
+        />
+      )}
+      {insight && canAlert && (
+        <Menu align="end" trigger={<Button icon={<Bell size={14} aria-hidden />}>Monitor</Button>}>
+          {/* Both windows have addresses of their own, so the buttons only give the numbers. */}
+          <AlertButton
+            insightId={insight.id}
+            render={(_open, count) => (
+              <MenuItem icon={<TriangleAlert size={14} aria-hidden />} onSelect={() => void goTo('/alerts')}>
+                <Described name="Alerts" text="Tell me when the insight meets a condition" count={count} />
+              </MenuItem>
+            )}
+          />
+          <SubscriptionButton
+            kind="insight"
+            id={insight.id}
+            name={title}
+            render={(_open, count) => (
+              <MenuItem icon={<Bell size={14} aria-hidden />} onSelect={() => void goTo('/subscriptions')}>
+                <Described name="Subscriptions" text="Send me a report again and again" count={count} />
+              </MenuItem>
+            )}
+          />
+        </Menu>
+      )}
       <LinkButton variant="primary" to="/project/$teamId/insights/$shortId/edit" {...link} search>
         Edit
       </LinkButton>
@@ -498,7 +534,7 @@ export function InsightScene({ insight, isEditing, start: wanted, q, forDashboar
                         series={series}
                         onPick={setActors}
                         {...(!overrides && { onZoom: zoom })}
-                        annotationSlot={(at) => (
+                        noteSlot={(at) => (
                           <NotesMark place={at} onNew={(day) => setWriting({ note: null, start: { ...place, day } })} onEdit={(note) => setWriting({ note, start: place })} />
                         )}
                         {...(drawn?.kind === 'FunnelsQuery' && !overrides && { stepSlot: (step: number) => <FunnelMenu teamId={teamId} query={drawn} step={step} /> })}

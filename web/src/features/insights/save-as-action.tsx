@@ -13,7 +13,6 @@ import { toast } from '@/components/toast'
 import { createAction } from '@/features/actions/api'
 import { eventLabel } from '@/lib/labels'
 
-
 const hasFilters = (node: SeriesNode): node is EventsNode => node.kind === 'EventsNode' && (node.properties ?? []).some(isComplete)
 
 interface SaveAsActionProps {

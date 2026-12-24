@@ -75,7 +75,7 @@ export function InsightPanel(props: InsightPanelProps) {
           <ScenePanelAction
             icon={<Heart size={14} fill={insight?.favorited ? 'currentColor' : 'none'} aria-hidden />}
             label={insight?.favorited ? 'Remove from favourites' : 'Add to favourites'}
-            onClick={() => void onChange({ favorited: !insight?.favorited })}
+            onClick={() => void onChange({ favorited: !insight?.favorited }).catch((error: Error) => toast.error('Could not save', error.message))}
             {...off}
           />
           <ScenePanelAction icon={<LayoutDashboard size={14} aria-hidden />} label="Add to dashboard" onClick={onDashboards} {...off} />

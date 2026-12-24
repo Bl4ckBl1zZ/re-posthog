@@ -177,7 +177,6 @@ function tabsOf(props: EditorProps): Tab[] {
   }
 }
 
-
 function trendsTabs({ query, onChange, results, vizOptions, onVizOptions }: EditorProps): Tab[] {
   const filter = query.trendsFilter ?? {}
   const change = (next: Partial<TrendsFilter>) => onChange({ ...query, trendsFilter: without({ ...filter, ...next }) })

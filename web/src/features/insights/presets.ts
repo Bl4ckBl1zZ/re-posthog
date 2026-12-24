@@ -6,12 +6,13 @@ export const PRESETS = ['BoldNumber', 'ActionsTable', 'ActionsPie', 'WorldMap'] 
 
 /** A new insight of a kind, or trends in one of these forms, which count people. */
 export function presetQuery(display: string | undefined, withoutTests: boolean, event: UsualEvent): InsightQuery | null {
-  if (!PRESETS.some((preset) => preset === display)) return null
+  if (display === undefined || !PRESETS.some((preset) => preset === display)) return null
   const query = newQuery('TrendsQuery', withoutTests, event)
-  const breakdownFilter = {
-    ActionsPie: { breakdown: '$device_type', breakdown_type: 'event' as const },
-    WorldMap: { breakdown: '$geoip_country_code', breakdown_type: 'person' as const },
-  }[display as string]
+  const breakdowns: Record<string, InsightQuery['breakdownFilter']> = {
+    ActionsPie: { breakdown: '$device_type', breakdown_type: 'event' },
+    WorldMap: { breakdown: '$geoip_country_code', breakdown_type: 'person' },
+  }
+  const breakdownFilter = breakdowns[display]
   return {
     ...query,
     series: (query.series ?? []).map((node) => ({ ...node, math: 'dau' })) as NonNullable<InsightQuery['series']>,
