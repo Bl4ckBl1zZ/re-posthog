@@ -2,7 +2,6 @@ import { useRouter, useRouterState } from '@tanstack/react-router'
 import { useEffect, useRef } from 'react'
 
 import type { HogQlFilters } from './api'
-import { takeArrival } from './arrival'
 import type { OutputTab } from './store'
 
 /** What the address of the page has behind the `#`, as in PostHog. Servers never see that part. */
@@ -73,7 +72,7 @@ export function useAddress(teamId: number, now: Address, onOpen: (address: Addre
     const raw = router.history.location.hash.replace(/^#/, '')
     if (raw === written.current) return
     written.current = raw
-    if (raw !== '') open.current(readAddress(takeArrival(router.history.location.pathname) ?? raw))
+    if (raw !== '') open.current(readAddress(raw))
   }, [place, router])
 
   const wanted = writeAddress(now)

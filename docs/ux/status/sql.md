@@ -69,7 +69,7 @@ Not in PostHog; the web app asks with `request()`, as `openapi.json` and `schema
 - `sql.test.tsx` and `e2e/sql.spec.ts` are almost all new, for the new names and layout. All pictures of the SQL page change.
 - `@base-ui/react`: `context-menu`, a menu without a trigger that opens at the pointer (`editor-menu.tsx`), and a menu inside a popover (`variables.tsx`).
 - `exactOptionalPropertyTypes` in `looks-editor.tsx`, `results.tsx` and `address.ts`.
-- `address.ts` builds on how the router (1.172.0, read, not run) writes what is behind the `#`: as it is given, and without line breaks when the app is
-  opened. `arrival.ts` keeps the original for that. After an update of the router, open a link to a query with several lines.
+- `address.ts` builds on how the router (1.172.0, read, not run) writes what is behind the `#`: as it is given. When
+  the app is opened it writes its own form, which has the same meaning. After an update of the router, open a link to a query with several lines.
 - `versions.rs`: the `concat!` with `user_json!`, and the types of its parameters in SQL.
 - `insights.rs` is also changed by `ux/insights`: `change()` has the new lines of both.
