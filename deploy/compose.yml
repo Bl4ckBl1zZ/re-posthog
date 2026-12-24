@@ -124,9 +124,10 @@ services:
       # and 1500 of one address, so that two cannot use them up. What is refused comes back with
       # all the rest, and an SDK gives up after a few times: with 500 for one address, events were lost.
       # Never add `status` here: Traefik then takes maxRequestBodyBytes of memory for each.
-      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold.retry.attempts=40
+      # A label that Traefik does not know makes it leave out all labels of this container. These are for 3.6 and
+      # later, so no `retry.timeout`, which came in 3.7. 29 tries take about 10 s.
+      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold.retry.attempts=29
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold.retry.initialinterval=250ms
-      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold.retry.timeout=10s
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-limit.inflightreq.amount=4000
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-limit.inflightreq.sourcecriterion.requesthost=true
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-each.inflightreq.amount=1500

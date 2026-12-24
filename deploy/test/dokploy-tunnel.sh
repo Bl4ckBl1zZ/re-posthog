@@ -75,6 +75,11 @@ to_new
 sleep 3
 docker restart "$app-app-1" > /dev/null
 sleep 3
+docker stop "$app-app-1" > /dev/null
+sleep 4
+docker start "$app-app-1" > /dev/null
+wait_for old.test '200 '
+sleep 3
 env_file "$newer"
 setting TRAEFIK_HOST old.test
 setting PUBLIC_URL https://old.test
@@ -89,4 +94,4 @@ wait "$probe" || true
 awk '{ n[$4]++; if ($5 > slowest) slowest = $5 } END { for (kind in n) printf "  %d x %s\n", n[kind], kind; printf "  the slowest took %.1f s\n", slowest / 1000 }' "$work/probe"
 if awk '$4 !~ /^200/' "$work/probe" | sort -k3 -n | head -5 | grep .; then fail 'requests failed'; fi
 [[ $(awk '$4 == 200' "$work/probe" | wc -l) -gt 100 && $(awk '$4 == "200-old"' "$work/probe" | wc -l) -gt 50 ]] || fail 'not both products got requests'
-check "without HTTPS, an address goes to this product and back, with a restart and a new version, without a failed request, in $SECONDS s"
+check "without HTTPS, an address goes to this product and back, with a restart, 4 s without the app and a new version, without a failed request, in $SECONDS s"

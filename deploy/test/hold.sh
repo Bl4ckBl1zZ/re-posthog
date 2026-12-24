@@ -2,11 +2,11 @@
 # The way of TRAEFIK_HOST with the labels of compose.yml, a real Traefik, a CA for tests and an app that can
 # break off: nothing is sent twice, everything arrives unchanged, the certificate of another product
 # is used and none is asked for, and what many slow connections do.
-# Needs no image of ours. Usage: hold.sh
+# Needs no image of ours. Usage: [TRAEFIK=v3.8.0] hold.sh. Without it, the oldest version that is known to be in use.
 set -Eeuo pipefail
 trap 'echo "failed: line $LINENO: $BASH_COMMAND" >&2' ERR
 cd "$(dirname "$0")/../.."
-name=pack-hold work=$(mktemp -d) port=22495 plain_port=22494
+name=pack-hold version=${TRAEFIK:-v3.6.7} work=$(mktemp -d) port=22495 plain_port=22494
 own=(--label job=rewrite --label lane=pack)
 end() { local code=$?; trap - EXIT; docker ps -aq --filter "name=^$name" | xargs -r docker rm -fv > /dev/null; docker network rm "$name" > /dev/null 2>&1 || true; rm -rf "$work"; exit $code; }
 trap end EXIT
@@ -43,7 +43,7 @@ chmod a+rX "$work" "$work/ca.pem"
 # As Dokploy sets it up. Without a profile, this CA gives certificates for 90 days or for 6, by chance, and Traefik renews one
 # for 6 days when it starts.
 docker run -d "${own[@]}" --memory 1g --name "$name-traefik" --network "$name" -p "127.0.0.1:$port:443" -p "127.0.0.1:$plain_port:80" -v /var/run/docker.sock:/var/run/docker.sock:ro \
-  -v "$work/ca.pem:/ca.pem:ro" -e LEGO_CA_CERTIFICATES=/ca.pem mirror.gcr.io/library/traefik:v3.8.0 --providers.docker.exposedbydefault=false \
+  -v "$work/ca.pem:/ca.pem:ro" -e LEGO_CA_CERTIFICATES=/ca.pem "mirror.gcr.io/library/traefik:$version" --providers.docker.exposedbydefault=false \
   --entrypoints.web.address=:80 --entrypoints.websecure.address=:443 --certificatesresolvers.letsencrypt.acme.caserver=https://pebble:14000/dir --certificatesresolvers.letsencrypt.acme.email=a@example.com \
   --certificatesresolvers.letsencrypt.acme.storage=/acme.json --certificatesresolvers.letsencrypt.acme.tlschallenge=true --certificatesresolvers.letsencrypt.acme.profile=default > /dev/null
 # The other product, with the domain as Dokploy writes it.
@@ -60,6 +60,9 @@ client() { python3 deploy/test/hold.py client old.test "$port" "$@"; }
 orders() { docker logs "$name-ca" 2>&1 | grep -c 'Issued certificate serial' || true; }
 for _ in {1..60}; do if [[ $(orders) == 1 ]]; then break; fi; sleep 0.5; done
 [[ $(orders) == 1 ]] || fail 'the test has no certificate'
+running=$(docker exec "$name-traefik" traefik version | awk '$1 == "Version:" { print "v" $2 }')
+echo "  Traefik $running"
+[[ $running == "$version" ]] || fail "not Traefik $version"
 sleep 3
 certificate=$(client certificate)
 # What tells why a certificate is another one, without any key.
@@ -89,7 +92,7 @@ check 'without TRAEFIK_HOST, or with a wrong one, the address stays where it is'
 holder old.test
 sleep 3
 client kinds
-[[ $(asks app-1) == 3 ]] || fail 'the address did not move'
+[[ $(asks app-1) == 3 ]] || { docker logs "$name-traefik" 2>&1 | grep -a 'not found' | tail -n 3 || true; fail 'the address did not move'; }
 [[ $(client certificate) == "$certificate" ]] || fail 'another certificate'
 docker rm -f "$name-old" > /dev/null
 sleep 3
@@ -149,7 +152,12 @@ sleep 3
 
 if client once; then check 'nothing is sent to the app twice'; else problem 'something is sent to the app twice, or not answered as it should be'; fi
 
-# 1 s is an update. Up to v0.1.1 the limit of one address was 500, and the app had work with each refusal: up to 34 were
+docker stop -t 0 "$name-app-1" > /dev/null
+if client away; then check 'a request waits about 10 s for the app, and no longer'; else problem 'a request waits too long for the app, or not long enough'; fi
+docker start "$name-app-1" > /dev/null
+sleep 2
+
+# 1 s is an update. With a limit of 500 for one address, and work for the app with each refusal, up to 34 were
 # lost in 4 s, refused each time, and in one of three runs none: so 4 s three times. 8 s is only measured.
 for away in 1 4 4 4 8; do
   (ulimit -n 20000; client burst) & sender=$!

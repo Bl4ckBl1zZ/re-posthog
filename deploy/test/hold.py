@@ -92,11 +92,23 @@ if command == "each":
     same, other = (call("GET", "/warm", headers={"cf-connecting-ip": visitor})[0] for visitor in ("198.51.100.7", "198.51.100.8"))
     held.close()
     must((same, other) == (503, 200), f"the same visitor got {same}, another one {other}")
-    # Nobody else asks for these. Traefik would for the page of a refusal if its service was the app: for /_health
-    # as up to v0.1.1, or for / if no path is given.
+    # Nobody else asks for these. Traefik would for the page of a refusal if its service was the app: for the
+    # path in `query`, or for / without one.
     for page in ("_health", ""):
         asked = int(call("GET", f"/count/{page}", headers={"cf-connecting-ip": "198.51.100.8"})[1])
         must(asked == 0, f"{asked} refusals were work for the app, at /{page}")
+if command == "away":
+    # The app is not there at all. By calculation 9 to 11 s; more for a slow machine.
+    answers, lock = [], threading.Lock()
+    def one():
+        begin = time.time(); status, _ = call("POST", "/away", b"{}")
+        with lock: answers.append((time.time() - begin, status))
+    threads = [threading.Thread(target=one) for _ in range(30)]
+    for thread in threads: thread.start()
+    for thread in threads: thread.join()
+    answers.sort()
+    print(f"  without an app, requests were given up after {answers[0][0]:.1f} to {answers[-1][0]:.1f} s")
+    must({status for _, status in answers} == {502} and answers[0][0] > 7 and answers[-1][0] < 14, f"answers {collections.Counter(status for _, status in answers)}")
 if command == "certificate":
     print(hashlib.sha256(connect().getpeercert(True)).hexdigest())
 if command == "slow":

@@ -107,7 +107,7 @@ Set a copy to S3 in `.env` too: a backup on the same disk does not survive the
 server. See [operations.md](operations.md#backups).
 
 ## Dokploy
-Dokploy starts the stack, so do not run `install` or `update`. Tested with v0.31.
+Dokploy starts the stack, so do not run `install` or `update`. Tested with v0.31. `TRAEFIK_HOST` needs [Traefik 3.6 or later](operations.md#events-during-an-update-or-a-restart).
 
 **1. The image.** Two ways, if it is not public:
 - *Without a registry.* On the machine with the image (for an ARM server the one for `arm64`), send it to the server:

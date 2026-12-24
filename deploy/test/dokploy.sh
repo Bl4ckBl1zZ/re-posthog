@@ -3,6 +3,7 @@
 # backup from a scheduled job and from a terminal, restore, a new version and back.
 # Installs Dokploy on this machine, so only on a VM that is thrown away. As root.
 # Usage: [FORM=compose.gate] dokploy.sh <image>, with it with the optional gate.
+# TRAEFIK=v3.6.7: with this version of Traefik, not the one of the installer.
 # PART=move: only the change of a domain from another product to this one, and back.
 # PART=tunnel: only an address without HTTPS, as behind a Cloudflare Tunnel, that goes from another product to this one and back.
 # PART=pages: only what is lost of pages that people leave, and why.
@@ -22,6 +23,8 @@ address=$(hostname -I | cut -d' ' -f1)
 
 if ! docker service inspect dokploy > /dev/null 2>&1; then
   curl -fsSL https://dokploy.com/install.sh > "$work/install.sh"
+  # Dokploy keeps the Traefik that it was installed with, so a server can have an older one than a new Dokploy brings.
+  if [[ -n ${TRAEFIK:-} ]]; then sed -i "s/traefik:v[0-9][0-9.]*/traefik:$TRAEFIK/g" "$work/install.sh"; fi
   # It refuses if port 443 is in use, also for a moment.
   for _ in {1..6}; do
     if env ADVERTISE_ADDR="$address" bash "$work/install.sh" > "$work/out" 2>&1; then break; fi
@@ -33,6 +36,8 @@ if ! docker service inspect dokploy > /dev/null 2>&1; then
 fi
 for _ in {1..150}; do if curl -fs http://127.0.0.1:3000/api/trpc/settings.health > /dev/null; then break; fi; sleep 2; done
 docker service inspect dokploy --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' | cut -d@ -f1
+echo "Traefik $(docker inspect -f '{{.Config.Image}}' dokploy-traefik)"
+[[ -z ${TRAEFIK:-} || $(docker inspect -f '{{.Config.Image}} {{.State.Status}}' dokploy-traefik) == "traefik:$TRAEFIK running" ]] || { docker logs --tail 20 dokploy-traefik; fail "not Traefik $TRAEFIK"; }
 # Another image with the same program: update-real.sh tests new migrations.
 printf 'FROM %s\nLABEL newer=1\n' "$image" | docker buildx build --builder default -q --load -t "$newer" - > /dev/null
 client signup
