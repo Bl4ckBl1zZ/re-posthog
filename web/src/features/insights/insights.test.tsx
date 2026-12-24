@@ -54,7 +54,7 @@ test('finds, filters and stars insights', async () => {
 
   await user.type(screen.getByRole('searchbox', { name: 'Search for insights' }), 'order')
   await waitFor(() => expect(within(table).queryByText('Visits per day')).toBeNull())
-  expect(router.state.location.search).toMatchObject({ search: 'order' })
+  await waitFor(() => expect(router.state.location.search).toMatchObject({ search: 'order' }))
   await user.click(screen.getByRole('button', { name: 'Add to favourites: From visit to order' }))
   await waitFor(() => expect(insights(world).items[1]?.favorited).toBe(true))
 
