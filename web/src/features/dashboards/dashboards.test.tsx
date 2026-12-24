@@ -1,4 +1,5 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { EditorView } from '@codemirror/view'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, expect, test, vi } from 'vitest'
 
 import { LOSS_TEXT } from '@/features/insights/loss'
@@ -269,9 +270,12 @@ test('adds an insight and a text', async () => {
   await user.click(await screen.findByRole('button', { name: 'Add' }))
   await user.click(await screen.findByRole('menuitem', { name: 'Text' }))
   const dialog = await screen.findByRole('dialog', { name: 'Add text' })
-  await user.type(within(dialog).getByRole('textbox', { name: 'Text' }), '# Goals')
-  // What it looks like is there before it is saved.
-  expect(within(dialog).getByRole('heading', { name: 'Goals' })).toBeTruthy()
+  // The box shows the form of the text, and what is stored has the signs.
+  const box = await within(dialog).findByRole('textbox', { name: 'Text' })
+  const view = EditorView.findFromDOM(box)
+  act(() => view?.dispatch({ changes: { from: 0, insert: '# Goals\n' }, selection: { anchor: 8 } }))
+  expect(box.querySelector('.cm-heading-1')?.textContent).toBe('Goals')
+  act(() => view?.dispatch({ changes: { from: 7, to: 8 } }))
   await user.click(within(dialog).getByRole('button', { name: 'Add text' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   expect(await heading('Goals', 2)).toBeTruthy()

@@ -63,11 +63,13 @@ test('a filter is a step in the history', async ({ page }) => {
   await expect(heading(page, 'Shop overview')).toBeVisible()
 })
 
-test('texts are written with a preview, and the list has its filters', async ({ page, checkPage }) => {
+test('texts are written as they will look, and the list has its filters', async ({ page, checkPage }) => {
   await page.goto('/project/1/dashboard/1?tile=new')
   const dialog = page.getByRole('dialog', { name: 'Add text' })
   await dialog.getByRole('textbox', { name: 'Text' }).fill('# Goals\n\n**Grow**')
-  await expect(dialog.getByRole('heading', { name: 'Goals' })).toBeVisible()
+  // The cursor is in the last line, so the signs of the first one are out of sight.
+  await expect(dialog.locator('.cm-heading')).toHaveText('Goals')
+  await expect(dialog.locator('.cm-bold')).toContainText('Grow')
   await checkPage('dashboard-text')
   await dialog.getByRole('button', { name: 'Add text' }).click()
   await expect(page.getByRole('heading', { level: 2, name: 'Goals' })).toBeInViewport()
