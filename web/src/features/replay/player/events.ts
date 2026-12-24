@@ -74,16 +74,20 @@ async function decode(event: RawEvent & { cv?: unknown }, room: Room): Promise<R
 /**
  * A recorded page can ask browsers to tell other servers which address loads its pictures. Here that is
  * the address of the recording, and for a shared one its secret. `srcdoc` is a page of its own.
+ *
+ * `crossorigin` asks a server whether the site of the recorded page may read a file. Here it would ask
+ * for our site, and get no picture. `integrity` needs that answer. To show a file, neither is needed.
  */
-function dropReferrers(value: unknown) {
-  if (Array.isArray(value)) return value.forEach(dropReferrers)
+const DROPPED = new Set(['referrerpolicy', 'srcdoc', 'crossorigin', 'integrity'])
+function cleanPage(value: unknown) {
+  if (Array.isArray(value)) return value.forEach(cleanPage)
   if (typeof value !== 'object' || value === null) return
   const fields = value as Fields
   for (const [key, inner] of Object.entries(fields)) {
     const name = key.toLowerCase()
     const isReferrer = name === 'name' && typeof inner === 'string' && inner.trim().toLowerCase() === 'referrer'
-    if (name === 'referrerpolicy' || name === 'srcdoc' || isReferrer) delete fields[key]
-    else dropReferrers(inner)
+    if (DROPPED.has(name) || isReferrer) delete fields[key]
+    else cleanPage(inner)
   }
 }
 
@@ -104,7 +108,7 @@ export async function readSnapshots(lines: string, room = newRoom()): Promise<{ 
       const [windowId, event] = JSON.parse(line) as [string, RawEvent]
       if (typeof event.timestamp !== 'number') throw new Error('No time.')
       const readable = toDom(await decode(event, room))
-      if (readable.type === TYPE.Full || readable.type === TYPE.Incremental) dropReferrers(readable.data)
+      if (readable.type === TYPE.Full || readable.type === TYPE.Incremental) cleanPage(readable.data)
       items.push({ windowId, event: readable })
     } catch {
       damaged += 1

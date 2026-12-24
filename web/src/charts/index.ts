@@ -31,6 +31,7 @@ export { PeriodHeatmap, type PeriodHeatmapProps, WeekHeatmap, type WeekHeatmapPr
 export { WorldMap, type WorldMapProps } from './WorldMap'
 export { PlacesCredit } from './ui/PlacesCredit'
 export { ChartCaution } from './core/caution'
+export { ChartIcons } from './core/icons'
 export { type ChartExports, ChartExportsSlot } from './core/exports'
 export { breakdownLabel, formatDuration, formatShare, formatValue } from './core/format'
 export { slotColor } from './core/slots'

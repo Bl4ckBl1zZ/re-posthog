@@ -103,7 +103,7 @@ test("a visit is recorded, played, found, shared and deleted @slow", async ({ pa
   }).toPass({ timeout: 60_000 });
 
   const outside: string[] = [];
-  const watch = (one: typeof page) => one.context().route("https://outside.example/**", (route) => (outside.push(route.request().url()), route.abort()));
+  const watch = (one: typeof page) => one.context().route("https://outside.example/**", (route) => (outside.push(route.request().url()), route.fulfill({ status: 200, contentType: "image/svg+xml", body: "<svg xmlns='http://www.w3.org/2000/svg'/>" })));
   await watch(page);
   // All that the inspector can show, and no recording that follows by itself.
   const choices = { isDev: true, autoplay: null, console: ["info", "warn", "error"], network: ["fetch", "doc", "js", "css", "img", "other"] };
@@ -195,5 +195,6 @@ test("a visit is recorded, played, found, shared and deleted @slow", async ({ pa
     await expect(shared.getByRole("heading", { name: "This link does not work" })).toBeVisible();
   });
   await stranger.close();
-  expect(outside, "requests of the recorded page while it is played").toEqual([]);
+  // Its picture, as on the page itself, and nothing else.
+  expect([...new Set(outside)], "requests of the recorded page while it is played").toEqual(["https://outside.example/logo.png"]);
 });

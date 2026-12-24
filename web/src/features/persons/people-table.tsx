@@ -163,7 +163,7 @@ export function PeopleTable<Row>({
         const value = valueOf(row, code)
         if (isTime(code)) return <TimeCell value={value} zone={team.timezone} isAbsolute={menus.isAbsolute} />
         const property = propertyIn(code)
-        const content = <ValueCell value={value} />
+        const content = <ValueCell value={value} property={property?.key} />
         if (property?.kind !== 'event' || value === '' || !['string', 'number', 'boolean'].includes(typeof value)) return content
         return <Filterable onFilter={() => addFilter(toFilter(property.key, value as string | number | boolean))}>{content}</Filterable>
       },

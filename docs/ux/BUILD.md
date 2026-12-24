@@ -11,8 +11,8 @@ the same layout as PostHog. Release: v0.2.0. The rules of `AGENTS.md` hold: writ
 - **Not the same, on purpose:** logo, name, mascot, illustrations and brand colours of PostHog. Use our tokens and `lucide-react`.
 - Read PostHog for behaviour and write our own code. Nothing is copied line by line. Never open `ee/`.
 - Reference: `C:\Users\user\rewrite\ref\posthog`, its classic shell. What is off behind a feature flag there is not a goal.
-- **Better here** entries stay, if they do not stand in the way of the layout. Safety stays: no raw HTML of events, no pictures of
-  other servers before a click, limits of memory, CSP, checks of rights on the server.
+- **Better here** entries stay, if they do not stand in the way of the layout. Safety stays: no raw HTML of events, no scripts of
+  recorded pages, limits of memory, CSP, checks of rights on the server.
 - Entries that are whole products (sign-in by SSO, transformations, sources, evaluations, playground, notebooks, heatmaps,
   toolbar, workflows, assistant, data warehouse) wait for the owner. Leave their places out, do not show dead buttons.
 

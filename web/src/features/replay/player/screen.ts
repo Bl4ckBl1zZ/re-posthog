@@ -6,10 +6,14 @@ import { canvasPlugin } from './canvas'
 import type { Screen, Size } from './controller'
 import { fieldsOf, forReplayer, type RawEvent, SOURCE, TYPE } from './events'
 
-/** What the recorded page may load. It is what the app may, less all of our own server. */
+/**
+ * What the recorded page may load. It is what the app may, as both policies hold for it, and never
+ * scripts, pages in it or answers to requests. Many old pages name pictures with `http:`. Our page is
+ * a safe one, so browsers would refuse some of them: they are asked for with `https:` instead.
+ */
 const policy = (outside: boolean) => {
   const from = outside ? ' https:' : ''
-  return `default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:${from}; font-src data:${from}; media-src data: blob:${from}`
+  return `default-src 'none'; style-src 'unsafe-inline'${from}; img-src data: blob:${from}; font-src data:${from}; media-src data: blob:${from}${outside ? '; upgrade-insecure-requests' : ''}`
 }
 
 /** Fonts are loaded by our page, not by the recorded one, so its policy does not hold for them. */
@@ -22,8 +26,8 @@ export function isOutsideFont({ type, data }: RawEvent): boolean {
  * rrweb, in an element of the page. The recorded page is in a frame without scripts. Never turn on
  * `UNSAFE_replayCanvas`: it lets the frame run them, and recordings come from anyone.
  *
- * With `outside`, pictures and fonts come from the servers of the recorded page, which then learn
- * that somebody watches it.
+ * With `outside`, pictures, fonts and stylesheets come from the servers of the recorded page, which
+ * then learn that somebody watches it.
  */
 export function createScreen(root: HTMLElement, all: RawEvent[], onSize: (size: Size) => void, outside: boolean): Screen {
   const isAllowed = (event: RawEvent) => outside || !isOutsideFont(event)

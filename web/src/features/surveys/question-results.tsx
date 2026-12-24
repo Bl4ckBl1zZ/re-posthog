@@ -13,6 +13,8 @@ import { Select } from '@/components/select'
 import { ErrorState, LoadingState } from '@/components/states'
 import { Switch } from '@/components/switch'
 import { newInsightLink } from '@/features/insights/links'
+import { ValueIcon } from '@/components/value-icon'
+import { countryNameOf } from '@/components/value-icons'
 import { PersonName } from '@/features/persons/person-card'
 import { RecordingButton } from '@/features/replay/recording-dialog'
 import { cx } from '@/lib/cx'
@@ -405,11 +407,13 @@ const LONG = 160
 
 function AnswerCard({ response, text }: { response: SurveyResponse; text: string }) {
   const { team } = useCurrentProject()
+  const country = response.extra.geoip_country_code
   const from = (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
       <span className="min-w-0 flex-1">
         <PersonName person={{ distinctId: response.distinct_id, id: response.person_id }} />
       </span>
+      {country && <ValueIcon kind="country" value={country} label={response.extra.geoip_country_name ?? countryNameOf(country)} />}
       {response.session_id !== null && <RecordingButton sessionId={response.session_id} at={response.submitted_at} />}
       <span className="tabular-nums">{formatDateTime(response.submitted_at, team.timezone)}</span>
     </div>

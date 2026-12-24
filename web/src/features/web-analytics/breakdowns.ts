@@ -1,4 +1,5 @@
 import type { PropertyFilter } from '@/components/property-filter'
+import { countryNameOf, type IconKind } from '@/components/value-icons'
 
 import type { Drill } from './toggle'
 
@@ -229,7 +230,6 @@ export const FRUSTRATION: Breakdown = {
     'Pages with rage clicks, dead clicks and errors. A rage click is more than three clicks on one place within a second. A dead click does nothing. Errors are exceptions of the page.',
 }
 
-const countries = new Intl.DisplayNames('en', { type: 'region', fallback: 'code' })
 const languages = new Intl.DisplayNames('en', { type: 'language', fallback: 'code' })
 const nameFrom = (names: Intl.DisplayNames, code: string) => {
   try {
@@ -240,10 +240,44 @@ const nameFrom = (names: Intl.DisplayNames, code: string) => {
 }
 
 export const NOT_SET = '(not set)'
-export const countryName = (code: unknown) => (typeof code === 'string' ? nameFrom(countries, code) : NOT_SET)
+export const countryName = (code: unknown) => (typeof code === 'string' ? countryNameOf(code) : NOT_SET)
 
 function toText(value: unknown): string {
   return typeof value === 'string' ? value : JSON.stringify(value)
+}
+
+/** What the picture before a value is made from. */
+export function pictureOf(breakdown: string, value: unknown): { kind: IconKind; value: string } | null {
+  const of = (kind: IconKind, one: unknown) => (typeof one === 'string' && one !== '' ? { kind, value: one } : null)
+  switch (breakdown) {
+    case 'DeviceType':
+      return of('device', value)
+    case 'Browser':
+      return of('browser', value)
+    case 'InAppBrowser':
+      return of('app', value)
+    case 'OS':
+      return of('system', value)
+    case 'Country':
+    case 'Map':
+      return of('country', value)
+    case 'Region':
+    case 'City':
+      return Array.isArray(value) ? of('country', value[0]) : null
+    case 'Language':
+      return typeof value === 'string' && value !== '' ? of('country', countryOfLanguage(value)) : null
+    default:
+      return null
+  }
+}
+
+/** Where a language is spoken: of "de-AT" Austria, and of "de" the country with the most who do. */
+function countryOfLanguage(code: string): string | undefined {
+  try {
+    return new Intl.Locale(code).maximize().region
+  } catch {
+    return undefined
+  }
 }
 
 /** A value as people read it. */

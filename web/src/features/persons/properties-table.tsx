@@ -12,6 +12,7 @@ import { RadioGroup } from '@/components/radio-group'
 import { Checkbox } from '@/components/switch'
 import { toast } from '@/components/toast'
 import { Tooltip } from '@/components/tooltip'
+import { WithIcon } from '@/components/value-icon'
 import { cx } from '@/lib/cx'
 import { describeEvent, propertyLabel } from '@/lib/labels'
 
@@ -226,7 +227,7 @@ function Value({ name, value, onSet }: ValueProps) {
   const type = typeOf(value)
   if (type === 'object' || type === 'array') return <JsonView value={value} />
   if (editing) return <ValueBox name={name} value={value} onSave={save} onCancel={() => setEditing(false)} />
-  const text = <span className="line-clamp-6 text-left wrap-anywhere">{value === null ? 'null' : toText(value)}</span>
+  const text = <span className="line-clamp-6 text-left wrap-anywhere">{value === null ? 'null' : <WithIcon property={name} value={value}>{toText(value)}</WithIcon>}</span>
   const pencil = <Pencil size={12} aria-hidden className="shrink-0 text-muted" />
   const button = 'inline-flex min-w-0 items-center gap-1.5 rounded-sm hover:bg-sunken disabled:opacity-50'
   let shown: ReactNode

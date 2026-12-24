@@ -9,10 +9,12 @@ import { Menu, MenuChoice } from '@/components/menu'
 import { Popover } from '@/components/popover'
 import { breakdownsOf } from '@/components/series/breakdown'
 import { PickBox } from '@/components/switch'
+import { WithIcon } from '@/components/value-icon'
 import { colorLook } from '@/features/sql/looks'
 import { propertyLabel } from '@/lib/labels'
 
 import { type Actors, stickinessActors, trendActors } from './actors'
+import { breakdownIcons } from './breakdown-icons'
 import { ColorMenu } from './color-menu'
 import { type DetailColumn, DetailsCard, detailsData, DetailsTable, NumberButton } from './details-table'
 import type { HiddenSeries } from './hidden'
@@ -104,6 +106,7 @@ export function ResultsTable({ query, onChange, results, title, series, onPick }
   const isBroken = parts.length > 0 || list.some(({ breakdown_value }) => breakdown_value !== undefined && breakdown_value !== null)
   // One event with one breakdown: its name in every row would say nothing.
   const isMerged = isBroken && names.queries.size === 1 && parts.length < 2
+  const icons = breakdownIcons(isStickiness ? null : query.breakdownFilter)
   const isCompared = list.some(({ compare_label }) => compare_label === 'previous')
   const hasBoxes = !isMap && keys.length > 1
   const hidden = new Set(series.hidden)
@@ -166,6 +169,7 @@ export function ResultsTable({ query, onChange, results, title, series, onPick }
           <span className="flex items-center gap-2">
             {hasBoxes && <PickBox label={`Show ${names.labels[row.index]!}`} checked={!hidden.has(key)} onChange={(isShown) => toggle(key, isShown)} />}
             <span className="line-clamp-4 min-w-28 wrap-anywhere" title={name}>
+              {isMerged && icons?.(row.result.breakdown_value)}
               {name}
             </span>
             {isCompared && <Badge>{row.result.compare_label === 'previous' ? 'Previous' : 'Current'}</Badge>}
@@ -186,7 +190,9 @@ export function ResultsTable({ query, onChange, results, title, series, onPick }
           text: (row) => partText(row, index),
           cell: (row) => (
             <span className="line-clamp-4 max-w-80 wrap-anywhere" title={partText(row, index)}>
-              {partText(row, index)}
+              <WithIcon property={part?.property === undefined ? null : String(part.property)} value={valueOfPart(row, index)}>
+                {partText(row, index)}
+              </WithIcon>
             </span>
           ),
         }))

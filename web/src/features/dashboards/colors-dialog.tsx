@@ -16,6 +16,7 @@ import type { BreakdownFilter } from '@/components/series/breakdown'
 import { EmptyState } from '@/components/states'
 import { Switch } from '@/components/switch'
 import { type BreakdownColor, findColor, fixedSlots, propertyKey, valueKey } from '@/features/insights/breakdown-colors'
+import { breakdownIcons } from '@/features/insights/breakdown-icons'
 import { ColorMenu } from '@/features/insights/color-menu'
 import { type ColorTheme, deleteTheme, saveTheme, themesQuery, useOwnColors, WithTheme } from '@/features/insights/themes'
 
@@ -163,6 +164,7 @@ function Values({ values, colors, onChange }: { values: readonly Found[]; colors
               }}
             />
             <span className="min-w-0 flex-1 truncate" title={label}>
+              {breakdownIcons(filter)?.(value)}
               {label}
             </span>
             <span className="truncate text-xs text-muted">{property === 'cohort' ? 'Cohort' : String(filter.breakdowns?.map((one) => one.property).join(', ') ?? filter.breakdown)}</span>

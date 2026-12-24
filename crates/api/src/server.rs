@@ -60,9 +60,10 @@ const STUCK_RETRY: Duration = Duration::from_secs(15);
 type Waiting = watch::Receiver<Option<String>>;
 
 /// The app has no scripts from elsewhere and none in the page itself. Styles set by
-/// scripts are allowed, because charts and lists place their parts that way.
+/// scripts are allowed, because charts and lists place their parts that way. Styles, pictures
+/// and fonts of other servers are for recorded pages: their frame inherits this policy.
 pub(crate) const CONTENT_POLICY: &str = "default-src 'self'; script-src 'self'; \
-    style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; \
+    style-src 'self' 'unsafe-inline' https:; img-src 'self' data: blob: https:; \
     font-src 'self' data: https:; media-src 'self' data: blob: https:; connect-src 'self'; \
     worker-src 'self' blob:; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; \
     form-action 'self'; frame-ancestors 'self'";

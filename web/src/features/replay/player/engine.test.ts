@@ -1,5 +1,5 @@
 import { gzipSync } from 'node:zlib'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 import { resolveDate } from '../filters'
 import { canvasPicture } from './canvas'
@@ -32,6 +32,23 @@ describe('reading', () => {
       ['a', { source: 0, adds: [1], removes: [], texts: [], attributes: [2] }],
       ['b', { width: 1 }],
     ])
+  })
+
+  test('pictures are asked for without the site of the recorded page', async () => {
+    const node = { tagName: 'img', attributes: { src: 'https://a.example/1.png', srcset: 'https://a.example/2.png 2x', crossorigin: 'anonymous', integrity: 'sha384-x', loading: 'lazy' } }
+    const { items } = await readSnapshots(JSON.stringify(['a', { type: 2, timestamp: 1, data: { node } }]))
+    expect(items[0]?.event.data).toEqual({ node: { tagName: 'img', attributes: { src: 'https://a.example/1.png', srcset: 'https://a.example/2.png 2x', loading: 'lazy' } } })
+  })
+
+  test.each([
+    [null, true],
+    ['yes', true],
+    ['no', false],
+  ])('files of other servers with %s in the browser: %s', async (stored, expected) => {
+    if (stored !== null) localStorage.setItem('replay outside', stored)
+    vi.resetModules()
+    const { allowsOutside } = await import('./outside')
+    expect(allowsOutside()).toBe(expected)
   })
 
   test('a page cannot ask for the address of the recording', async () => {

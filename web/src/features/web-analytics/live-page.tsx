@@ -25,6 +25,7 @@ import { CleanPaths, FiltersButton } from './filter-bar'
 import { type Counted, type LiveSummary, withOther } from './live-window'
 import { useLiveViews } from './use-live-views'
 import { useWebState } from './use-search'
+import { ValueName } from './value-name'
 
 const CARDS = ['minutes', 'pages', 'referrers', 'devices', 'browsers', 'countries', 'events'] as const
 type CardId = (typeof CARDS)[number]
@@ -189,7 +190,7 @@ function Shares({ items, total, unit, kind, empty }: { items: Counted[]; total: 
           const label = value === 'Other' ? value : showValue(kind, value)
           return (
             <li key={value ?? ''} title={`${label}: ${formatNumber(count)}`} className={cx('flex items-center gap-2 text-xs', index === 0 ? 'font-medium' : 'text-muted')}>
-              <span className="w-24 truncate">{label}</span>
+              <span className="w-28 truncate">{value === 'Other' ? label : <ValueName breakdown={kind} value={value} />}</span>
               <span aria-hidden className="h-2 flex-1 overflow-hidden rounded-full bg-sunken">
                 <span className="block h-full rounded-full transition-[width] duration-300" style={{ width: `${share * 100}%`, backgroundColor: slotColor(index) }} />
               </span>

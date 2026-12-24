@@ -276,7 +276,7 @@ function SessionCell({ column, value, zone, isAbsolute, onFilter }: { column: st
   if (code === '$is_bounce') return value === null ? <ValueCell value={null} /> : value === true || value === 1 ? 'Yes' : 'No'
   if (NUMBERS.test(code)) return <span className="tabular-nums">{text === '' ? '–' : formatNumber(Number(text))}</span>
   if (Array.isArray(value)) return <span title={value.map(toText).join('\n')}>{value.map(toText).join(', ')}</span>
-  const content = <ValueCell value={value} />
+  const content = <ValueCell value={value} property={code} />
   if (!/^\$[\w$]+$/.test(code) || text === '') return content
   return <Filterable onFilter={() => onFilter({ type: 'session', key: code, operator: 'exact', value: [text] })}>{content}</Filterable>
 }

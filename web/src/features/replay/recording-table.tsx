@@ -1,12 +1,14 @@
+import { useQuery } from '@tanstack/react-query'
 import { linkOptions } from '@tanstack/react-router'
-import type { ComponentProps, ReactNode } from 'react'
+import { type ComponentProps, type ReactNode, useMemo } from 'react'
 
 import { useCurrentProject } from '@/app/session'
 import { Badge } from '@/components/badge'
 import { type Column, DataTable } from '@/components/table'
 import { formatDateTime, formatNumber } from '@/lib/format'
 
-import type { Recording } from './api'
+import { propertiesQuery, type Recording } from './api'
+import { Facts } from './device'
 import { formatClock, shortUrl } from './format'
 
 type TableProps = ComponentProps<typeof DataTable<Recording>>
@@ -22,14 +24,24 @@ interface RecordingTableProps extends Pick<TableProps, 'rows' | 'sort' | 'onSort
 
 const COMPACT = new Set(['person', 'start_time', 'duration', 'click_count', 'console_error_count'])
 
+/** What the server takes in one question. */
+const WITH_FACTS = 50
+
 /** Ids of columns are the orders of the server. */
 export function RecordingTable({ label, error, onRetry, action, compact = false, ...table }: RecordingTableProps) {
   const { team } = useCurrentProject()
+  const ids = useMemo(() => (compact ? (table.rows ?? []).slice(0, WITH_FACTS).map(({ id }) => id) : []), [compact, table.rows])
+  const { data: properties } = useQuery(propertiesQuery(team.id, ids))
   const columns: Column<Recording>[] = [
     {
       id: 'person',
       header: 'Person',
-      cell: (row) => <span className="font-medium wrap-anywhere">{row.person_name ?? row.distinct_id}</span>,
+      cell: (row) => (
+        <span className="flex flex-wrap items-center gap-x-2">
+          <span className="font-medium wrap-anywhere">{row.person_name ?? row.distinct_id}</span>
+          {compact && <Facts properties={properties?.[row.id]} recording={row} />}
+        </span>
+      ),
     },
     {
       id: 'start_time',

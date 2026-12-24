@@ -9,6 +9,7 @@ import { Dialog } from '@/components/dialog'
 import { KeyPicker } from '@/components/property-filter/key-picker'
 import { EmptyState, ErrorState, LoadingState, Skeleton } from '@/components/states'
 import { Tooltip } from '@/components/tooltip'
+import { WithIcon } from '@/components/value-icon'
 import { formatShare, PieChart, slotColor, type TrendResult } from '@/charts'
 import { cx } from '@/lib/cx'
 import { formatDateTime, formatNumber } from '@/lib/format'
@@ -295,7 +296,11 @@ function Row({ issue, scope, property, title, onFilter, onOpen, onRemove }: RowP
                   value === null && 'border-line text-muted',
                 )}
               >
-                <span className="block truncate">{value ?? NONE}</span>
+                <span className="block truncate">
+                  <WithIcon property={property} value={value}>
+                    {value ?? NONE}
+                  </WithIcon>
+                </span>
               </button>
             ))}
             {rest > 0 && (
@@ -342,12 +347,13 @@ function Details({ issueId, scope, property, onPick }: DetailsProps) {
           if (picked) onPick(picked.value)
         }}
       />
-      <ValueList total={data.total} results={data.results} rest={rest} onPick={onPick} />
+      <ValueList property={property} total={data.total} results={data.results} rest={rest} onPick={onPick} />
     </div>
   )
 }
 
 interface ValueListProps {
+  property: string
   total: number
   results: readonly ValueCount[]
   rest?: number
@@ -355,7 +361,7 @@ interface ValueListProps {
   onPick: (value: string | null) => void
 }
 
-function ValueList({ total, results, rest = 0, none = NONE, onPick }: ValueListProps) {
+function ValueList({ property, total, results, rest = 0, none = NONE, onPick }: ValueListProps) {
   return (
     <ul aria-label="Values" className="flex max-h-96 flex-col overflow-y-auto">
       {results.map(({ value, count }) => (
@@ -366,7 +372,9 @@ function ValueList({ total, results, rest = 0, none = NONE, onPick }: ValueListP
             onClick={() => onPick(value)}
             className={cx('min-w-0 flex-1 rounded-sm py-1 text-left wrap-anywhere hover:text-accent hover:underline', value === null && 'text-muted')}
           >
-            {value ?? none}
+            <WithIcon property={property} value={value}>
+              {value ?? none}
+            </WithIcon>
           </button>
           {value !== null && <CopyButton text={value} label={`Copy ${value}`} />}
           <span className="tabular-nums">{formatNumber(count)}</span>
@@ -395,7 +403,7 @@ function Values({ issue, scope, title, property, none, onFilter, onUndo }: Previ
           data.results.length === 0 ? (
             <EmptyState title="No exceptions in this time" />
           ) : (
-            <ValueList total={data.total} results={data.results} {...(none !== undefined && { none })} onPick={(value) => onFilter(property, value)} />
+            <ValueList property={property} total={data.total} results={data.results} {...(none !== undefined && { none })} onPick={(value) => onFilter(property, value)} />
           )
         ) : error ? (
           <ErrorState error={error} onRetry={() => void refetch()} />

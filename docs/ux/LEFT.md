@@ -42,8 +42,6 @@ Of the 516 flows of [README.md](README.md) that differed from PostHog, 466 are d
 |---|---|---|
 | 9 | Filter recordings by mouse activity | Small: the number is stored, the list does not ask for it |
 | 28 | Clips, GIF and MP4 of a recording | Limit: no browser on the server. Picture and JSON are done |
-| 29 | Pictures and fonts of other servers without a click | Choice: those servers would see who watches |
-| 30 | Stylesheets of other servers | Choice: a sheet can read the recorded page |
 | 31 | Summaries of recordings by AI | Owner: assistant |
 | 32 | An issue in GitHub or Linear from a recording | Limit: no such connection |
 | 65 | Old and new values in the history of a person | Choice: more people can read the history than the properties |

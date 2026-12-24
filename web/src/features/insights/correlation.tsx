@@ -13,6 +13,7 @@ import { EmptyState } from '@/components/states'
 import { type Column, DataTable } from '@/components/table'
 import { Tabs } from '@/components/tabs'
 import { formatNumber } from '@/lib/format'
+import { WithIcon } from '@/components/value-icon'
 import { eventLabel, propertyLabel } from '@/lib/labels'
 import { useSettled } from '@/lib/use-settled'
 
@@ -250,7 +251,18 @@ function Table({ teamId, query, onPick, onLeaveOut }: TableProps) {
       ),
   })
   const columns: Column<Found>[] = [
-    { id: 'name', header: 'With', cell: (row) => <span className="wrap-anywhere">{label(row)}</span>, sortValue: label },
+    {
+      id: 'name',
+      header: 'With',
+      sortValue: label,
+      cell: (row) => (
+        <span className="wrap-anywhere">
+          <WithIcon property={row.name} value={row.value}>
+            {label(row)}
+          </WithIcon>
+        </span>
+      ),
+    },
     {
       id: 'odds',
       header: 'Odds of coming through',

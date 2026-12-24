@@ -153,7 +153,7 @@ trend 22 ms, with `FINAL` 263 ms.
 - Cohorts lane: for insights a `cohort` condition with `not_in` counts as negated
   (posthog/models/property/parse.py), see crates/migrate/src/convert/README.md.
 - Security headers in the server: `default-src 'self'; script-src 'self'; style-src 'self'
-  'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; media-src 'self'
+  'unsafe-inline' https:; img-src 'self' data: blob: https:; font-src 'self' data:; media-src 'self'
   data: blob: https:; connect-src 'self'; worker-src 'self' blob:; frame-src 'self' blob:
   about:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`,
   `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`. The live event stream

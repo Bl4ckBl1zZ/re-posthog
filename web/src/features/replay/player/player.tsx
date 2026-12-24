@@ -1,5 +1,6 @@
 import {
   ChevronFirst,
+  FastForward,
   ImageOff,
   Images,
   LoaderCircle,
@@ -8,7 +9,6 @@ import {
   Pause,
   Play,
   RotateCcw,
-  SkipForward,
   StepForward,
   Volume2,
   VolumeX,
@@ -54,7 +54,9 @@ interface PlayerProps {
   bar?: ReactNode
   /** Between the picture and the controls, such as a box for a comment. */
   drawer?: ReactNode
-  /** Buttons among the controls. */
+  /** Before the speed, for developers. */
+  inspect?: ReactNode
+  /** Buttons before the one for the full screen. */
   tools?: ReactNode
   next?: Next | undefined
   /** Keys of the page around it. */
@@ -68,7 +70,7 @@ interface PlayerProps {
 }
 
 export function Player(props: PlayerProps) {
-  const { controller, state, screen, start, end, markers, zone, bar, drawer, tools, next, keys, isInspecting = false, fills = false, isBare = false } = props
+  const { controller, state, screen, start, end, markers, zone, bar, drawer, inspect, tools, next, keys, isInspecting = false, fills = false, isBare = false } = props
   const root = useRef<HTMLElement>(null)
   const isFull = useFullScreen()
   const outside = useOutside()
@@ -153,7 +155,7 @@ export function Player(props: PlayerProps) {
             </button>
           </Tooltip>
           <span className="flex-1" />
-          {tools}
+          {inspect}
           {/* A native one, since popups of the page are not visible in full screen. */}
           <select
             aria-label="Speed"
@@ -172,23 +174,27 @@ export function Player(props: PlayerProps) {
               </option>
             ))}
           </select>
-          <IconButton
-            label={skips ? 'Skips inactivity. Show it' : 'Shows inactivity. Skip it'}
+          <Button
             size="sm"
             variant={skips ? 'secondary' : 'ghost'}
             aria-pressed={skips}
-            icon={<SkipForward size={16} aria-hidden />}
+            aria-label="Skip inactivity"
+            title={skips ? 'Skips inactivity. Click to play it' : 'Skip inactivity'}
+            icon={<FastForward size={14} aria-hidden />}
             onClick={() => {
               controller.setSkips(!skips)
               setPreferences({ skips: !skips })
             }}
-          />
+          >
+            <span className="max-lg:hidden">Skip inactivity</span>
+          </Button>
           <IconButton
-            label={outside ? 'Block pictures and fonts from other servers' : 'Load pictures and fonts from other servers'}
+            label={outside ? 'Block pictures, fonts and styles from other servers' : 'Load pictures, fonts and styles from other servers'}
             size="sm"
             icon={outside ? <Images size={16} aria-hidden /> : <ImageOff size={16} aria-hidden />}
             onClick={() => setOutside(!outside)}
           />
+          {tools}
           <IconButton
             label={isFull ? 'Leave full screen (F)' : 'Full screen (F)'}
             size="sm"

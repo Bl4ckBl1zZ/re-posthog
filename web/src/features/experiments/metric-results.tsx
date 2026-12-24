@@ -7,6 +7,7 @@ import { Banner } from '@/components/banner'
 import { Button } from '@/components/button'
 import { QueryView } from '@/components/query-view'
 import { type Column, DataTable } from '@/components/table'
+import { breakdownIcons } from '@/features/insights/breakdown-icons'
 import { cx } from '@/lib/cx'
 import { formatNumber } from '@/lib/format'
 
@@ -62,11 +63,15 @@ export function MetricResults({ experiment, metric }: { experiment: Experiment; 
 
 /** The same for parts of the people. */
 export function ResultParts({ metric, result, relative }: { metric: Metric; result: MetricResult; relative: boolean }) {
+  const icons = breakdownIcons(metric.breakdownFilter)
   return (result.breakdown_results ?? []).map(({ breakdown_value: value, baseline, variants }) => {
     const part = value.map((name) => (name === NO_VALUE ? '(none)' : name)).join(', ')
     return (
       <section key={part} aria-label={part} className="border-t border-line pt-2">
-        <p className="px-4 text-xs font-medium">{part}</p>
+        <p className="px-4 text-xs font-medium">
+          {icons?.(value)}
+          {part}
+        </p>
         <ResultTable metric={metric} result={{ baseline, variant_results: variants }} relative={relative} part={part} />
       </section>
     )

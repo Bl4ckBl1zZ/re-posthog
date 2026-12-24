@@ -4,7 +4,7 @@ import type { LiveEvent } from '@/features/events/api'
 import type { PropertyFilter } from '@/components/property-filter'
 
 import { chartInterval, conditionsOf, graphOf, intervalOf } from './api'
-import { DEVICES, PAGES, PLACES, showValue, SOURCES } from './breakdowns'
+import { DEVICES, PAGES, pictureOf, PLACES, showValue, SOURCES } from './breakdowns'
 import { tableOf } from './breakdown-tile'
 import { pathCleaner } from './clean-path'
 import { hostOf } from './domains'
@@ -47,6 +47,13 @@ test('periods are short for short ranges', () => {
 
 test('values are shown as people read them', () => {
   expect(showValue('Country', 'DE')).toBe('Germany')
+  expect(pictureOf('Country', 'DE')).toEqual({ kind: 'country', value: 'DE' })
+  expect(pictureOf('Region', ['US', 'CA', 'California'])).toEqual({ kind: 'country', value: 'US' })
+  expect(pictureOf('City', [null, null])).toBeNull()
+  expect(pictureOf('Language', 'de-AT')).toEqual({ kind: 'country', value: 'AT' })
+  expect(pictureOf('Language', 'de')).toEqual({ kind: 'country', value: 'DE' })
+  expect(pictureOf('OS', 'Windows')).toEqual({ kind: 'system', value: 'Windows' })
+  expect(pictureOf('Page', '/')).toBeNull()
   expect(showValue('Country', null)).toBe('(not set)')
   expect(showValue('City', ['US', null])).toBe('(not set), United States')
   expect(showValue('Timezone', -5.5)).toBe('UTC−05:30')

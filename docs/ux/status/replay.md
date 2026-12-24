@@ -36,8 +36,8 @@ The lane is merged, and v0.2.0 was compiled and tested as a whole. What each run
 | 26 | Name leads to the person | done | `PersonName` of lane `people` |
 | 27 | Comments and emoji | done | Through `features/discussion`, with the moment in `item_time`. Marks on the seek bar, in the inspector and below the player; a click jumps there |
 | 28 | Screenshot, clip, export | partly | Screenshot (PNG) and JSON. **No clips, GIF or MP4**: they need a browser on the server, and the task says not to build them. Pictures of other servers are missing in a screenshot |
-| 29 | Pictures and fonts of others | not | On purpose: only after a click, or their servers see who watches (`docs/differences.md`) |
-| 30 | Stylesheets of others | not | On purpose: a sheet can read parts of the page (`docs/differences.md`) |
+| 29 | Pictures and fonts of others | done | Shown from the start, by wish of the owner. A button blocks them (`docs/differences.md`) |
+| 30 | Stylesheets of others | done | With the same button |
 | 31 | Summaries by AI | not | Known; there is nothing on the server for it |
 | 32 | GitHub or Linear issue | not | There is no such connection for recordings |
 | 33 | Waterfall | done | Tab "Network" in dev mode |
@@ -57,7 +57,7 @@ The lane is merged, and v0.2.0 was compiled and tested as a whole. What each run
 ## Pages compared, and what still differs
 
 - **List and player** (`SessionRecordings.tsx`, `playlist`, `player`): no "Load recording file" (needs a licence there). PostHog has a button for clips.
-  Ours has one more button, for pictures of other servers.
+  Ours has one more button, which blocks pictures, fonts and styles of other servers.
 - **Collections** (`collections`): the ready lists "exported" and "frustrated" are missing. They need data that we do not keep. The recordings in a collection cannot be sorted there. "New collection" makes one at once, as in PostHog, but
   `?new=true` asks for a name first, so that a link alone never stores anything.
 - **Settings**: web and mobile share one form for the conditions; PostHog has tabs. Authorised domains can still be changed, PostHog only shows them.
