@@ -135,11 +135,13 @@ async function compare(what: string) {
   if (wrong) problem(`${what}: ${wrong} of ${all} sessions are wrong, such as ${first.slice(0, 400)}`);
 }
 /** Every event that was taken is there, once. */
+let sentBefore = 0;
 async function complete(what: string, load: Load) {
-  await until("all events are stored", 180, async () => Number(await ask(STORED)) >= load.sent.size).catch(() => undefined);
+  const sent = (sentBefore += load.sent.size);
+  await until("all events are stored", 180, async () => Number(await ask(STORED)) >= sent).catch(() => undefined);
   const [unique, all] = (await ask("SELECT uniqExact(uuid), count() FROM events FINAL WHERE distinct_id LIKE 'live-%'")).split("\t").map(Number);
-  say(`${what}: ${load.sent.size} events sent, ${unique} stored`);
-  if (unique! < load.sent.size) problem(`${what}: ${load.sent.size - unique!} events are lost`);
+  say(`${what}: ${sent} events sent so far, ${unique} stored`);
+  if (unique! < sent) problem(`${what}: ${sent - unique!} events are lost`);
   if (all !== unique) problem(`${what}: ${all! - unique!} events are there twice`);
 }
 const share = async () => {

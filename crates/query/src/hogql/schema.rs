@@ -1774,7 +1774,7 @@ impl TableUse {
                             Sql::Infix("OR", vec![inside, time])
                         }));
                         let mut far = vec![apart(1)];
-                        far.extend(time(id));
+                        far.extend(time(id.clone()));
                         // The table takes any text with a 7 at the right place for an id with a
                         // time, which is then far from all events.
                         let other = Sql::Infix("AND", vec![apart(1), is_no_uuid(id)]);
