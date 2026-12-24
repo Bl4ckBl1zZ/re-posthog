@@ -110,6 +110,7 @@ if [[ -n $back ]]; then
 fi
 if [[ -n $back && $(orders) == 1 ]]; then check 'the address moves with its certificate, and none is ordered, also when the other product is gone and Traefik starts again'
 else about_certificate "$restarted"; problem 'another certificate, or none, after Traefik was started again'; fi
+ordered=$(orders)
 
 # TRAEFIK_HTTP_ENTRYPOINT and CLIENT_IP_HEADER.
 moved() { # who has to get three requests at plain.test
@@ -141,7 +142,7 @@ plain each
 docker rm -f "$name-postgres-1" > /dev/null
 sleep 3
 moved plain
-[[ $(orders) == 1 ]] || fail "$(orders) certificates were ordered"
+[[ $(orders) == "$ordered" ]] || problem "$(orders) certificates were ordered, $ordered before the part without HTTPS"
 check 'an address without HTTPS moves with TRAEFIK_HTTP_ENTRYPOINT and back, without a redirect, is held too, and each visitor of a tunnel has a limit'
 holder old.test
 sleep 3
