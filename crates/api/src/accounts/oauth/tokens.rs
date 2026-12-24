@@ -239,6 +239,8 @@ impl Accounts {
                 Some(asked)
             }
         };
+        // After the check for a thief, which must not depend on it. The token stays good.
+        self.limits.refreshes.check(grant.id)?;
         let used = sqlx::query("UPDATE oauth_tokens SET used_at = now() WHERE token_hash = $1");
         used.bind(&hash).execute(&mut *db).await?;
         let tokens = give(&mut db, &grant, narrow).await?;
@@ -320,8 +322,12 @@ pub async fn introspect(
              'user_distinct_id', u.uuid,
              'scoped_teams', coalesce(to_jsonb(g.scoped_teams), '[]'),
              'scoped_organizations', coalesce(to_jsonb(g.scoped_organizations), '[]'),
-             'current_team_id', coalesce(g.default_team, u.last_team_id),
-             'current_organization_id', u.last_organization_id)
+             'current_team_id', coalesce(g.default_team, CASE WHEN g.scoped_teams IS NULL
+                 AND g.scoped_organizations IS NULL THEN u.last_team_id END),
+             'current_organization_id', CASE WHEN g.scoped_teams IS NULL
+                 AND (g.scoped_organizations IS NULL
+                     OR u.last_organization_id = ANY(g.scoped_organizations))
+                 THEN u.last_organization_id END)
          FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id
          JOIN oauth_clients c ON c.id = g.client_id JOIN users u ON u.id = g.user_id
          WHERE t.token_hash = $1 AND g.id = $2::text::uuid",

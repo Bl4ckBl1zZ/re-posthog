@@ -374,6 +374,63 @@ async fn refresh_tokens_rotate() {
     refresh(server, &app.client, &last).await.expect(400);
 }
 
+/// Each new pair leaves rows for a month.
+#[tokio::test]
+async fn one_app_cannot_ask_for_new_tokens_without_end() {
+    let app = connected(json!({})).await;
+    let server = &app.server;
+    let mut token = app.refresh.clone();
+    // The clock of the tests stands still.
+    for _ in 0..60 {
+        let reply = refresh(server, &app.client, &token).await.expect(200);
+        token = text(&reply, "refresh_token");
+    }
+    let reply = refresh(server, &app.client, &token).await.expect(429);
+    assert_eq!(reply.body["error"], "temporarily_unavailable");
+    // It was not used up, and the app is still connected.
+    let used = "SELECT count(*) FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id
+         WHERE g.user_id = $1 AND t.is_refresh AND t.used_at IS NULL";
+    let left: i64 = sqlx::query_scalar(used)
+        .bind(app.person.id)
+        .fetch_one(&server.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 1);
+}
+
+/// Where the person is at the moment is nothing for an app that may not go there.
+#[tokio::test]
+async fn an_app_for_one_project_learns_no_other_place() {
+    let app = connected(json!({})).await;
+    let server = &app.server;
+    sqlx::query("UPDATE users SET last_organization_id = $2, last_team_id = $3 WHERE id = $1")
+        .bind(app.person.id)
+        .bind(app.organization)
+        .bind(app.teams[1])
+        .execute(&server.pool)
+        .await
+        .unwrap();
+    let who = As::Key(app.access.clone());
+    let ask = async || {
+        let body = json!({"token": app.access});
+        let reply = server.post(&who, "/oauth/introspect", body).await;
+        reply.expect(200).body
+    };
+    let all = ask().await;
+    assert_eq!(all["current_team_id"], app.teams[1]);
+    assert_eq!(all["current_organization_id"], json!(app.organization));
+    sqlx::query("UPDATE oauth_grants SET scoped_teams = ARRAY[$2] WHERE user_id = $1")
+        .bind(app.person.id)
+        .bind(app.teams[0])
+        .execute(&server.pool)
+        .await
+        .unwrap();
+    let one = ask().await;
+    assert_eq!(one["active"], true);
+    assert!(one["current_team_id"].is_null(), "{one}");
+    assert!(one["current_organization_id"].is_null(), "{one}");
+}
+
 #[tokio::test]
 async fn sends_nothing_to_addresses_it_does_not_know() {
     let server = Server::new(false).await;

@@ -178,6 +178,8 @@ pub struct Limits {
     pub consents: Limiter,
     /// Tokens for apps, of which many ask from the servers of one assistant.
     pub tokens: AddressLimiter,
+    /// New tokens for one connected app. Each leaves a row for a month.
+    pub refreshes: Limiter,
 }
 
 impl Limits {
@@ -198,6 +200,7 @@ impl Limits {
             documents: Limiter::new(clock, 10, seconds(30)),
             consents: Limiter::new(clock, 30, seconds(10)),
             tokens: AddressLimiter::new(clock, 300, Duration::from_millis(200)),
+            refreshes: Limiter::new(clock, 60, seconds(60)),
         }
     }
 }
