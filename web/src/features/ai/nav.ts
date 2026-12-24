@@ -10,11 +10,14 @@ export const nav: FeatureNav = {
       label: 'AI observability',
       to: '/project/$teamId/ai',
       icon: BotMessageSquare,
-      keywords: 'llm traces generations cost tokens models openai anthropic',
+      keywords: 'llm traces generations cost tokens models openai anthropic sessions tools',
+    },
+    {
+      label: 'Prompts',
+      to: '/project/$teamId/ai/prompts',
+      icon: MessageSquareCode,
+      keywords: 'ai llm versions labels',
     },
   ],
-  commands: [
-    { label: 'AI prompts', to: '/project/$teamId/ai/prompts', icon: MessageSquareCode, keywords: 'llm versions' },
-    { label: 'Connect an assistant (MCP)', to: '/project/$teamId/ai/mcp', icon: Cable, keywords: 'claude cursor agent' },
-  ],
+  commands: [{ label: 'Connect an assistant (MCP)', to: '/project/$teamId/ai/mcp', icon: Cable, keywords: 'claude cursor agent' }],
 }

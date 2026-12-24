@@ -49,11 +49,12 @@ test("a batch export writes the events of a day to a store", async ({ page, data
 
   await page.getByRole("button", { name: "Create export" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Orders to the store" })).toBeVisible();
-  await page.getByRole("button", { name: "Export older events" }).click();
-  const dialog = page.getByRole("dialog", { name: "Export older events" });
-  await dialog.getByLabel("First day").fill(day);
-  await dialog.getByLabel("Last day").fill(day);
-  await dialog.getByRole("button", { name: "Export", exact: true }).click();
+  await page.getByRole("tab", { name: "Backfills" }).click();
+  await page.getByRole("button", { name: "Start backfill" }).click();
+  const dialog = page.getByRole("dialog", { name: "Start backfill" });
+  await dialog.getByLabel("Start date").fill(day);
+  await dialog.getByLabel("End date").fill(day);
+  await dialog.getByRole("button", { name: "Schedule runs" }).click();
   await expect.poll(async () => (await store.files()).length, { timeout: 45_000 }).toBe(1);
 
   const [[path, content]] = await store.files();
@@ -61,6 +62,8 @@ test("a batch export writes the events of a day to a store", async ({ page, data
   const lines = gunzipSync(content).toString().trim().split("\n").map((line) => JSON.parse(line));
   expect(lines.map(({ event, distinct_id }) => [event, distinct_id]).sort()).toEqual([["order completed", "ann"], ["order completed", "bob"]]);
 
+  await expect(page.getByRole("table", { name: "Backfills" }).getByText("(1/1 run)")).toBeVisible({ timeout: 20_000 });
+  await page.getByRole("tab", { name: "Runs" }).click();
   const files = page.getByRole("table", { name: "Files" });
   await expect(async () => {
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
@@ -71,4 +74,16 @@ test("a batch export writes the events of a day to a store", async ({ page, data
   // Keys are never shown again.
   expect(await page.content()).not.toContain("synthetic-secret");
   await shot("batch-export");
+
+  // Once more by hand, and the file is written again.
+  await files.getByRole("button", { name: "Retry export" }).first().click();
+  await page.getByRole("alertdialog", { name: "Retry export?" }).getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(page.getByText("The file will be written again")).toBeVisible();
+  await expect(async () => {
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await expect(files.getByText("Done", { exact: true }).first()).toBeVisible({ timeout: 2000 });
+  }).toPass({ timeout: 30_000 });
+  await page.getByRole("tab", { name: "Metrics" }).click();
+  await expect(page.getByText("Events exported", { exact: true })).toBeVisible();
+  await shot("batch-export-metrics");
 });

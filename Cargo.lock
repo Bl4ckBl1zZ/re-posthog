@@ -442,6 +442,7 @@ dependencies = [
  "app-core",
  "app-flags",
  "app-ingest",
+ "app-query",
  "async-trait",
  "axum",
  "base64 0.23.1",

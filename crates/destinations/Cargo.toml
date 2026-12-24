@@ -14,6 +14,7 @@ workspace = true
 app-core.workspace = true
 app-flags.workspace = true
 app-ingest.workspace = true
+app-query.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 axum.workspace = true

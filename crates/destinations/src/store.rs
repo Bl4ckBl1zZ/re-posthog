@@ -18,6 +18,8 @@ pub struct Destination {
     pub inputs: Value,
     pub secret_inputs: Option<String>,
     pub filters: Value,
+    /// See [`Masking`](crate::mask::Masking). `None`: it runs for each event.
+    pub masking: Option<Value>,
     pub enabled: bool,
     pub disabled_reason: Option<String>,
     /// Why one that was moved from PostHog is off, and what to do.
@@ -26,12 +28,17 @@ pub struct Destination {
     pub failing_since: Option<DateTime<Utc>>,
     /// The other side asked for it.
     pub paused_until: Option<DateTime<Utc>>,
+    /// `id`, `first_name` and `email`.
+    pub created_by: Option<Value>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
 pub const COLUMNS: &str = "id, team_id, name, description, template_id, inputs, secret_inputs, \
-    filters, enabled, disabled_reason, moved_note, failures, failing_since, paused_until, created_at, updated_at";
+    filters, masking, enabled, disabled_reason, moved_note, failures, failing_since, paused_until, \
+    (SELECT jsonb_build_object('id', u.id, 'first_name', u.name, 'email', u.email) \
+        FROM users u WHERE u.id = destinations.created_by) AS created_by, \
+    created_at, updated_at";
 
 fn purpose(id: Uuid) -> String {
     format!("destination:{id}")

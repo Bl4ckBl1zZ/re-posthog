@@ -5,6 +5,7 @@ use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use app_core::http::with_slash;
 use app_core::ids::TeamId;
+use app_core::teams::Team;
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -16,21 +17,27 @@ use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-use crate::export::{self, COLUMNS, Credentials, Export, floor, length};
-use crate::http::{check_name, log, path, query, read};
+use crate::export::{self, COLUMNS, Chosen, Credentials, Export, compressions};
+use crate::http::{DayCount, MetricQuery, check_name, log, path, query, read, times, week, zone};
 
 const SCOPE: &str = "batch_export";
 const TAG: &str = "batch_exports";
 const MOST: i64 = 50;
 /// Of one request to export older events.
-const MOST_RUNS: i64 = 1000;
+const MOST_RUNS: usize = 1000;
 
 pub fn routes() -> OpenApiRouter<Context> {
     let endpoints = [
         routes!(list, create),
         routes!(test),
         routes!(get, update, delete),
+        routes!(restore),
+        routes!(metrics),
         routes!(runs, backfill),
+        routes!(retry_run),
+        routes!(cancel_run),
+        routes!(backfills),
+        routes!(cancel_backfill),
     ];
     endpoints.into_iter().fold(OpenApiRouter::new(), with_slash)
 }
@@ -43,7 +50,7 @@ struct ExportRun {
     /// The events received from here on, until `data_to`.
     data_from: DateTime<Utc>,
     data_to: DateTime<Utc>,
-    /// `waiting`, `running`, `done` or `failed`.
+    /// `waiting`, `running`, `done`, `failed` or `cancelled`.
     status: String,
     attempts: i32,
     rows: Option<i64>,
@@ -52,26 +59,39 @@ struct ExportRun {
     error: Option<String>,
     created_at: DateTime<Utc>,
     finished_at: Option<DateTime<Utc>>,
+    backfill_id: Option<i64>,
 }
 
 const RUN_COLUMNS: &str = "id, data_from, data_to, status, attempts, rows, bytes, file, error, \
-    created_at, finished_at";
+    created_at, finished_at, backfill_id";
 
 /// The access key is never shown.
 #[derive(Debug, Serialize, ToSchema)]
 struct ExportView {
     id: Uuid,
     name: String,
-    /// `hour` or `day`, in UTC.
+    /// `hour`, `day` or `week`.
     interval: String,
-    /// `parquet`, or `jsonl` for JSON lines with gzip.
+    /// When a day or a week begins: the zone, the hour, and the day from 0, Sunday.
+    timezone: String,
+    start_hour: i16,
+    start_day: i16,
+    ends_at: Option<DateTime<Utc>>,
+    /// `parquet`, or `jsonl` for JSON lines.
     format: String,
+    /// Null: zstd for Parquet, gzip for JSON lines.
+    compression: Option<String>,
+    encryption: Option<String>,
+    kms_key_id: Option<String>,
     bucket: String,
     region: String,
     endpoint: Option<String>,
     prefix: String,
     include_events: Vec<String>,
     exclude_events: Vec<String>,
+    /// Property filters, as a list.
+    #[schema(value_type = Vec<Object>)]
+    filters: Value,
     enabled: bool,
     disabled_reason: Option<String>,
     /// Why one that was moved from PostHog is off, and what to check.
@@ -79,9 +99,15 @@ struct ExportView {
     /// It was moved without its access key, so somebody has to enter one.
     needs_key: bool,
     exported_until: DateTime<Utc>,
+    /// `id`, `first_name` and `email`.
+    #[schema(value_type = Option<Object>)]
+    created_by: Option<Value>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     last_run: Option<ExportRun>,
+    /// Files that were written, only in the list, where each row has a small chart.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    last_week: Vec<DayCount>,
 }
 
 fn view(row: Export, last_run: Option<ExportRun>) -> ExportView {
@@ -89,21 +115,31 @@ fn view(row: Export, last_run: Option<ExportRun>) -> ExportView {
         id: row.id,
         name: row.name,
         interval: row.interval,
+        timezone: row.timezone,
+        start_hour: row.start_hour,
+        start_day: row.start_day,
+        ends_at: row.ends_at,
         format: row.format,
+        compression: row.compression,
+        encryption: row.encryption,
+        kms_key_id: row.kms_key_id,
         bucket: row.bucket,
         region: row.region,
         endpoint: row.endpoint,
         prefix: row.prefix,
         include_events: row.include_events,
         exclude_events: row.exclude_events,
+        filters: row.filters,
         enabled: row.enabled,
         disabled_reason: row.disabled_reason,
         moved_note: row.moved_note,
         needs_key: row.credentials.is_empty(),
         exported_until: row.exported_until,
+        created_by: row.created_by,
         created_at: row.created_at,
         updated_at: row.updated_at,
         last_run,
+        last_week: vec![],
     }
 }
 
@@ -146,10 +182,26 @@ async fn list(
         .bind(team)
         .fetch_all(&context.postgres)
         .await?;
+    let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
+    let days: Vec<(Uuid, chrono::NaiveDate, i64, i64)> = sqlx::query_as(
+        "SELECT export_id, (finished_at AT TIME ZONE 'UTC')::date,
+             count(*) FILTER (WHERE status = 'done'), count(*) FILTER (WHERE status = 'failed')
+         FROM batch_export_runs
+         WHERE export_id = ANY($1) AND finished_at > now() - interval '7 days' GROUP BY 1, 2",
+    )
+    .bind(&ids)
+    .fetch_all(&context.postgres)
+    .await?;
     let mut views = vec![];
     for row in rows {
         let last = last_run(&context, row.id).await?;
-        views.push(view(row, last));
+        let own = days.iter().filter(|(id, ..)| *id == row.id);
+        let own: Vec<_> = own
+            .map(|(_, day, done, failed)| (*day, *done, *failed))
+            .collect();
+        let mut view = view(row, last);
+        view.last_week = week(&own);
+        views.push(view);
     }
     Ok(Json(views))
 }
@@ -181,7 +233,24 @@ async fn get(
 struct ExportInput {
     name: Option<String>,
     interval: Option<String>,
+    /// Such as `Europe/Berlin`. For days and weeks.
+    timezone: Option<String>,
+    /// 0 to 23.
+    start_hour: Option<i16>,
+    /// 0 to 6, from Sunday on. For weeks.
+    start_day: Option<i16>,
+    /// The export ends with the file that has this time. Null: it goes on.
+    #[serde(deserialize_with = "given_time")]
+    #[schema(value_type = Option<DateTime<Utc>>)]
+    ends_at: Option<Option<DateTime<Utc>>>,
     format: Option<String>,
+    /// For Parquet zstd, snappy, gzip, lz4, brotli or none, for JSON lines gzip or none.
+    /// Empty: the first of these.
+    compression: Option<String>,
+    /// `AES256` or `aws:kms`. Empty: as the bucket does it.
+    encryption: Option<String>,
+    /// Needed for `aws:kms`.
+    kms_key_id: Option<String>,
     bucket: Option<String>,
     region: Option<String>,
     /// For stores other than AWS. Empty: AWS.
@@ -195,7 +264,18 @@ struct ExportInput {
     /// Empty: all.
     include_events: Option<Vec<String>>,
     exclude_events: Option<Vec<String>>,
+    /// Property filters as in insights. An event has to fit all of them.
+    #[schema(value_type = Option<Vec<Object>>)]
+    filters: Option<Vec<Value>>,
     enabled: Option<bool>,
+}
+
+/// So that null is not the same as nothing.
+#[allow(clippy::option_option)]
+fn given_time<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<Option<DateTime<Utc>>>, D::Error> {
+    Option::deserialize(value).map(Some)
 }
 
 fn is_word(text: &str, others: &str) -> bool {
@@ -219,22 +299,81 @@ fn apply(
             "interval",
             input.interval,
             &mut export.interval,
-            ["hour", "day"],
+            &["hour", "day", "week"][..],
         ),
         (
             "format",
             input.format,
             &mut export.format,
-            ["parquet", "jsonl"],
+            &["parquet", "jsonl"][..],
         ),
     ] {
         if let Some(new) = new {
             *value = new;
         }
         if !choices.contains(&value.as_str()) {
-            let detail = format!("Must be {} or {}.", choices[0], choices[1]);
+            let detail = format!("Must be one of {}.", choices.join(", "));
             return Err(ApiError::invalid(attr, detail));
         }
+    }
+    if let Some(zone) = input.timezone {
+        if zone.parse::<chrono_tz::Tz>().is_err() {
+            return Err(ApiError::invalid("timezone", "There is no such time zone."));
+        }
+        export.timezone = zone;
+    }
+    for (attr, new, value, most) in [
+        ("start_hour", input.start_hour, &mut export.start_hour, 23),
+        ("start_day", input.start_day, &mut export.start_day, 6),
+    ] {
+        if let Some(new) = new {
+            if !(0..=most).contains(&new) {
+                let detail = format!("Must be from 0 to {most}.");
+                return Err(ApiError::invalid(attr, detail));
+            }
+            *value = new;
+        }
+    }
+    if let Some(end) = input.ends_at {
+        export.ends_at = end;
+    }
+    let filled = |text: String| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+    if let Some(compression) = input.compression {
+        export.compression = filled(compression);
+    }
+    let known = compressions(&export.format);
+    if let Some(compression) = &export.compression
+        && !known.contains(&compression.as_str())
+    {
+        let detail = format!("Must be one of {}.", known.join(", "));
+        return Err(ApiError::invalid("compression", detail));
+    }
+    if let Some(encryption) = input.encryption {
+        export.encryption = filled(encryption);
+    }
+    if let Some(key) = input.kms_key_id {
+        export.kms_key_id = filled(key);
+    }
+    match export.encryption.as_deref() {
+        None | Some("AES256") => export.kms_key_id = None,
+        Some("aws:kms") => {
+            let id = export.kms_key_id.as_deref().unwrap_or_default();
+            if id.is_empty() {
+                return Err(required("kms_key_id"));
+            }
+            if id.len() > 500 || !is_word(id, "-_/:") {
+                let detail = "This is not the id or the ARN of a key.";
+                return Err(ApiError::invalid("kms_key_id", detail));
+            }
+        }
+        _ => return Err(ApiError::invalid("encryption", "Must be AES256 or aws:kms.")),
+    }
+    if let Some(filters) = input.filters {
+        let filters = Value::from(filters);
+        if filters.to_string().len() > 50_000 {
+            return Err(ApiError::invalid("filters", "They are longer than 50 KB."));
+        }
+        export.filters = filters;
     }
     if let Some(bucket) = input.bucket {
         export.bucket = bucket.trim().to_owned();
@@ -330,7 +469,14 @@ fn blank(team: TeamId) -> Export {
         team_id: team,
         name: String::new(),
         interval: String::new(),
+        timezone: "UTC".into(),
+        start_hour: 0,
+        start_day: 0,
+        ends_at: None,
         format: String::new(),
+        compression: None,
+        encryption: None,
+        kms_key_id: None,
         bucket: String::new(),
         region: "us-east-1".into(),
         endpoint: None,
@@ -338,16 +484,29 @@ fn blank(team: TeamId) -> Export {
         credentials: String::new(),
         include_events: vec![],
         exclude_events: vec![],
+        filters: json!([]),
         enabled: true,
         disabled_reason: None,
         moved_note: None,
         exported_until: now,
+        created_by: None,
         created_at: now,
         updated_at: now,
     }
 }
 
-/// The first file is that of the hour or day which has just begun.
+/// Whether its property filters can be used. A time without length is enough to see it.
+async fn check_filters(
+    context: &Context,
+    team: &std::sync::Arc<Team>,
+    export: &Export,
+) -> Result<(), ApiError> {
+    let now = Utc::now();
+    let chosen = Chosen::new(context, team.clone(), &export.filters, (now, now));
+    chosen.await.map(|_| ())
+}
+
+/// The first file is that of the hour, day or week which has just begun.
 #[utoipa::path(post, path = "/api/projects/{team_id}/batch_exports",
     operation_id = "createBatchExport", tag = TAG, params(("team_id" = i64, Path)),
     request_body = ExportInput,
@@ -370,6 +529,7 @@ async fn create(
         return Err(ApiError::invalid("name", "This field is required."));
     }
     let (export, credentials) = apply(&context, blank(team), input)?;
+    check_filters(&context, &access.team, &export).await?;
     let id = export.id;
     let sealed = match credentials {
         Some(credentials) => credentials.seal(&context.secrets, id)?,
@@ -390,12 +550,15 @@ async fn create(
         let detail = format!("A project can have {MOST} exports.");
         return Err(ApiError::invalid("name", detail));
     }
+    let first = export.floor(Utc::now());
     let mut transaction = context.postgres.begin().await?;
     sqlx::query(
         "INSERT INTO batch_exports (id, team_id, name, interval, format, bucket, region, endpoint,
              prefix, credentials, include_events, exclude_events, enabled, exported_until,
-             created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
+             created_by, timezone, start_hour, start_day, ends_at, compression, encryption,
+             kms_key_id, filters)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
+             $19, $20, $21, $22, $23)",
     )
     .bind(id)
     .bind(team)
@@ -410,8 +573,16 @@ async fn create(
     .bind(export.include_events)
     .bind(export.exclude_events)
     .bind(export.enabled)
-    .bind(floor(Utc::now(), &export.interval))
+    .bind(first)
     .bind(access.user_id)
+    .bind(export.timezone)
+    .bind(export.start_hour)
+    .bind(export.start_day)
+    .bind(export.ends_at)
+    .bind(export.compression)
+    .bind(export.encryption)
+    .bind(export.kms_key_id)
+    .bind(export.filters)
     .execute(&mut *transaction)
     .await?;
     log(
@@ -458,15 +629,27 @@ async fn update(
     if let Some(credentials) = credentials {
         export.credentials = credentials.seal(&context.secrets, id)?;
     }
-    if export.interval != old.interval {
+    if export.filters != old.filters {
+        check_filters(&context, &access.team, &export).await?;
+    }
+    let time = |export: &Export| {
+        let Export {
+            interval, timezone, ..
+        } = export;
+        let start = (export.start_hour, export.start_day);
+        (interval.clone(), timezone.clone(), start)
+    };
+    if time(&export) != time(&old) {
         // Some hours may be in two files, but none is missing.
-        export.exported_until = floor(old.exported_until, &export.interval);
+        export.exported_until = export.floor(old.exported_until);
     }
     sqlx::query(
         "UPDATE batch_exports SET name = $2, interval = $3, format = $4, bucket = $5, region = $6,
              endpoint = $7, prefix = $8, credentials = $9, include_events = $10,
              exclude_events = $11, enabled = $12, disabled_reason = $13, exported_until = $14,
-             moved_note = $15, updated_at = now()
+             moved_note = $15, timezone = $16, start_hour = $17, start_day = $18, ends_at = $19,
+             compression = $20, encryption = $21, kms_key_id = $22, filters = $23,
+             updated_at = now()
          WHERE id = $1",
     )
     .bind(id)
@@ -484,6 +667,14 @@ async fn update(
     .bind(export.disabled_reason)
     .bind(export.exported_until)
     .bind(export.moved_note)
+    .bind(export.timezone)
+    .bind(export.start_hour)
+    .bind(export.start_day)
+    .bind(export.ends_at)
+    .bind(export.compression)
+    .bind(export.encryption)
+    .bind(export.kms_key_id)
+    .bind(export.filters)
     .execute(&mut *transaction)
     .await?;
     log(
@@ -501,7 +692,52 @@ async fn update(
     Ok(Json(view(row, last)))
 }
 
-/// Files that were written stay.
+/// Brings back a deleted one, as it was. After an hour it is gone, as its access key is not kept
+/// longer.
+#[utoipa::path(post, path = "/api/projects/{team_id}/batch_exports/{id}/restore",
+    operation_id = "restoreBatchExport", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = Uuid, Path)),
+    responses((status = 200, body = ExportView), (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
+async fn restore(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    ids: Result<Path<(TeamId, Uuid)>, PathRejection>,
+) -> Result<Json<ExportView>, ApiError> {
+    let (team, id) = path(ids)?;
+    let access = context
+        .auth
+        .team(&headers, team, Scope::write(SCOPE))
+        .await?;
+    let mut transaction = context.postgres.begin().await?;
+    let restored = sqlx::query(
+        "UPDATE batch_exports SET deleted_at = NULL, updated_at = now()
+         WHERE id = $1 AND team_id = $2 AND deleted_at > now() - interval '1 hour'",
+    )
+    .bind(id)
+    .bind(team)
+    .execute(&mut *transaction)
+    .await?;
+    if restored.rows_affected() == 0 {
+        return Err(ApiError::NotFound);
+    }
+    export::resume(&context, &mut transaction, id).await?;
+    log(
+        &mut transaction,
+        &access,
+        "BatchExport",
+        id,
+        "restored",
+        json!({}),
+    )
+    .await?;
+    transaction.commit().await?;
+    let row = find(&context.postgres, team, id).await?;
+    let last = last_run(&context, id).await?;
+    Ok(Json(view(row, last)))
+}
+
+/// Files that were written stay, and it can be restored for an hour.
 #[utoipa::path(delete, path = "/api/projects/{team_id}/batch_exports/{id}",
     operation_id = "deleteBatchExport", tag = TAG,
     params(("team_id" = i64, Path), ("id" = Uuid, Path)),
@@ -519,7 +755,7 @@ async fn delete(
         .await?;
     let mut transaction = context.postgres.begin().await?;
     let deleted = sqlx::query(
-        "UPDATE batch_exports SET deleted_at = now(), enabled = false, credentials = ''
+        "UPDATE batch_exports SET deleted_at = now()
          WHERE id = $1 AND team_id = $2 AND deleted_at IS NULL",
     )
     .bind(id)
@@ -601,18 +837,28 @@ struct ExportRunPage {
     next: Option<i64>,
 }
 
-#[derive(Debug, Deserialize, IntoParams)]
+#[derive(Debug, Default, Deserialize, IntoParams)]
+#[serde(default)]
 #[into_params(parameter_in = Query)]
 struct RunQuery {
     offset: Option<i64>,
+    /// `waiting`, `running`, `done`, `failed` or `cancelled`, or several with commas.
+    status: Option<String>,
+    /// Of the time that a file is about: `-7d`, a date, or a time.
+    date_from: Option<String>,
+    date_to: Option<String>,
+    /// Those that were begun last first, and not those about the newest time.
+    latest: bool,
+    /// Only those of this backfill.
+    backfill: Option<i64>,
 }
 
-/// The newest hours or days first.
+/// The newest hours, days or weeks first.
 #[utoipa::path(get, path = "/api/projects/{team_id}/batch_exports/{id}/runs",
     operation_id = "listBatchExportRuns", tag = TAG,
     params(("team_id" = i64, Path), ("id" = Uuid, Path), RunQuery),
-    responses((status = 200, body = ExportRunPage), (status = 401, body = ErrorBody),
-        (status = 404, body = ErrorBody)))]
+    responses((status = 200, body = ExportRunPage), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 404, body = ErrorBody)))]
 async fn runs(
     State(context): State<Context>,
     headers: HeaderMap,
@@ -621,24 +867,288 @@ async fn runs(
 ) -> Result<Json<ExportRunPage>, ApiError> {
     const PAGE: i64 = 100;
     let (team, id) = path(ids)?;
-    context
+    let access = context
         .auth
         .team(&headers, team, Scope::read(SCOPE))
         .await?;
     find(&context.postgres, team, id).await?;
-    let offset = query(page)?.offset.unwrap_or(0).max(0);
+    let input = query(page)?;
+    let offset = input.offset.unwrap_or(0).max(0);
+    let states = input.status.filter(|states| !states.is_empty());
+    let states = states.map(|states| -> Vec<String> {
+        states.split(',').map(str::to_owned).collect()
+    });
+    let (from, to) = times(
+        &access.team,
+        input.date_from.as_deref(),
+        input.date_to.as_deref(),
+    )?;
+    let order = match input.latest {
+        true => "coalesce(finished_at, now()) DESC, id DESC",
+        false => "data_from DESC, id DESC",
+    };
     let sql = format!(
         "SELECT {RUN_COLUMNS} FROM batch_export_runs WHERE export_id = $1
-         ORDER BY data_from DESC, id DESC LIMIT $2 OFFSET $3"
+             AND ($4::text[] IS NULL OR status = ANY($4))
+             AND ($5::timestamptz IS NULL OR data_to > $5)
+             AND ($6::timestamptz IS NULL OR data_from <= $6)
+             AND ($7::bigint IS NULL OR backfill_id = $7)
+         ORDER BY {order} LIMIT $2 OFFSET $3"
     );
     let results: Vec<ExportRun> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(id)
         .bind(PAGE)
         .bind(offset)
+        .bind(states)
+        .bind(from)
+        .bind(to)
+        .bind(input.backfill)
         .fetch_all(&context.postgres)
         .await?;
     let next = (results.len() as i64 == PAGE).then(|| offset + PAGE);
     Ok(Json(ExportRunPage { results, next }))
+}
+
+async fn find_run(
+    db: &mut sqlx::PgConnection,
+    export: Uuid,
+    run: i64,
+) -> Result<ExportRun, ApiError> {
+    let sql = format!(
+        "SELECT {RUN_COLUMNS} FROM batch_export_runs WHERE export_id = $1 AND id = $2 FOR UPDATE"
+    );
+    let row = sqlx::query_as(sqlx::AssertSqlSafe(sql)).bind(export);
+    Ok(row.bind(run).fetch_one(db).await?)
+}
+
+/// Writes the file of a run again, with the settings of now.
+#[utoipa::path(post, path = "/api/projects/{team_id}/batch_exports/{id}/runs/{run}/retry",
+    operation_id = "retryBatchExportRun", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = Uuid, Path), ("run" = i64, Path)),
+    responses((status = 200, body = ExportRun), (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody), (status = 404, body = ErrorBody),
+        (status = 409, body = ErrorBody)))]
+async fn retry_run(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    ids: Result<Path<(TeamId, Uuid, i64)>, PathRejection>,
+) -> Result<Json<ExportRun>, ApiError> {
+    let (team, id, run) = path(ids)?;
+    context
+        .auth
+        .team(&headers, team, Scope::write(SCOPE))
+        .await?;
+    find(&context.postgres, team, id).await?;
+    let mut transaction = context.postgres.begin().await?;
+    let old = find_run(&mut transaction, id, run).await?;
+    if ["waiting", "running"].contains(&old.status.as_str()) {
+        return Err(ApiError::Conflict("This run is not over.".into()));
+    }
+    export::add_run(
+        &context,
+        &mut transaction,
+        id,
+        old.data_from,
+        old.data_to,
+        None,
+    )
+    .await?;
+    let new = find_run(&mut transaction, id, run).await?;
+    transaction.commit().await?;
+    Ok(Json(new))
+}
+
+/// Stops a run. A file that is half done is taken away.
+#[utoipa::path(post, path = "/api/projects/{team_id}/batch_exports/{id}/runs/{run}/cancel",
+    operation_id = "cancelBatchExportRun", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = Uuid, Path), ("run" = i64, Path)),
+    responses((status = 200, body = ExportRun), (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody), (status = 404, body = ErrorBody),
+        (status = 409, body = ErrorBody)))]
+async fn cancel_run(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    ids: Result<Path<(TeamId, Uuid, i64)>, PathRejection>,
+) -> Result<Json<ExportRun>, ApiError> {
+    let (team, id, run) = path(ids)?;
+    context
+        .auth
+        .team(&headers, team, Scope::write(SCOPE))
+        .await?;
+    find(&context.postgres, team, id).await?;
+    let mut transaction = context.postgres.begin().await?;
+    find_run(&mut transaction, id, run).await?;
+    let done = sqlx::query(
+        "UPDATE batch_export_runs SET status = 'cancelled', finished_at = now()
+         WHERE id = $1 AND status IN ('waiting', 'running')",
+    )
+    .bind(run)
+    .execute(&mut *transaction)
+    .await?;
+    if done.rows_affected() == 0 {
+        return Err(ApiError::Conflict("This run is over already.".into()));
+    }
+    let new = find_run(&mut transaction, id, run).await?;
+    transaction.commit().await?;
+    Ok(Json(new))
+}
+
+#[derive(Debug, Serialize, ToSchema, sqlx::FromRow)]
+struct BackfillView {
+    id: i64,
+    data_from: DateTime<Utc>,
+    data_to: DateTime<Utc>,
+    /// Files in all, and how many of them are over, also with an error.
+    runs: i32,
+    finished: i64,
+    failed: i64,
+    /// Of the files so far.
+    rows: i64,
+    /// `running`, `done`, `failed` if one of its files did, or `cancelled`.
+    status: String,
+    /// `id`, `first_name` and `email`.
+    #[schema(value_type = Option<Object>)]
+    created_by: Option<Value>,
+    created_at: DateTime<Utc>,
+    finished_at: Option<DateTime<Utc>>,
+}
+
+/// Files of a past time that somebody has asked for, the last first.
+#[utoipa::path(get, path = "/api/projects/{team_id}/batch_exports/{id}/backfills",
+    operation_id = "listBatchExportBackfills", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = Uuid, Path)),
+    responses((status = 200, body = Vec<BackfillView>), (status = 401, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+async fn backfills(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    ids: Result<Path<(TeamId, Uuid)>, PathRejection>,
+) -> Result<Json<Vec<BackfillView>>, ApiError> {
+    let (team, id) = path(ids)?;
+    context
+        .auth
+        .team(&headers, team, Scope::read(SCOPE))
+        .await?;
+    find(&context.postgres, team, id).await?;
+    // A file that a later backfill has taken over is over for this one.
+    let rows = sqlx::query_as(
+        "SELECT b.id, b.data_from, b.data_to, b.runs, b.runs - s.open AS finished, s.failed, s.rows,
+             CASE WHEN b.cancelled_at IS NOT NULL THEN 'cancelled' WHEN s.open > 0 THEN 'running'
+                 WHEN s.failed > 0 THEN 'failed' ELSE 'done' END AS status,
+             CASE WHEN u.id IS NOT NULL THEN jsonb_build_object(
+                 'id', u.id, 'first_name', u.name, 'email', u.email) END AS created_by,
+             b.created_at,
+             CASE WHEN b.cancelled_at IS NOT NULL THEN b.cancelled_at
+                 WHEN s.open = 0 THEN s.last END AS finished_at
+         FROM batch_export_backfills b
+         LEFT JOIN users u ON u.id = b.created_by
+         CROSS JOIN LATERAL (
+             SELECT count(*) FILTER (WHERE status IN ('waiting', 'running')) AS open,
+                 count(*) FILTER (WHERE status = 'failed') AS failed,
+                 coalesce(sum(rows), 0)::bigint AS rows, max(finished_at) AS last
+             FROM batch_export_runs WHERE backfill_id = b.id) s
+         WHERE b.export_id = $1 ORDER BY b.id DESC LIMIT 200",
+    )
+    .bind(id)
+    .fetch_all(&context.postgres)
+    .await?;
+    Ok(Json(rows))
+}
+
+/// Stops what is not done of a backfill. Files that were written stay.
+#[utoipa::path(post,
+    path = "/api/projects/{team_id}/batch_exports/{id}/backfills/{backfill}/cancel",
+    operation_id = "cancelBatchExportBackfill", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = Uuid, Path), ("backfill" = i64, Path)),
+    responses((status = 204), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody), (status = 409, body = ErrorBody)))]
+async fn cancel_backfill(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    ids: Result<Path<(TeamId, Uuid, i64)>, PathRejection>,
+) -> Result<StatusCode, ApiError> {
+    let (team, id, backfill) = path(ids)?;
+    context
+        .auth
+        .team(&headers, team, Scope::write(SCOPE))
+        .await?;
+    find(&context.postgres, team, id).await?;
+    let mut transaction = context.postgres.begin().await?;
+    let known: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM batch_export_backfills WHERE id = $1 AND export_id = $2 FOR UPDATE",
+    )
+    .bind(backfill)
+    .bind(id)
+    .fetch_optional(&mut *transaction)
+    .await?;
+    known.ok_or(ApiError::NotFound)?;
+    let stopped = sqlx::query(
+        "UPDATE batch_export_runs SET status = 'cancelled', finished_at = now()
+         WHERE backfill_id = $1 AND status IN ('waiting', 'running')",
+    )
+    .bind(backfill)
+    .execute(&mut *transaction)
+    .await?;
+    if stopped.rows_affected() == 0 {
+        return Err(ApiError::Conflict("This backfill is over already.".into()));
+    }
+    sqlx::query("UPDATE batch_export_backfills SET cancelled_at = now() WHERE id = $1")
+        .bind(backfill)
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Times without files are left out.
+#[derive(Debug, Serialize, ToSchema, sqlx::FromRow)]
+struct ExportPoint {
+    at: DateTime<Utc>,
+    done: i64,
+    failed: i64,
+    cancelled: i64,
+    rows: i64,
+    bytes: i64,
+}
+
+/// Files by the time when they were finished.
+#[utoipa::path(get, path = "/api/projects/{team_id}/batch_exports/{id}/metrics",
+    operation_id = "getBatchExportMetrics", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = Uuid, Path), MetricQuery),
+    responses((status = 200, body = Vec<ExportPoint>), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 404, body = ErrorBody)))]
+async fn metrics(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    ids: Result<Path<(TeamId, Uuid)>, PathRejection>,
+    filter: Result<Query<MetricQuery>, QueryRejection>,
+) -> Result<Json<Vec<ExportPoint>>, ApiError> {
+    let (team, id) = path(ids)?;
+    let access = context
+        .auth
+        .team(&headers, team, Scope::read(SCOPE))
+        .await?;
+    find(&context.postgres, team, id).await?;
+    let (from, to, interval) = query(filter)?.read(&access.team)?;
+    let points = sqlx::query_as(
+        "SELECT date_trunc($4, finished_at, $5) AS at,
+             count(*) FILTER (WHERE status = 'done') AS done,
+             count(*) FILTER (WHERE status = 'failed') AS failed,
+             count(*) FILTER (WHERE status = 'cancelled') AS cancelled,
+             coalesce(sum(rows) FILTER (WHERE status = 'done'), 0)::bigint AS rows,
+             coalesce(sum(bytes) FILTER (WHERE status = 'done'), 0)::bigint AS bytes
+         FROM batch_export_runs
+         WHERE export_id = $1 AND finished_at >= $2 AND finished_at <= $3
+         GROUP BY 1 ORDER BY 1 LIMIT 5000",
+    )
+    .bind(id)
+    .bind(from)
+    .bind(to)
+    .bind(interval)
+    .bind(zone(&access.team))
+    .fetch_all(&context.postgres)
+    .await?;
+    Ok(Json(points))
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -649,7 +1159,8 @@ struct Backfill {
 
 #[derive(Debug, Serialize, ToSchema)]
 struct BackfillStarted {
-    runs: i64,
+    id: i64,
+    runs: i32,
 }
 
 /// Writes the files of a past time, also those that exist already.
@@ -666,31 +1177,49 @@ async fn backfill(
     body: Body,
 ) -> Result<Json<BackfillStarted>, ApiError> {
     let (team, id) = path(ids)?;
-    context
+    let access = context
         .auth
         .team(&headers, team, Scope::write(SCOPE))
         .await?;
     let input: Backfill = read(body)?;
     let export = find(&context.postgres, team, id).await?;
-    let length = length(&export.interval);
-    let mut from = floor(input.from, &export.interval);
-    // The current hour or day is not over.
-    let end = input.to.min(floor(Utc::now(), &export.interval));
-    if from >= end {
-        let detail = "There is no whole hour or day in this time that is over.";
-        return Err(ApiError::invalid("from", detail));
-    }
-    if (end - from).num_seconds() / length.num_seconds() >= MOST_RUNS {
-        let detail = format!("At most {MOST_RUNS} files at once.");
-        return Err(ApiError::invalid("from", detail));
-    }
-    let mut transaction = context.postgres.begin().await?;
-    let mut runs = 0;
+    // Nothing was received before that, and dates of any size cannot be counted with.
+    let first = DateTime::from_timestamp(0, 0).unwrap_or_default();
+    // The current hour, day or week is not over.
+    let end = input.to.min(export.floor(Utc::now()));
+    let start = export.floor(input.from.clamp(first, Utc::now()));
+    let mut parts = vec![];
+    let mut from = start;
     while from < end {
-        export::add_run(&context, &mut transaction, id, from, from + length).await?;
-        from += length;
-        runs += 1;
+        if parts.len() >= MOST_RUNS {
+            let detail = format!("At most {MOST_RUNS} files at once.");
+            return Err(ApiError::invalid("from", detail));
+        }
+        let to = export.next(from);
+        parts.push((from, to));
+        from = to;
+    }
+    if parts.is_empty() {
+        let detail = "There is no whole hour, day or week in this time that is over.";
+        return Err(ApiError::invalid("from", detail));
+    }
+    let runs = i32::try_from(parts.len()).unwrap_or(i32::MAX);
+    let mut transaction = context.postgres.begin().await?;
+    let backfill: i64 = sqlx::query_scalar(
+        "INSERT INTO batch_export_backfills (export_id, data_from, data_to, runs, created_by)
+         VALUES ($1, $2, $3, $4, $5) RETURNING id",
+    )
+    .bind(id)
+    .bind(start)
+    .bind(from)
+    .bind(runs)
+    .bind(access.user_id)
+    .fetch_one(&mut *transaction)
+    .await?;
+    for (from, to) in parts {
+        let backfill = Some(backfill);
+        export::add_run(&context, &mut transaction, id, from, to, backfill).await?;
     }
     transaction.commit().await?;
-    Ok(Json(BackfillStarted { runs }))
+    Ok(Json(BackfillStarted { id: backfill, runs }))
 }
