@@ -1073,6 +1073,75 @@ async fn changes_wait_for_sessions_that_are_still_being_made() {
     setup.finish().await;
 }
 
+/// A list of the newest sessions takes several queries. Sessions that are made again between
+/// two of them are not missing.
+#[tokio::test]
+async fn a_list_of_sessions_is_whole_while_they_are_made_again() {
+    use app_core::query::{Freshness, QueryEngine as _, QueryRequest};
+    use app_query::{engine::Engine, execute::Database};
+
+    let setup = Setup::new().await;
+    let _alone = setup.clickhouse_alone().await;
+    let context = &setup.context;
+    let team = setup.team();
+    let stop = CancellationToken::new();
+    let person = Uuid::new_v4();
+    let now = Utc::now();
+    // More than the first look has, in 5 of 30 days.
+    let events = (0..2_600).map(|n| {
+        let at = now - TimeDelta::seconds(3600 + n * 160);
+        event(&setup, "$pageview", &format!("p{n}"), person, at)
+    });
+    insert(&setup, events.collect()).await;
+    let keep = async || {
+        let kept = sessions::keep(context, &stop).await;
+        kept.map_err(|error| error.0).unwrap();
+    };
+    keep().await;
+    let engine = Engine::new(
+        context.postgres.clone(),
+        Database::of(context),
+        context.teams.clone(),
+        context.persons.clone(),
+        1_000_000,
+    );
+    let page = async || {
+        let query = json!({"kind": "SessionsQuery", "select": ["session_id"], "after": "-30d",
+            "event": "$pageview", "orderBy": ["$start_timestamp DESC"], "limit": 10,
+            "offset": 1_000});
+        let request = QueryRequest {
+            query,
+            filters_override: None,
+            variables_override: None,
+            freshness: Freshness::Recalculate,
+        };
+        engine.run(team, request).await.unwrap().results
+    };
+    let expected: Vec<Value> = (1_000..1_010)
+        .map(|n| json!([format!("session of p{n}")]))
+        .collect();
+    assert_eq!(page().await, json!(expected));
+    let done = std::cell::Cell::new(false);
+    let deleting = async {
+        for _ in 0..3 {
+            let all = format!("team_id = {team}");
+            sessions::mark(&context.clickhouse, &all)
+                .execute()
+                .await
+                .unwrap();
+            keep().await;
+        }
+        done.set(true);
+    };
+    let reading = async {
+        while !done.get() {
+            assert_eq!(page().await, json!(expected));
+        }
+    };
+    tokio::join!(deleting, reading);
+    setup.finish().await;
+}
+
 /// A query during a deletion has the numbers from before it or from after it.
 #[tokio::test]
 async fn nobody_sees_a_part_of_the_sessions() {

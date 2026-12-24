@@ -280,12 +280,18 @@ impl Engine {
 
     pub async fn target(&self, team: TeamId) -> Result<Target, ApiError> {
         let team = self.teams.by_id(team).await?.ok_or(ApiError::NotFound)?;
-        let mut target = load_target(&self.postgres, &*self.persons, team).await?;
+        let target = load_target(&self.postgres, &*self.persons, team).await?;
+        Ok(self.with_sessions(target).await)
+    }
+
+    /// With what can be read from the table `sessions` now. Whoever makes sessions again waits
+    /// only for queries that run, so this is asked again before each one of several.
+    async fn with_sessions(&self, mut target: Target) -> Target {
         let stored = self.stored_sessions().await;
         let environment = Arc::make_mut(&mut target.environment);
         environment.has_sessions = stored.can_be_read;
         environment.has_session_counts = stored.have_counts;
-        Ok(target)
+        target
     }
 
     /// For tests: reads sessions only from the table, or only from the events.
@@ -1368,10 +1374,18 @@ impl Engine {
     async fn sessions(&self, target: &Target, node: &Value) -> Result<QueryResponse, ApiError> {
         let node: Arc<SessionsQuery> = Arc::new(read("query", node)?);
         let author = |error: QueryError| error.for_author("");
+        let mut target = target.clone();
         let mut found = None;
-        for newest in self.newest_sessions(target, &node).await.map_err(author)? {
+        let parts = self.newest_sessions(&target, &node).await.map_err(author)?;
+        let has_parts = !parts.is_empty();
+        for newest in parts {
+            target = self.with_sessions(target).await;
+            // Sessions made from all events are slow enough once.
+            if !target.environment.has_sessions {
+                break;
+            }
             let (plan, answer) = self
-                .sessions_of(target, &node, Some(newest))
+                .sessions_of(&target, &node, Some(newest))
                 .await
                 .map_err(author)?;
             if answer.rows.rows.len() > plan.limit as usize {
@@ -1381,10 +1395,14 @@ impl Engine {
         }
         let (plan, answer) = match found {
             Some(found) => found,
-            None => self
-                .sessions_of(target, &node, None)
-                .await
-                .map_err(author)?,
+            None => {
+                if has_parts {
+                    target = self.with_sessions(target).await;
+                }
+                self.sessions_of(&target, &node, None)
+                    .await
+                    .map_err(author)?
+            }
         };
         let (mut rows, mut types) = (answer.rows.rows, answer.rows.types);
         let has_more = rows.len() > plan.limit as usize;
@@ -1407,7 +1425,7 @@ impl Engine {
                 Ok::<_, QueryError>(compiled)
             });
             let compiled = compiled.await.map_err(author)?;
-            let later = self.answer(target, compiled, Limits::default(), Duration::ZERO);
+            let later = self.answer(&target, compiled, Limits::default(), Duration::ZERO);
             let later = later.await.map_err(author)?;
             (found, found_types) = (later.rows.rows, later.rows.types);
         }
