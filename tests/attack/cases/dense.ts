@@ -176,7 +176,9 @@ async function run({ stack, world, quick }: Setting) {
     if (ended) await stack.ready("app", 60);
     return { ended, most, from, statuses: answers.map(({ status }) => status), text: answers[0]!.text };
   };
-  for (const [path, what, plain] of ordinary(token)) {
+  // Only some of them, by "path: what". The ordinary ones and the endless body are left out then.
+  const only = process.env.DENSE_ONLY ? new RegExp(process.env.DENSE_ONLY) : undefined;
+  for (const [path, what, plain] of only ? [] : ordinary(token)) {
     const body = gzipSync(plain);
     const headers = { ...keyFor(path), "content-type": "application/json", "content-encoding": "gzip" };
     for (const times of [1, 4]) {
@@ -201,15 +203,17 @@ async function run({ stack, world, quick }: Setting) {
     console.log(facts.at(-1)!.join(": "));
   };
   for (const { path, what, headers, body, unpacked, status } of others(token, world)) {
+    if (only && !only.test(`${path}: ${what}`)) continue;
     await all(path, what, body.length, unpacked, () => client.send({ method: "POST", path, headers, body }), status ?? UNREAD);
   }
   // The answer has to come while the body is still on its way.
   const head = `POST /mcp HTTP/1.1\r\nhost: a\r\nauthorization: Bearer phx_wrong\r\ncontent-type: application/json\r\ncontent-length: 1000000\r\n\r\n`;
-  await all("/mcp", "a wrong key and a body that never ends", head.length + 500_000, 500_000, async () => {
+  if (!only) await all("/mcp", "a wrong key and a body that never ends", head.length + 500_000, 500_000, async () => {
     const text = await client.raw([head + `{"a":[${"0,".repeat(250_000)}`], 10_000, 3000);
     return { status: Number(text.split(" ")[1] ?? 0), text };
   }, 401);
   for (const [path, what, make] of bodies(token)) {
+    if (only && !only.test(`${path}: ${what}`)) continue;
     const plain = make();
     const body = gzipSync(plain, { level: 9 });
     const type = typeof plain === "string" ? "application/json" : "application/x-protobuf";
