@@ -7,15 +7,15 @@ differences from PostHog, and older tests are in the [report on v0.1.0](release-
 
 **v0.1.1 can be installed beside PostHog, and the [early check](move-early-check.md) and a first copy can be made with it.** Make the first copy only when the owner of the server has said yes.
 
-**It is not yet ready to take over the address.** Before that, these must be done on the server of the move:
+**It is not yet ready to take over the address.** Before that, these must be done:
 
-- a restore from a backup, on ARM,
-- a look at the address of the visitor and at the limits, behind the real tunnel,
-- `migrate verify` on the real data, without differences that nobody can explain.
+- the tests of holding requests and of the switch of the address, passed with Traefik 3.6.7, the version on the server of the move. [By reading, v0.1.1 cannot do it there](#known-limits),
+- on the server of the move, a restore from a backup,
+- there too, a look at the address of the visitor and at the limits, behind the real tunnel,
+- and `migrate verify` on the real data, without differences that nobody can explain.
 
-And the pause of 1.3 s in the [crash test](#what-failed) should be explained. It did not come again when the test was repeated, and **the cause was not found**.
-
-The switch of the address also needs [Traefik 3.8](#known-limits).
+The pause of 1.3 s in the [crash test](#what-failed) is no condition: no event was lost in either run, SDKs wait 10 s or longer for an answer to events, and it did not come again with the same
+disturbances. Its cause is not known, so it stays a [known point](#known-limits).
 
 ## In short
 
@@ -24,7 +24,7 @@ The switch of the address also needs [Traefik 3.8](#known-limits).
   1,841 server tests failed. A check of code style is red too. [Details](#what-failed).
 - A stranger can no longer hold up the events of others for minutes with many long properties. The price is that [some events of very large persons](#the-price) show less of the person.
 - The move was followed from the first command to the last, also with little memory, but **only with about 50 made-up events beside a stand-in for PostHog**. A move of real size was not tried.
-- **Not proven: restore on ARM, and a real Cloudflare Tunnel.**
+- It was installed on a real ARM server and passed its self-test there. **Not proven: restore on ARM, and a real Cloudflare Tunnel.**
 
 ## What is new
 
@@ -77,7 +77,8 @@ The fixes for the empty filter, the style and the test of the deleted project ar
 | A real Dokploy with HTTPS: deployment, restarts, a crash, backup, restore, another version and back | 14 of 14, SDKs lost nothing |
 | A real Dokploy without HTTPS, as behind a tunnel | 3 of 3. Who goes around the tunnel could not make up an address |
 | The move runbook, all commands | Passed in the usual way, and in small mode without the early check and the way back. With about 50 made-up events, one of them a large AI event, beside a stand-in for PostHog |
-| The images | As reported: both start and pass their self-test, ARM only under emulation |
+| The images | As reported: both start and pass their self-test, ARM under emulation |
+| A new installation on a real ARM server | As reported: healthy after a few seconds, self-test passed, 510 MB for the whole stack right after the start. It has no data yet |
 
 The test machines lost up to 43 % of their CPU time to others, so times are not comparable with those of other builds.
 
@@ -91,7 +92,7 @@ Each turn was measured until about 95.5 % of its events were stored, so this com
 
 | Test | Last result |
 |---|---|
-| **Restore, update and load on ARM** | Never on a real ARM server. v0.1.0 was installed and started on one. A restore passed under emulation, on `83b45b01` |
+| **Restore, update and load on ARM** | Never on a real ARM server. A restore passed under emulation, on `83b45b01` |
 | A real Cloudflare Tunnel | Never |
 | The move beside a real PostHog | Passed on `1107cf16`. The program for the move changed after that |
 | A long copy, and a copy that pauses for lack of memory in small mode | Never |
@@ -124,6 +125,8 @@ lose events, and the switch of the address in step 6b of the [move](move-runbook
 **Over IPv6, one sender can use up what Traefik holds for the app.** By reading its source, Traefik counts each IPv6 address for itself, and one machine often has many. Others then get a 503 until it stops.
 The same is so behind a Cloudflare Tunnel. Without a tunnel it helps to close IPv6 in the firewall of the provider. Not tried.
 
+**A pause of 1.3 s, not explained.** While ClickHouse was away, 15 requests with events or recordings took over 1 s, in one of two runs of the crash test. None was lost.
+
 **A session can miss events after a hard kill of ClickHouse,** as in [v0.1.0](release-v0.1.0.md#known-limits).
 
 **An empty filter in a saved insight** is moved as it is, and `check` does not name it.
@@ -139,7 +142,7 @@ The source is the branch `release-v0.1.1`. There is no tag. Install as in [insta
 
 ## Still open
 
-- [ ] **OPEN** The four points of [Is it ready for a move?](#is-it-ready-for-a-move). [This page](first-look.md) tries a backup and a restore, and
+- [ ] **OPEN** The four conditions of [Is it ready for a move?](#is-it-ready-for-a-move). [This page](first-look.md) tries a backup and a restore, and
       [operations.md](operations.md#behind-a-cloudflare-tunnel) says how to look at the address behind a tunnel
 - [ ] **OPEN** The holding of requests with an older Traefik, and without the loss at 500 requests a second
 - [ ] **OPEN** The final number of hours of rented test machines
