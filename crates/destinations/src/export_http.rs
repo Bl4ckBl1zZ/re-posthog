@@ -506,6 +506,20 @@ async fn check_filters(
     chosen.await.map(|_| ())
 }
 
+async fn has_room(context: &Context, team: TeamId) -> Result<(), ApiError> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM batch_exports WHERE team_id = $1 AND deleted_at IS NULL",
+    )
+    .bind(team)
+    .fetch_one(&context.postgres)
+    .await?;
+    if count >= MOST {
+        let detail = format!("A project can have {MOST} exports.");
+        return Err(ApiError::invalid("name", detail));
+    }
+    Ok(())
+}
+
 /// The first file is that of the hour, day or week which has just begun.
 #[utoipa::path(post, path = "/api/projects/{team_id}/batch_exports",
     operation_id = "createBatchExport", tag = TAG, params(("team_id" = i64, Path)),
@@ -540,16 +554,7 @@ async fn create(
             ));
         }
     };
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM batch_exports WHERE team_id = $1 AND deleted_at IS NULL",
-    )
-    .bind(team)
-    .fetch_one(&context.postgres)
-    .await?;
-    if count >= MOST {
-        let detail = format!("A project can have {MOST} exports.");
-        return Err(ApiError::invalid("name", detail));
-    }
+    has_room(&context, team).await?;
     let first = export.floor(Utc::now());
     let mut transaction = context.postgres.begin().await?;
     sqlx::query(
@@ -697,8 +702,9 @@ async fn update(
 #[utoipa::path(post, path = "/api/projects/{team_id}/batch_exports/{id}/restore",
     operation_id = "restoreBatchExport", tag = TAG,
     params(("team_id" = i64, Path), ("id" = Uuid, Path)),
-    responses((status = 200, body = ExportView), (status = 401, body = ErrorBody),
-        (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
+    responses((status = 200, body = ExportView), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
 async fn restore(
     State(context): State<Context>,
     headers: HeaderMap,
@@ -709,6 +715,8 @@ async fn restore(
         .auth
         .team(&headers, team, Scope::write(SCOPE))
         .await?;
+    // Others can have been made since it was deleted.
+    has_room(&context, team).await?;
     let mut transaction = context.postgres.begin().await?;
     let restored = sqlx::query(
         "UPDATE batch_exports SET deleted_at = NULL, updated_at = now()

@@ -750,8 +750,9 @@ async fn duplicate(
 #[utoipa::path(post, path = "/api/projects/{team_id}/destinations/{id}/restore",
     operation_id = "restoreDestination", tag = TAG,
     params(("team_id" = i64, Path), ("id" = Uuid, Path)),
-    responses((status = 200, body = DestinationView), (status = 401, body = ErrorBody),
-        (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
+    responses((status = 200, body = DestinationView), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
 async fn restore(
     State(context): State<Context>,
     headers: HeaderMap,
@@ -762,6 +763,8 @@ async fn restore(
         .auth
         .team(&headers, team, Scope::write(SCOPE))
         .await?;
+    // Others can have been made since it was deleted.
+    has_room(&context, team).await?;
     let mut transaction = context.postgres.begin().await?;
     let restored = sqlx::query(
         "UPDATE destinations SET deleted_at = NULL, updated_at = now()

@@ -1374,6 +1374,46 @@ async fn a_deleted_one_can_come_back_for_an_hour() {
     assert!(secrets(id).await.is_empty(), "secrets are not kept");
 }
 
+#[tokio::test]
+async fn nothing_is_restored_beyond_the_limit() {
+    let world = World::new().await;
+    let who = format!("Test {}", world.team.id);
+    // As many as a project can have, and one more that was deleted.
+    let destinations = "INSERT INTO destinations (team_id, name, template_id, enabled, deleted_at)
+         SELECT $1, 'Hook', 'webhook', false, CASE WHEN number = 0 THEN now() END
+         FROM generate_series(0, 200) number";
+    let exports = "INSERT INTO batch_exports (team_id, name, interval, format, bucket, region,
+             credentials, enabled, exported_until, deleted_at)
+         SELECT $1, 'Lake', 'day', 'parquet', 'lake', 'eu-central-1', '', false, now(),
+             CASE WHEN number = 0 THEN now() END
+         FROM generate_series(0, 50) number";
+    let first = "DELETE FROM destinations WHERE id = (SELECT id FROM destinations
+         WHERE team_id = $1 AND deleted_at IS NULL LIMIT 1)";
+    let first_export = "DELETE FROM batch_exports WHERE id = (SELECT id FROM batch_exports
+         WHERE team_id = $1 AND deleted_at IS NULL LIMIT 1)";
+    let gone = "SELECT id FROM destinations WHERE team_id = $1 AND deleted_at IS NOT NULL";
+    let gone_export = "SELECT id FROM batch_exports WHERE team_id = $1 AND deleted_at IS NOT NULL";
+    for (kind, fill, gone, less) in [
+        ("destinations", destinations, gone, first),
+        ("batch_exports", exports, gone_export, first_export),
+    ] {
+        let postgres = &world.context.postgres;
+        let filled = sqlx::query(fill).bind(world.team.id).execute(postgres);
+        filled.await.unwrap();
+        let id: Uuid = sqlx::query_scalar(gone)
+            .bind(world.team.id)
+            .fetch_one(postgres)
+            .await
+            .unwrap();
+        let path = format!("{kind}/{id}/restore");
+        let full = world.call(&who, "POST", &path, json!({})).await;
+        assert_eq!(full.0, StatusCode::BAD_REQUEST, "{kind} {}", full.1);
+        let removed = sqlx::query(less).bind(world.team.id).execute(postgres);
+        removed.await.unwrap();
+        world.ok("POST", &path, json!({})).await;
+    }
+}
+
 async fn row(world: &World, id: Uuid) -> export::Export {
     let sql = format!(
         "SELECT {} FROM batch_exports WHERE id = $1",
