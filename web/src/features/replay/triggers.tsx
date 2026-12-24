@@ -1,71 +1,135 @@
-import { X } from 'lucide-react'
-import { useState } from 'react'
+import { ChevronRight, X } from 'lucide-react'
+import type { ReactNode } from 'react'
 
 import { useTeamId } from '@/app/session'
 import { Banner } from '@/components/banner'
-import { Button, IconButton } from '@/components/button'
-import { Combobox } from '@/components/combobox'
-import { Field, TextArea, TextField } from '@/components/field'
+import { IconButton } from '@/components/button'
 import { Panel } from '@/components/page'
-import { useFlagChoices } from '@/components/property-filter/api'
 import { Select } from '@/components/select'
 import { EventPicker } from '@/components/series/event-picker'
-import { useSettled } from '@/lib/use-settled'
+import { plural } from '@/lib/format'
+import { eventLabel } from '@/lib/labels'
 
-import type { TriggerGroup } from './api'
-import { badPattern, type Values } from './settings'
+import { FlagChoice } from './flag-choice'
+import { PatternList } from './pattern-list'
+import { between, SavedField } from './saved-field'
+import { recordsAll, type Values } from './settings'
+import { GroupsEditor } from './trigger-groups-editor'
+import type { Save } from './use-settings'
 
 interface TriggersProps {
   values: Values
-  edit: (next: Partial<Values>) => void
+  save: Save
   disabled: boolean
 }
 
 /** When a recording starts, and where there is none. */
-export function Triggers({ values, edit, disabled }: TriggersProps) {
-  const teamId = useTeamId()
-  const [search, setSearch] = useState('')
-  const flags = useFlagChoices(teamId, useSettled(search.trim()))
-  const { events, flag, groups } = values
-  const lines = (name: 'triggerUrls' | 'blockedUrls') => {
-    const bad = badPattern(values[name])
-    return {
-      field: { error: bad === undefined ? undefined : `This is not a regular expression: ${bad}` },
-      area: { value: values[name], onChange: ({ target }: { target: { value: string } }) => edit({ [name]: target.value }), disabled },
-    }
-  }
-  const start = lines('triggerUrls')
-  const blocked = lines('blockedUrls')
+export function Triggers({ values, save, disabled }: TriggersProps) {
+  const { groups, blockedUrls } = values
+  const hasGroups = groups !== null && groups.length > 0
+  const older = <Conditions values={values} save={save} disabled={disabled} />
   return (
-    <Panel
-      title="When recording starts"
-      description="Without any of these, a recording starts with the visit. With them, the browser keeps the last minute or so, and sends it once a trigger is met."
-    >
-      <div className="flex flex-col gap-4">
-        {groups && <Groups groups={groups} disabled={disabled} onRemove={() => edit({ groups: null })} />}
-        <Field
-          label="On these pages"
-          hint="One regular expression per line, searched in the whole address, such as /checkout."
-          {...start.field}
-        >
-          <TextArea mono rows={3} {...start.area} />
-        </Field>
-        <Field label="After one of these events">
-          {events.map((name) => (
-            <span key={name} className="flex items-center justify-between rounded-md bg-sunken pl-2">
-              <span className="truncate">{name}</span>
-              {!disabled && (
-                <IconButton
-                  size="sm"
-                  label={`Remove ${name}`}
-                  icon={<X size={14} aria-hidden />}
-                  onClick={() => edit({ events: events.filter((item) => item !== name) })}
-                />
-              )}
-            </span>
-          ))}
+    <Panel title="Recording conditions" description="Say when recordings start and stop, by address, event, feature flag or a share of all sessions. Web and mobile share these settings.">
+      <div className="flex flex-col gap-6">
+        <GroupsEditor values={values} save={save} disabled={disabled} />
+        <section aria-label="Recording exclusions" className="flex flex-col gap-2">
+          <h3 className="font-semibold">Recording exclusions</h3>
+          <Part title="Blocked addresses" status={blockedUrls.length > 0 ? plural(blockedUrls.length, 'pattern') : 'Not configured'}>
+            <PatternList
+              label="Pause on these pages"
+              hint="A recording pauses while somebody is on a page whose address fits one of these regular expressions. This counts for groups and for the older conditions."
+              patterns={blockedUrls}
+              onChange={(next) => save({ blockedUrls: next })}
+              disabled={disabled}
+            />
+          </Part>
+        </section>
+        {hasGroups ? (
+          <details className="group/older rounded-md border border-line">
+            <summary className="flex cursor-pointer list-none items-center gap-1.5 px-3 py-2 font-semibold">
+              <ChevronRight size={14} aria-hidden className="shrink-0 transition-transform group-open/older:rotate-90" />
+              Older recording conditions
+              <span className="text-xs font-normal text-muted">Only for SDKs that do not know groups yet</span>
+            </summary>
+            <div className="border-t border-line p-3">{older}</div>
+          </details>
+        ) : (
+          older
+        )}
+      </div>
+    </Panel>
+  )
+}
+
+/** One condition that is closed until somebody wants to change it, with what it is set to. */
+function Part({ title, status, children }: { title: string; status: string; children: ReactNode }) {
+  return (
+    <details className="group/part rounded-md border border-line">
+      <summary className="flex cursor-pointer list-none items-center gap-1.5 px-3 py-2">
+        <ChevronRight size={14} aria-hidden className="shrink-0 transition-transform group-open/part:rotate-90" />
+        <span className="flex-1 font-medium">{title}</span>
+        <span className="text-xs text-muted">{status}</span>
+      </summary>
+      <div className="flex flex-col gap-3 border-t border-line p-3">{children}</div>
+    </details>
+  )
+}
+
+/** The conditions that count without groups. */
+function Conditions({ values, save, disabled }: TriggersProps) {
+  const teamId = useTeamId()
+  const { triggerUrls, events, flag, match, sample, minimum, enabled } = values
+  return (
+    <div className="flex flex-col gap-4">
+      {enabled ? <Summary values={values} /> : <Banner tone="warning">Recording is off. Switch it on above.</Banner>}
+      <div className="flex flex-wrap items-center gap-2">
+        Start when
+        <Select
+          inline
+          aria-label="How many conditions must fit"
+          value={match}
+          options={[
+            { value: 'all', label: 'all' },
+            { value: 'any', label: 'any' },
+          ]}
+          onChange={(next) => save({ match: next })}
+          disabled={disabled}
+        />
+        of the conditions below fit
+      </div>
+      {recordsAll(values) && (
+        <Banner tone="warning">
+          With “any” and a share of 100 percent, every session is recorded, whatever the other conditions are. Choose “all”, or a smaller share.
+        </Banner>
+      )}
+      <section aria-label="Conditions" className="flex flex-col gap-2">
+        <h3 className="font-semibold">Conditions</h3>
+        <Part title="Address fits" status={triggerUrls.length > 0 ? plural(triggerUrls.length, 'pattern') : 'Not configured'}>
+          <PatternList
+            label="Start on these pages"
+            hint="A recording only starts once somebody visits a page whose address fits one of these regular expressions."
+            patterns={triggerUrls}
+            onChange={(next) => save({ triggerUrls: next })}
+            disabled={disabled}
+          />
+        </Part>
+        <Part title="Event sent" status={events.length > 0 ? plural(events.length, 'event') : 'Not configured'}>
+          <p className="text-xs text-muted">A recording starts when one of these events is sent.</p>
+          {events.length > 0 && (
+            <ul className="flex flex-wrap gap-1.5">
+              {events.map((name) => (
+                <li key={name} className="flex items-center rounded-md bg-sunken pl-2">
+                  <span title={name}>{eventLabel(name)}</span>
+                  {!disabled && (
+                    <IconButton size="sm" label={`Remove ${eventLabel(name)}`} icon={<X size={14} aria-hidden />} onClick={() => save({ events: events.filter((item) => item !== name) })} />
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
           {!disabled && (
             <EventPicker
+              // Empty again after each choice.
               key={events.length}
               teamId={teamId}
               aria-label="Add an event"
@@ -74,99 +138,70 @@ export function Triggers({ values, edit, disabled }: TriggersProps) {
               onlyEvents
               onChange={(entity) => {
                 const name = entity.type === 'event' ? entity.event : null
-                if (name !== null && !events.includes(name)) edit({ events: [...events, name] })
+                if (name !== null && !events.includes(name)) save({ events: [...events, name] })
               }}
             />
           )}
-        </Field>
-        <Field label="For people with this feature flag" hint="A flag that is off or deleted stops this trigger.">
-          <div className="flex gap-1.5">
-            <div className="min-w-0 flex-1">
-              <Combobox
-                options={(flags.data ?? []).map(({ id, key }) => ({ value: String(id), label: key }))}
-                value={flag === null ? null : String(flag.id)}
-                {...(flag && { valueLabel: flag.key })}
-                onSearch={setSearch}
-                loading={flags.isFetching}
-                placeholder="No flag"
-                disabled={disabled}
-                onChange={(value) => {
-                  const next = flags.data?.find(({ id }) => String(id) === value)
-                  if (next) edit({ flag: { id: next.id, key: next.key } })
-                }}
-              />
-            </div>
-            {flag !== null && !disabled && (
-              <IconButton label="Remove the flag" icon={<X size={14} aria-hidden />} onClick={() => edit({ flag: null })} />
-            )}
-          </div>
-        </Field>
-        {flag !== null && (
-          <TextField
-            label="Only this variant of the flag"
-            hint="Empty for every variant."
-            autoComplete="off"
-            value={flag.variant ?? ''}
-            onValueChange={(variant) => edit({ flag: { id: flag.id, key: flag.key, ...(variant.trim() !== '' && { variant: variant.trim() }) } })}
+        </Part>
+        <Part title="Feature flag" status={flag === null ? 'Not configured' : flag.variant ? `${flag.key}: ${flag.variant}` : flag.key}>
+          <FlagChoice
+            label="Only record when this flag is on"
+            hint="A flag that is off or deleted stops this condition."
+            flag={flag}
+            onChange={(next) => save({ flag: next })}
+            withVariant
             disabled={disabled}
           />
-        )}
-        <Field label="Of page, event, flag and share of sessions" hint="It counts what is set above.">
-          <Select
-            options={[
-              { value: 'all', label: 'All must fit' },
-              { value: 'any', label: 'One is enough' },
-            ]}
-            value={values.match}
-            onChange={(match) => edit({ match })}
+        </Part>
+      </section>
+      <section aria-label="Limits" className="flex flex-col gap-2">
+        <h3 className="font-semibold">Recording limits</h3>
+        <Part title="Share of sessions" status={`${sample}%${Number(sample) === 100 ? ' (default)' : ''}`}>
+          <SavedField
+            label="Share of sessions (percent)"
+            hint="100 records every session, 50 about half of them."
+            type="number"
+            min={0}
+            max={100}
+            step="any"
+            value={sample}
+            problem={between(0, 100)}
+            onSave={(next) => save({ sample: next })}
             disabled={disabled}
           />
-        </Field>
-        <Field label="Never on these pages" hint="Recording pauses there. One regular expression per line." {...blocked.field}>
-          <TextArea mono rows={3} {...blocked.area} />
-        </Field>
-      </div>
-    </Panel>
+        </Part>
+        <Part title="Shortest session" status={Number(minimum) === 0 ? 'No minimum' : `${minimum} s`}>
+          <SavedField
+            label="Shortest session (seconds)"
+            hint="Shorter ones are not sent. The browser can lose this count when a page is loaded again."
+            type="number"
+            min={0}
+            max={30}
+            step="any"
+            value={minimum}
+            problem={between(0, 30)}
+            onSave={(next) => save({ minimum: next })}
+            disabled={disabled}
+          />
+        </Part>
+      </section>
+    </div>
   )
 }
 
-const names = (list: unknown[]) =>
-  list.map((item) => (typeof item === 'object' && item !== null && 'name' in item ? String(item.name) : String(item))).join(', ')
-
-const flagName = (flag: unknown) => (typeof flag === 'object' && flag !== null && 'key' in flag ? String(flag.key) : String(flag))
-
-function describe({ name, id, sampleRate = 1, minDurationMs = 0, conditions = {} }: TriggerGroup): string {
-  const { events = [], urls = [], flag, matchType } = conditions
-  const parts = [
-    ...(urls.length > 0 ? [`pages ${urls.map(({ url }) => url).join(', ')}`] : []),
-    ...(events.length > 0 ? [`events ${names(events)}`] : []),
-    ...(flag == null || flag === '' ? [] : [`flag ${flagName(flag)}`]),
+/** The whole of it in one sentence. */
+function Summary({ values: { triggerUrls, events, flag, match, sample, minimum } }: { values: Values }) {
+  const conditions = [
+    ...(triggerUrls.length > 0 ? ['the address fits'] : []),
+    ...(events.length > 0 ? ['an event is sent'] : []),
+    ...(flag === null ? [] : [`the flag ${flag.key} is on`]),
+    ...(Number(sample) < 100 ? [`it is one of ${sample}% of all sessions`] : []),
   ]
-  const when = parts.length === 0 ? 'every session' : parts.join(matchType === 'any' ? ' or ' : ' and ')
-  const least = minDurationMs > 0 ? `, from ${minDurationMs / 1000} s` : ''
-  return `${name || id || 'Group'}: ${Math.round(sampleRate * 10_000) / 100} % of ${when}${least}`
-}
-
-/** PostHog's newer way. There is no editor for it, but it decides what is recorded, so it is never hidden. */
-function Groups({ groups, disabled, onRemove }: { groups: TriggerGroup[]; disabled: boolean; onRemove: () => void }) {
+  const when = conditions.length === 0 ? 'Every session is recorded' : `A session is recorded if ${conditions.join(match === 'any' ? ' or ' : ' and ')}`
   return (
-    <Banner tone="warning">
-      <p>
-        This project has trigger groups from PostHog. Current SDKs only look at these, and not at the triggers below, the share of sessions
-        or the shortest session. They cannot be changed here, only removed.
-      </p>
-      <ul className="my-1 list-disc pl-5">
-        {groups.map((group, index) => (
-          <li key={index} className="wrap-anywhere">
-            {describe(group)}
-          </li>
-        ))}
-      </ul>
-      {!disabled && (
-        <Button size="sm" onClick={onRemove}>
-          Remove the groups
-        </Button>
-      )}
+    <Banner>
+      {when}
+      {Number(minimum) > 0 && `, once it is longer than ${minimum} seconds`}.
     </Banner>
   )
 }

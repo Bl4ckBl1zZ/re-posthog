@@ -8,10 +8,11 @@ import { formatDateTime } from '@/lib/format'
 import { searchNumber } from '@/lib/search'
 
 import { type Block, getSharedSnapshots, sharedBlocksQuery, type SharedRecording as Recording, sharedRecordingQuery } from './api'
-import { errorMarkers } from './player/logs'
+import { pauseEntries, type Sources, tabEntries } from './player/entries'
+import { Inspector } from './player/inspector'
+import { consoleLines, errorMarkers, networkRequests } from './player/logs'
 import { Notices } from './player/notices'
 import { Player } from './player/player'
-import { SharedSide } from './player/side'
 import { usePlayer } from './use-player'
 
 interface Props {
@@ -48,8 +49,20 @@ function Loaded({ token, pass, timezone, settings, recording, blocks }: Props & 
     blocks,
     from,
   )
+  // As PostHog names it. Only links that say so show what the page has asked for and written.
   const hasSide = settings.showInspector === true
-  const markers = useMemo(() => errorMarkers(state.items), [state.items])
+  const sources = useMemo<Sources>(
+    () => ({
+      events: [],
+      lines: consoleLines(state.items),
+      requests: networkRequests(state.items),
+      remarks: [],
+      tabs: tabEntries(state.items),
+      pauses: pauseEntries(state.segments),
+    }),
+    [state.items, state.segments],
+  )
+  const markers = useMemo(() => errorMarkers(state.items).map((marker) => ({ ...marker, label: 'Console error' })), [state.items])
   return (
     <>
       <title>{settings.whitelabel === true ? 'Shared recording' : 'Shared recording · Analytics'}</title>
@@ -59,8 +72,12 @@ function Loaded({ token, pass, timezone, settings, recording, blocks }: Props & 
       </header>
       <Notices state={state} blocks={blocks} />
       <div className={cx('grid items-start gap-4', hasSide && 'xl:grid-cols-[minmax(0,1fr)_24rem]')}>
-        <Player controller={controller} state={state} screen={screen} start={start} end={end} markers={markers} />
-        {hasSide && <SharedSide state={state} start={start} onSeek={(time) => controller.seek(time)} />}
+        <Player controller={controller} state={state} screen={screen} start={start} end={end} markers={hasSide ? markers : []} />
+        {hasSide && (
+          <aside aria-label="Inspector" className="h-[min(70dvh,46rem)] overflow-hidden rounded-lg border border-line bg-surface">
+            <Inspector sources={sources} isLoading={!state.isComplete} state={state} start={start} onSeek={(time) => controller.seek(time)} />
+          </aside>
+        )}
       </div>
     </>
   )

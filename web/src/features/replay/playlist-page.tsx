@@ -1,24 +1,55 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { getRouteApi, Link } from '@tanstack/react-router'
-import { ListFilter, Pencil, Trash2, X } from 'lucide-react'
-import { useState } from 'react'
+import { Dialog as Base } from '@base-ui/react/dialog'
+import { useQuery } from '@tanstack/react-query'
+import { getRouteApi, Navigate, useNavigate } from '@tanstack/react-router'
+import { CirclePlay, Copy, ListFilter, ListVideo, Pin, Plus, Trash2, X } from 'lucide-react'
+import { type ReactNode, useEffect, useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
+import { FolderOf } from '@/app/folders'
 import { useTeamId } from '@/app/session'
-import { Banner } from '@/components/banner'
+import { StarButton, useRecent } from '@/app/star'
+import { BackLink } from '@/components/back-link'
 import { Button, IconButton, LinkButton } from '@/components/button'
-import { ConfirmDialog, Dialog, DialogActions } from '@/components/dialog'
-import { Field, TextArea, TextField } from '@/components/field'
-import { Form } from '@/components/form'
-import { PageHeader } from '@/components/page'
+import { SceneHeader, ScenePanel, ScenePanelAction, ScenePanelSection } from '@/components/scene'
 import { EmptyState, ErrorState, LoadingState } from '@/components/states'
 import { toast } from '@/components/toast'
+import { plural } from '@/lib/format'
 
-import { deletePlaylist, type Playlist, playlistQuery, playlistRecordingsQuery, removeFromPlaylist, updatePlaylist } from './api'
-import { RecordingTable } from './recording-table'
+import {
+  addManyToPlaylist,
+  BUILT_IN,
+  builtInRecordingsQuery,
+  type Playlist,
+  playlistQuery,
+  playlistRecordingsQuery,
+  type Recording,
+  updatePlaylist,
+} from './api'
+import { BUILT_IN_NAMES, firstUnwatched } from './collections'
+import type { Filters } from './filters'
+import { usePreferences } from './preferences'
+import { nextOf } from './queue'
+import { nameOf } from './recording-row'
+import { RecordingView } from './recording-view'
+import { RecordingsBox } from './recordings-box'
 import { savedFilterOf } from './saved'
+import { MissingNote } from './saved-filters'
+import { COLLECTIONS_MEMORY } from './tabs'
+import { useCollectionActions } from './use-collections'
+import { Watch } from './watch'
+import { toggleList, WatchLayout } from './watch-layout'
 
 const route = getRouteApi('/signed-in/project/$teamId/replay/playlists/$playlistId')
+const builtInRoute = getRouteApi('/signed-in/project/$teamId/replay/collections/$kind')
+
+/** As the sidebar names them. */
+const KIND = 'session_recording_playlist'
+
+const back = (
+  <BackLink to="/project/$teamId/replay/playlists" memoryKey={COLLECTIONS_MEMORY}>
+    Collections
+  </BackLink>
+)
 
 export function PlaylistPage() {
   const teamId = useTeamId()
@@ -26,145 +57,260 @@ export function PlaylistPage() {
   const playlist = useQuery(playlistQuery(teamId, playlistId))
   if (playlist.isPending) return <LoadingState />
   if (playlist.isError) return <ErrorState isPage error={playlist.error} onRetry={() => void playlist.refetch()} />
-  return <Loaded key={playlistId} playlist={playlist.data} />
+  // Links to a saved filter of PostHog are the same as those to a collection.
+  if (savedFilterOf(playlist.data) !== null && playlist.data.recording_count === 0) {
+    return <Navigate to="/project/$teamId/replay" params={{ teamId }} search={{ savedFilterId: playlistId }} replace />
+  }
+  return <Collection key={playlistId} playlist={playlist.data} />
 }
 
-function Loaded({ playlist }: { playlist: Playlist }) {
+function Collection({ playlist }: { playlist: Playlist }) {
   const teamId = useTeamId()
-  const navigate = route.useNavigate()
-  const queryClient = useQueryClient()
   const { short_id: id } = playlist
+  const navigate = route.useNavigate()
+  const { sessionRecordingId } = route.useSearch()
   const recordings = useQuery(playlistRecordingsQuery(teamId, id))
-  const [isEditing, setIsEditing] = useState(false)
-  const [isDeleting, setIsDeleting] = useState(false)
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ['playlists', teamId] })
-
-  const edit = useMutation({
-    mutationFn: (values: { name: string; description: string }) => updatePlaylist(teamId, id, values),
-    onSuccess: async () => {
-      await refresh()
-      setIsEditing(false)
-      toast.success('Playlist saved')
-    },
-  })
-  const destroy = useMutation({
-    mutationFn: () => deletePlaylist(teamId, id),
-    onSuccess: async () => {
-      toast.success('Playlist deleted')
-      await navigate({ to: '/project/$teamId/replay/playlists', params: { teamId } })
-      queryClient.removeQueries({ queryKey: ['playlists', teamId, id] })
-      await refresh()
-    },
-  })
-  const remove = useMutation({
-    mutationFn: (sessionId: string) => removeFromPlaylist(teamId, id, sessionId),
-    onSuccess: refresh,
-    onError: (error) => toast.error('Could not remove the recording', error.message),
-  })
+  const { duplicate, pin, remove, refresh } = useCollectionActions()
+  const [isAdding, setIsAdding] = useState(false)
   const saved = savedFilterOf(playlist)
+  const name = playlist.name || 'Without name'
+  const thing = { type: KIND, ref: id, name, href: `/project/${teamId}/replay/playlists/${id}` }
+  useRecent(KIND, id, name)
+  const save = async (change: { name?: string; description?: string }) => {
+    await updatePlaylist(teamId, id, change)
+    await refresh()
+  }
+  const add = (
+    <Button size="sm" variant="primary" icon={<Plus size={14} aria-hidden />} onClick={() => setIsAdding(true)}>
+      Add recordings
+    </Button>
+  )
   return (
     <>
-      <PageHeader
-        title={playlist.name || 'Without name'}
+      <SceneHeader
+        name={name}
         description={playlist.description}
-        back={
-          <Link to="/project/$teamId/replay/playlists" params={{ teamId }} className="hover:text-text hover:underline">
-            Playlists
-          </Link>
-        }
+        onRename={(name) => save({ name })}
+        onDescribe={(description) => save({ description })}
+        back={back}
+        icon={<ListVideo size={18} />}
         actions={
           <>
             {saved && (
-              <LinkButton
-                icon={<ListFilter size={14} aria-hidden />}
-                to="/project/$teamId/replay"
-                params={{ teamId }}
-                search={saved.search}
-              >
+              <LinkButton size="sm" icon={<ListFilter size={14} aria-hidden />} to="/project/$teamId/replay" params={{ teamId }} search={{ ...saved.search, savedFilterId: id }}>
                 Show what fits the filters
               </LinkButton>
             )}
-            <Button icon={<Pencil size={14} aria-hidden />} onClick={() => setIsEditing(true)}>
-              Edit
-            </Button>
-            <Button variant="danger" icon={<Trash2 size={14} aria-hidden />} onClick={() => setIsDeleting(true)}>
-              Delete
-            </Button>
+            <StarButton {...thing} />
+            {add}
           </>
         }
       />
+      <ScenePanel>
+        <ScenePanelSection title="Folder">
+          <FolderOf {...thing} />
+        </ScenePanelSection>
+        <ScenePanelSection>
+          <ScenePanelAction icon={<Pin size={14} aria-hidden />} label={playlist.pinned ? 'Unpin' : 'Pin'} onClick={() => pin.mutate(playlist)} />
+          <ScenePanelAction icon={<Copy size={14} aria-hidden />} label="Duplicate" onClick={() => duplicate.mutate(playlist)} />
+        </ScenePanelSection>
+        <ScenePanelSection>
+          <ScenePanelAction danger icon={<Trash2 size={14} aria-hidden />} label="Delete" onClick={() => remove.mutate(playlist)} />
+        </ScenePanelSection>
+      </ScenePanel>
       {saved && saved.missing.length > 0 && (
         <div className="mb-3">
-          <Banner tone="warning">
-            This filter comes from PostHog. This part of it does not work here and is left out, so the list can show more recordings than in
-            PostHog:
-            <ul className="mt-1 list-disc pl-5">
-              {saved.missing.map((name) => (
-                <li key={name} className="wrap-anywhere">
-                  {name}
-                </li>
-              ))}
-            </ul>
-          </Banner>
+          <MissingNote missing={saved.missing} />
         </div>
       )}
-      <RecordingTable
-        label="Recordings in this playlist"
+      <PlayedList
+        label="Recordings in this collection"
+        collection={{ id, name: playlist.name }}
         rows={recordings.data}
         error={recordings.error}
         onRetry={() => void recordings.refetch()}
-        action={{
-          header: 'Remove',
-          cell: (row) => (
-            <IconButton
-              size="sm"
-              label={`Remove the recording of ${row.person_name ?? row.distinct_id}`}
-              icon={<X size={14} aria-hidden />}
-              onClick={() => remove.mutate(row.id)}
-            />
-          ),
-        }}
+        selected={sessionRecordingId}
+        onSelect={(next) => void navigate({ search: { sessionRecordingId: next }, replace: true })}
+        // Two players at once would both make sounds.
+        isCovered={isAdding}
         empty={
-          saved ? (
-            <EmptyState
-              title="These are saved filters"
-              action={
-                <LinkButton to="/project/$teamId/replay" params={{ teamId }} search={saved.search}>
-                  Show the recordings
-                </LinkButton>
-              }
-            >
-              What fits them is in the list of recordings. Recordings that you add to this playlist appear here.
-            </EmptyState>
-          ) : (
-            <EmptyState title="No recordings in this playlist">Open a recording and choose “Add to playlist”.</EmptyState>
-          )
+          <EmptyState
+            icon={<CirclePlay size={20} aria-hidden />}
+            title="No recordings in this collection"
+            action={
+              <Button size="sm" onClick={() => setIsAdding(true)}>
+                Add recordings
+              </Button>
+            }
+          />
         }
       />
-      <Dialog open={isEditing} onOpenChange={setIsEditing} title="Edit playlist">
-        <Form<{ name: string; description: string }> onSubmit={edit.mutate} error={edit.error}>
-          <TextField label="Name" name="name" required maxLength={400} defaultValue={playlist.name} />
-          <Field label="Description" name="description">
-            <TextArea defaultValue={playlist.description} />
-          </Field>
-          <DialogActions>
-            <Button type="submit" variant="primary" loading={edit.isPending}>
-              Save
-            </Button>
-          </DialogActions>
-        </Form>
-      </Dialog>
-      <ConfirmDialog
-        open={isDeleting}
-        onOpenChange={setIsDeleting}
-        title="Delete this playlist?"
-        confirmLabel="Delete playlist"
-        onConfirm={() => destroy.mutate()}
-        pending={destroy.isPending}
-        error={destroy.error}
-      >
-        The recordings in it stay, until they expire like all others.
-      </ConfirmDialog>
+      <AddDialog playlist={playlist} rows={recordings.data} open={isAdding} onClose={() => setIsAdding(false)} />
+    </>
+  )
+}
+
+export function BuiltInPage() {
+  const teamId = useTeamId()
+  const params = builtInRoute.useParams()
+  const navigate = builtInRoute.useNavigate()
+  const { sessionRecordingId } = builtInRoute.useSearch()
+  const kind = BUILT_IN.find((name) => name === params.kind) ?? 'history'
+  const recordings = useQuery(builtInRecordingsQuery(teamId, kind))
+  const { name, description } = BUILT_IN_NAMES[kind]
+  return (
+    <>
+      <SceneHeader name={name} description={description} back={back} icon={<ListVideo size={18} />} />
+      <PlayedList
+        key={kind}
+        label={name}
+        rows={recordings.data}
+        error={recordings.error}
+        onRetry={() => void recordings.refetch()}
+        selected={sessionRecordingId}
+        onSelect={(next) => void navigate({ search: { sessionRecordingId: next }, replace: true })}
+        empty={<EmptyState icon={<CirclePlay size={20} aria-hidden />} title="No recordings here yet" />}
+      />
+    </>
+  )
+}
+
+interface PlayedListProps {
+  label: string
+  rows: Recording[] | undefined
+  error: Error | null
+  onRetry: () => void
+  collection?: { id: string; name: string }
+  selected: string | undefined
+  onSelect: (id: string | undefined) => void
+  isCovered?: boolean
+  empty: ReactNode
+}
+
+/** A list that does not change by filters, and the player next to it. */
+function PlayedList({ label, rows, error, onRetry, collection, selected, onSelect, isCovered = false, empty }: PlayedListProps) {
+  const teamId = useTeamId()
+  const navigate = useNavigate()
+  const { autoplay, isListOpen } = usePreferences()
+  const [first, setFirst] = useState<string>()
+  // It stays when it counts as watched a moment later.
+  const isFirstGone = first === undefined || !rows?.some(({ id }) => id === first)
+  const start = rows && firstUnwatched(rows)
+  useEffect(() => {
+    if (isFirstGone) setFirst(start)
+  }, [isFirstGone, start])
+  const current = selected ?? first
+  const next = nextOf(rows ?? [], current, autoplay ?? 'older')
+  return (
+    <WatchLayout
+      list={
+        <RecordingsBox
+          label={label}
+          rows={rows}
+          error={error}
+          onRetry={onRetry}
+          current={current}
+          onOpen={onSelect}
+          nextId={autoplay === null ? undefined : next?.id}
+          collection={collection}
+          empty={empty}
+          onCollapse={() => toggleList(true)}
+        />
+      }
+    >
+      {current === undefined || isCovered ? (
+        <EmptyState icon={<CirclePlay size={20} aria-hidden />} title={rows === undefined ? 'Loading recordings…' : 'No recording selected'} />
+      ) : (
+        <RecordingView
+          key={current}
+          recordingId={current}
+          onNext={next && (() => onSelect(next.id))}
+          nextLabel={next && nameOf(next)}
+          onToggleList={() => toggleList(isListOpen)}
+          onFilter={(some) => void navigate({ to: '/project/$teamId/replay', params: { teamId }, search: some })}
+          onDeleted={() => onSelect(next?.id)}
+        />
+      )}
+    </WatchLayout>
+  )
+}
+
+interface AddDialogProps {
+  playlist: Playlist
+  rows: Recording[] | undefined
+  open: boolean
+  onClose: () => void
+}
+
+/** Searches all recordings, and adds those that are ticked. */
+function AddDialog({ playlist, rows, open, onClose }: AddDialogProps) {
+  return (
+    <Base.Root open={open} onOpenChange={(next) => !next && onClose()}>
+      <Base.Portal>
+        <Base.Backdrop className="fixed inset-0 z-40 bg-black/40 transition-opacity data-ending-style:opacity-0 data-starting-style:opacity-0" />
+        <Base.Popup
+          data-dialog
+          className="fixed top-1/2 left-1/2 z-40 flex max-h-[calc(100dvh-2rem)] w-[90vw] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-lg border border-line bg-raised shadow-popup outline-none"
+        >
+          <div className="flex items-start gap-4 px-4 pt-3 pb-2">
+            <div className="min-w-0 flex-1">
+              <Base.Title className="text-lg font-semibold">Add recordings to {playlist.name || 'this collection'}</Base.Title>
+              <Base.Description className="text-muted">Filter the list, tick the recordings you want, then add them.</Base.Description>
+            </div>
+            <Base.Close render={<IconButton label="Close" icon={<X size={16} aria-hidden />} />} />
+          </div>
+          {open && <Adder playlist={playlist} rows={rows} onClose={onClose} />}
+        </Base.Popup>
+      </Base.Portal>
+    </Base.Root>
+  )
+}
+
+function Adder({ playlist, rows, onClose }: Omit<AddDialogProps, 'open'>) {
+  const teamId = useTeamId()
+  const { refresh } = useCollectionActions()
+  const [filters, setFilters] = useState<Filters>({})
+  const [savedId, setSavedId] = useState<string>()
+  const [selected, setSelected] = useState<string>()
+  const [ids, setIds] = useState<ReadonlySet<string>>(new Set())
+  const add = useMutation({
+    mutationFn: () => addManyToPlaylist(teamId, playlist.short_id, [...ids]),
+    onSuccess: async ({ changed_count }) => {
+      await refresh()
+      setIds(new Set())
+      toast.success(changed_count === 0 ? 'They are in it already' : `${plural(changed_count, 'recording')} added`)
+    },
+    onError: (error) => toast.error('Could not add the recordings', error.message),
+  })
+  const already = rows?.filter(({ id }) => ids.has(id)).length ?? 0
+  return (
+    <>
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-1">
+        <Watch
+          embedded
+          filters={filters}
+          savedId={savedId}
+          onFilters={(next, id) => {
+            setFilters(next)
+            setSavedId(id)
+          }}
+          selected={selected}
+          onSelect={setSelected}
+          picks={{ ids, onChange: setIds }}
+        />
+      </div>
+      <div className="flex flex-wrap items-center justify-end gap-2 px-4 py-3">
+        {already > 0 && <span className="text-muted">{already} of them already in it</span>}
+        <Button onClick={onClose}>Done</Button>
+        <Button
+          variant="primary"
+          loading={add.isPending}
+          disabledReason={ids.size === 0 ? 'Select recordings in the list first' : undefined}
+          onClick={() => add.mutate()}
+        >
+          Add {plural(ids.size, 'recording')}
+        </Button>
+      </div>
     </>
   )
 }

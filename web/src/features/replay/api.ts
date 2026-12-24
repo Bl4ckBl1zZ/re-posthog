@@ -33,6 +33,12 @@ export interface Recording {
   ongoing: boolean
   /** Unless it is in a playlist. */
   expires_at: string
+  /** 0 to 100. */
+  activity_score?: number
+  /** Whether I have watched it. */
+  viewed?: boolean
+  /** Names of the others who have. */
+  viewers?: string[]
 }
 
 export interface RecordingPage {
@@ -52,11 +58,13 @@ export interface RecordingSearch {
   withoutTests?: boolean
   /** Short id of the playlist to choose from. */
   playlist?: string
+  hideViewed?: 'mine' | 'anybody' | null
 }
 
 export function listRecordings(teamId: number, search: Filters | RecordingSearch, timezone: string, after: string | null, signal: AbortSignal) {
-  const { filters, limit, properties = [], withoutTests, playlist }: RecordingSearch = 'filters' in search ? search : { filters: search }
+  const { filters, limit, properties = [], withoutTests, playlist, hideViewed }: RecordingSearch = 'filters' in search ? search : { filters: search }
   const { from, to, events, active, min, max, errors, ...rest } = filters
+  const eventFilters = filters.event_filters?.map(({ name: _, ...filter }) => filter)
   const conditions = [...(filters.properties ?? []), ...properties]
   const length = active ? 'active_seconds' : 'duration'
   return request<RecordingPage>('GET', path(teamId), {
@@ -66,11 +74,20 @@ export function listRecordings(teamId: number, search: Filters | RecordingSearch
       [`${length}_min`]: min,
       [`${length}_max`]: max,
       console_errors_min: errors ? 1 : null,
+      match: filters.match,
       events: events ? JSON.stringify(events) : null,
+      event_filters: eventFilters ? JSON.stringify(eventFilters) : null,
+      console_levels: rest.levels ? JSON.stringify(rest.levels) : null,
+      click_count_min: rest.clicks,
+      keypress_count_min: rest.keys,
+      snapshot_source: rest.source,
+      hide_viewed: hideViewed,
       distinct_id: rest.distinct_id,
       person_id: rest.person,
       url: rest.url,
       console_text: rest.console,
+      commented: rest.commented || null,
+      comment_text: rest.comment,
       order: rest.order,
       direction: rest.direction,
       after,
@@ -91,6 +108,37 @@ export const recordingQuery = (teamId: number, id: string) =>
 
 export const deleteRecordings = (teamId: number, ids: string[]) =>
   request<{ deleted_count: number }>('POST', path(teamId, '/bulk_delete'), { body: { session_recording_ids: ids } })
+
+export const markViewed = (teamId: number, ids: string[], viewed: boolean) =>
+  request<undefined>('POST', path(teamId, '/viewed'), { body: { session_recording_ids: ids, viewed } })
+
+export const recordingsExist = (teamId: number, ids: string[]) =>
+  request<{ results: Record<string, boolean> }>('POST', path(teamId, '/batch_check_exists'), { body: { session_ids: ids } }).then(
+    ({ results }) => results,
+  )
+
+/** Sessions that are being recorded now. */
+export const liveQuery = (teamId: number) =>
+  queryOptions({
+    queryKey: ['recordings-live', teamId],
+    queryFn: ({ signal }) => request<{ count: number }>('GET', path(teamId, '/live'), { signal }),
+    refetchInterval: 30_000,
+  })
+
+/** Browser, system, place and more, by the names that events have for them. */
+export type SessionProperties = Record<string, string | number | boolean>
+
+export const propertiesQuery = (teamId: number, ids: string[]) =>
+  queryOptions({
+    queryKey: ['recording-properties', teamId, ids],
+    queryFn: ({ signal }) =>
+      request<{ results: Record<string, SessionProperties> }>('GET', path(teamId, '/properties'), {
+        query: { session_ids: JSON.stringify(ids) },
+        signal,
+      }).then(({ results }) => results),
+    enabled: ids.length > 0,
+    staleTime: Infinity,
+  })
 
 // --- Data of one recording ---------------------------------------------------------------
 
@@ -151,6 +199,8 @@ export interface Sharing {
   created_at: string | null
   /** From PostHog. */
   password_required: boolean
+  /** The link also shows the console and the requests. */
+  show_inspector?: boolean
 }
 
 export const sharingQuery = (teamId: number, id: string) =>
@@ -158,8 +208,11 @@ export const sharingQuery = (teamId: number, id: string) =>
     queryKey: ['recording-sharing', teamId, id],
     queryFn: ({ signal }) => request<Sharing>('GET', recordingPath(teamId, id, '/sharing'), { signal }),
   })
-export const shareRecording = (teamId: number, id: string, enabled: boolean, password_required?: boolean) =>
-  request<Sharing>('PATCH', recordingPath(teamId, id, '/sharing'), { body: { enabled, ...(password_required !== undefined && { password_required }) } })
+export const shareRecording = (
+  teamId: number,
+  id: string,
+  body: { enabled: boolean; password_required?: boolean; show_inspector?: boolean },
+) => request<Sharing>('PATCH', recordingPath(teamId, id, '/sharing'), { body })
 export const renewRecordingLink = (teamId: number, id: string) =>
   request<Sharing>('POST', recordingPath(teamId, id, '/sharing/refresh'))
 
@@ -207,6 +260,8 @@ export interface SessionEvent {
   url: string
   /** What was pressed, or the message of an error. */
   text: string
+  /** Of the property that says most about events of this name. Empty without one. */
+  primary?: string
 }
 
 const hogql = async <Row>(teamId: number, query: string, values: Record<string, unknown>, signal: AbortSignal) => {
@@ -319,8 +374,15 @@ export interface Playlist {
   /** Ours are in `search`. Others come from PostHog and are kept as they are. */
   filters: { search?: Filters } & Record<string, unknown>
   recording_count: number
+  /** How many of them I have watched. */
+  watched_count?: number
+  pinned?: boolean
+  /** Whether the recording that was asked for is in it. */
+  contains?: boolean | null
   created_by: number | null
+  created_by_name?: string | null
   created_at: string
+  updated_at?: string
 }
 
 export const playlistsQuery = (teamId: number) =>
@@ -328,6 +390,43 @@ export const playlistsQuery = (teamId: number) =>
     queryKey: ['playlists', teamId],
     queryFn: ({ signal }) =>
       request<{ results: Playlist[] }>('GET', path(teamId, '/playlists'), { signal }).then((page) => page.results),
+  })
+
+/** The same list, which also tells where one recording is. */
+export const playlistsWithQuery = (teamId: number, sessionId: string) =>
+  queryOptions({
+    queryKey: ['playlists', teamId, 'with', sessionId],
+    queryFn: ({ signal }) =>
+      request<{ results: Playlist[] }>('GET', path(teamId, '/playlists'), { query: { session_id: sessionId }, signal }).then(
+        (page) => page.results,
+      ),
+  })
+
+export const BUILT_IN = ['history', 'commented', 'shared', 'expiring'] as const
+export type BuiltIn = (typeof BUILT_IN)[number]
+
+export interface BuiltInPlaylist {
+  kind: BuiltIn
+  recording_count: number
+  watched_count: number
+}
+
+export const builtInQuery = (teamId: number) =>
+  queryOptions({
+    queryKey: ['playlists', teamId, 'built-in'],
+    queryFn: ({ signal }) =>
+      request<{ results: BuiltInPlaylist[] }>('GET', path(teamId, '/built_in_playlists'), { signal }).then((page) => page.results),
+  })
+
+export const builtInRecordingsQuery = (teamId: number, kind: BuiltIn) =>
+  queryOptions({
+    queryKey: ['playlists', teamId, 'built-in', kind],
+    queryFn: ({ signal }) =>
+      request<{ results: Recording[] }>('GET', path(teamId, `/built_in_playlists/${kind}/recordings`), { signal }).then(
+        (page) => page.results,
+      ),
+    // The history puts what plays now to the top, and the next one would be the one before.
+    refetchOnWindowFocus: false,
   })
 
 export const playlistQuery = (teamId: number, id: string) =>
@@ -345,7 +444,12 @@ export const playlistRecordingsQuery = (teamId: number, id: string) =>
       }).then((page) => page.results),
   })
 
-export type PlaylistInput = Partial<Pick<Playlist, 'name' | 'description' | 'filters'>>
+export type PlaylistInput = Partial<Pick<Playlist, 'name' | 'description' | 'filters' | 'pinned'>> & {
+  /** Short id of the one whose filters and recordings a new one gets. */
+  copy_of?: string
+  /** Brings a deleted one back. */
+  deleted?: false
+}
 
 export const createPlaylist = (teamId: number, body: PlaylistInput) =>
   request<Playlist>('POST', path(teamId, '/playlists'), { body })
@@ -361,6 +465,13 @@ export const addToPlaylist = (teamId: number, id: string, sessionId: string) =>
 export const removeFromPlaylist = (teamId: number, id: string, sessionId: string) =>
   request<undefined>('DELETE', itemPath(teamId, id, sessionId))
 
+const changeMany = (what: string) => (teamId: number, id: string, sessionIds: string[]) =>
+  request<{ changed_count: number }>('POST', path(teamId, `/playlists/${encodeURIComponent(id)}/recordings/${what}`), {
+    body: { session_recording_ids: sessionIds },
+  })
+export const addManyToPlaylist = changeMany('bulk_add')
+export const removeManyFromPlaylist = changeMany('bulk_remove')
+
 // --- Settings ------------------------------------------------------------------------------
 
 /** PostHog's names, which the SDKs get in their form through `/flags`. */
@@ -370,7 +481,7 @@ export interface RecordingOptions {
   session_recording_sample_rate?: string | null
   session_recording_minimum_duration_milliseconds?: number | null
   session_recording_network_payload_capture_config?: { recordHeaders?: boolean; recordBody?: boolean } | null
-  session_recording_masking_config?: { maskAllInputs?: boolean; maskTextSelector?: string } | null
+  session_recording_masking_config?: MaskingConfig | null
   session_replay_config?: { record_canvas?: boolean } | null
   session_recording_url_trigger_config?: UrlRule[] | null
   session_recording_url_blocklist_config?: UrlRule[] | null
@@ -381,6 +492,14 @@ export interface RecordingOptions {
   /** Newer than the five above. SDKs that know them look at nothing else. */
   session_recording_trigger_groups?: { version?: number; groups?: TriggerGroup[] } | null
   recording_domains?: string[] | null
+}
+
+export interface MaskingConfig {
+  maskAllInputs?: boolean
+  maskTextSelector?: string
+  /** What is left out as a whole, such as pictures. */
+  blockSelector?: string
+  mobile?: { maskAllText?: boolean; maskAllImages?: boolean }
 }
 
 /** `url` is a regular expression of JavaScript, searched in the whole address. */
@@ -395,13 +514,26 @@ export interface LinkedFlag {
   variant?: string | null
 }
 
+/** As PostHog stores it. Older ones can lack anything. */
 export interface TriggerGroup {
   id?: string
   name?: string
+  /** 0 to 1. */
   sampleRate?: number
   minDurationMs?: number
   conditions?: { matchType?: string; events?: unknown[]; urls?: Partial<UrlRule>[]; flag?: unknown }
 }
+
+/** The names of the variants of a flag, to choose one. */
+export const flagVariantsQuery = (teamId: number, flagId: number) =>
+  queryOptions({
+    queryKey: ['flag-variants', teamId, flagId],
+    queryFn: ({ signal }) =>
+      request<{ filters?: { multivariate?: { variants?: { key: string }[] } | null } }>('GET', projectPath(teamId, `feature_flags/${flagId}/`), {
+        signal,
+      }).then(({ filters }) => filters?.multivariate?.variants?.map(({ key }) => key) ?? []),
+    staleTime: 60_000,
+  })
 
 export interface RecordingSettings {
   session_recording_opt_in: boolean

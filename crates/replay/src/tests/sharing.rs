@@ -214,3 +214,16 @@ async fn an_organisation_can_turn_links_off() {
     set(true).await;
     assert_eq!(status(&s, &token).await, 200);
 }
+
+#[tokio::test]
+async fn the_console_and_the_requests_can_stay_private() {
+    let (s, _, _) = shared().await;
+    assert_eq!(s.get("/s/sharing").await["show_inspector"], true);
+    let hide = json!({"enabled": true, "show_inspector": false});
+    let hidden = s.call(Method::PATCH, "/s/sharing", Some(hide)).await.json();
+    assert_eq!(hidden["show_inspector"], false);
+    // A new link does as the one before.
+    let renewed = s.call(Method::POST, "/s/sharing/refresh", None).await;
+    assert_eq!(renewed.json()["show_inspector"], false);
+    assert_eq!(share(&s, true).await["show_inspector"], false);
+}

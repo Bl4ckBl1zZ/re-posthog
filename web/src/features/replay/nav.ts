@@ -1,4 +1,4 @@
-import { CirclePlay, ListVideo, Settings } from 'lucide-react'
+import { CirclePlay, ListVideo, MonitorPlay, Settings } from 'lucide-react'
 
 import type { FeatureNav } from '@/app/nav'
 
@@ -7,7 +7,8 @@ export const nav: FeatureNav = {
   order: 10,
   items: [{ label: 'Session replay', to: '/project/$teamId/replay', icon: CirclePlay, keywords: 'recordings video' }],
   commands: [
-    { label: 'Replay playlists', to: '/project/$teamId/replay/playlists', icon: ListVideo, keywords: 'recordings collections' },
-    { label: 'Recording settings', to: '/project/$teamId/replay/settings', icon: Settings, keywords: 'replay masking privacy' },
+    { label: 'Replay collections', to: '/project/$teamId/replay/playlists', icon: ListVideo, keywords: 'recordings playlists watch history shared' },
+    { label: 'Replay kiosk', to: '/project/$teamId/replay/kiosk', icon: MonitorPlay, keywords: 'recordings screen wall loop' },
+    { label: 'Recording settings', to: '/project/$teamId/replay/settings', icon: Settings, keywords: 'replay masking privacy triggers' },
   ],
 }

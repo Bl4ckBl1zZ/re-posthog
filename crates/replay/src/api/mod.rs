@@ -3,6 +3,7 @@ mod playlists;
 mod recordings;
 mod session;
 mod sharing;
+mod views;
 
 use app_core::activity::{self, Entry};
 use app_core::auth::{Scope, TeamAccess};
@@ -21,9 +22,12 @@ use utoipa_axum::routes;
 use crate::store::{self, Sessions};
 
 pub use recordings::delete_recordings;
+pub use views::forget as forget_views;
 
 const READ: Scope = Scope::read("session_recording");
 const WRITE: Scope = Scope::write("session_recording");
+/// For what comments say about recordings.
+const READ_COMMENT: Scope = Scope::read("comment");
 const READ_PLAYLIST: Scope = Scope::read("session_recording_playlist");
 const WRITE_PLAYLIST: Scope = Scope::write("session_recording_playlist");
 
@@ -33,6 +37,10 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(recordings::list),
         routes!(recordings::get, recordings::delete),
         routes!(recordings::bulk_delete),
+        routes!(views::mark),
+        routes!(views::exist),
+        routes!(views::live),
+        routes!(views::properties),
         routes!(data::blocks),
         routes!(data::snapshots),
         routes!(session::events),
@@ -46,6 +54,10 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(playlists::get, playlists::update, playlists::delete),
         routes!(playlists::recordings),
         routes!(playlists::add, playlists::remove),
+        routes!(playlists::add_many),
+        routes!(playlists::remove_many),
+        routes!(playlists::built_in),
+        routes!(playlists::built_in_recordings),
     ];
     let router = endpoints.into_iter().fold(OpenApiRouter::new(), with_slash);
     router.layer(axum::middleware::from_fn(app_core::http::weigh_json))

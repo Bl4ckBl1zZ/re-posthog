@@ -20,6 +20,11 @@ async fn events_of_the_session() {
         .to_string()
     };
     let day = 24 * 3600 * 1000;
+    let chosen = "INSERT INTO event_definitions (project_id, name, primary_property) \
+                  SELECT project_id, unnest($2::text[]), 'plan' FROM teams WHERE id = $1";
+    let named = ["last", "$pageview"];
+    let chosen = sqlx::query(chosen).bind(s.team.id).bind(&named[..]);
+    chosen.execute(&s.context.postgres).await.unwrap();
     let page = json!({"$current_url": "https://a.example/ü?x='1'", "$el_text": "Buy \u{0}now"});
     let app = json!({"$screen_name": "Home", "$exception_message": "broken"});
     let rows = [
@@ -32,7 +37,15 @@ async fn events_of_the_session() {
             "last",
             start + 6000,
             &s.team,
-            json!({}),
+            json!({"plan": ["pro", 5]}),
+        ),
+        event(
+            Uuid::new_v4(),
+            "s",
+            "$pageview",
+            start + 7000,
+            &s.team,
+            json!({"$pathname": "/pay", "plan": "no"}),
         ),
         event(
             Uuid::new_v4(),
@@ -52,7 +65,10 @@ async fn events_of_the_session() {
     let all = s.get("/s/events").await;
     let results = all["results"].as_array().unwrap();
     let names: Vec<_> = results.iter().map(|event| &event["event"]).collect();
-    assert_eq!(names, ["first", "$autocapture", "last"]);
+    assert_eq!(names, ["first", "$autocapture", "last", "$pageview"]);
+    // What the project has chosen, but not for events of the libraries.
+    let primary: Vec<_> = results.iter().map(|event| &event["primary"]).collect();
+    assert_eq!(primary, ["", "", "[\"pro\",5]", "/pay"]);
     assert_eq!(all["next"], Value::Null);
     assert_eq!(
         (&results[0]["url"], &results[0]["text"]),

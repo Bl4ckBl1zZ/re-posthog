@@ -56,10 +56,26 @@ export function createScreen(root: HTMLElement, all: RawEvent[], onSize: (size: 
   // Nothing in it can be used, so the keyboard skips it.
   iframe.tabIndex = -1
   replayer.on('resize', (size) => onSize(size as Size))
+  let isMuted = false
+  // rrweb sets the sound of each film as it was on the page, whenever it plays one.
+  const silence = () => {
+    if (!isMuted) return
+    for (const media of iframe.contentDocument?.querySelectorAll<HTMLMediaElement>('audio, video') ?? []) media.muted = true
+  }
   return {
-    play: (offset) => replayer.play(offset),
+    play: (offset) => {
+      replayer.play(offset)
+      silence()
+    },
     pause: (offset) => replayer.pause(offset),
     setSpeed: (speed) => replayer.setConfig({ speed }),
+    setMuted: (muted) => {
+      if (isMuted && !muted) {
+        for (const media of iframe.contentDocument?.querySelectorAll<HTMLMediaElement>('audio, video') ?? []) media.muted = false
+      }
+      isMuted = muted
+      silence()
+    },
     add: (event) => isAllowed(event) && forReplayer([{ ...event }]).forEach((copy) => replayer.addEvent(copy)),
     time: () => replayer.getCurrentTime(),
     destroy: () => {
