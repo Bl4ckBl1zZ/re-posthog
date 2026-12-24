@@ -14,8 +14,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::outbox::rows;
-use super::support::{Setup, change, merge, personless};
-use crate::edit::{self, Selection};
+use super::support::{EVENTS, Setup, change, merge, personless};
+use crate::edit::{self, Also, Selection};
 use crate::{erase, expire, fold, outbox, sessions};
 
 pub async fn insert(setup: &Setup, events: Vec<Value>) {
@@ -161,7 +161,7 @@ async fn events_of_deleted_persons() {
     )
     .await;
     let person = Selection::DistinctIds(vec![id.into()]);
-    edit::delete(&setup.context, &setup.access(team), person, true)
+    edit::delete(&setup.context, &setup.access(team), person, EVENTS)
         .await
         .unwrap();
     // It comes back before the job runs.
@@ -181,6 +181,77 @@ async fn events_of_deleted_persons() {
 }
 
 #[tokio::test]
+async fn recordings_of_deleted_persons() {
+    let setup = Setup::new().await;
+    let _alone = setup.clickhouse_alone().await;
+    let team = setup.team();
+    let changes = vec![
+        merge("p", 1, "anon", MergeKind::Safe),
+        change("other", 3, json!({})),
+    ];
+    setup.apply(changes).await;
+    let block = async |session: &str, id: &str, at: DateTime<Utc>| {
+        let insert = "INSERT INTO replay_blocks (team_id, session_id, block_id, distinct_id, \
+            first_timestamp, last_timestamp, expires_at, version) \
+            SELECT {team:Int64}, {session:String}, generateUUIDv4(), {id:String}, \
+            fromUnixTimestamp64Micro({at:Int64}), fromUnixTimestamp64Micro({at:Int64}), \
+            now() + INTERVAL 9 DAY, 1";
+        let insert = setup.context.clickhouse.statement(insert);
+        let insert = insert.param("team", team).param("session", session);
+        let insert = insert.param("id", id).param("at", at.timestamp_micros());
+        insert.execute().await.unwrap();
+    };
+    let yesterday = Utc::now() - TimeDelta::days(1);
+    block("before", "anon", yesterday).await;
+    block("after", "p", yesterday).await;
+    block("of another", "other", yesterday).await;
+    block("later", "p", Utc::now() + TimeDelta::hours(1)).await;
+    let person = Selection::DistinctIds(vec!["p".into()]);
+    let also = Also {
+        events: true,
+        recordings: true,
+    };
+    edit::delete(&setup.context, &setup.access(team), person, also)
+        .await
+        .unwrap();
+    let jobs = setup.jobs.0.lock().unwrap().clone();
+    let kinds: Vec<_> = jobs
+        .iter()
+        .map(|job| (job.kind, job.run_at.is_some()))
+        .collect();
+    let recordings = "persons.delete_recordings";
+    assert_eq!(
+        kinds,
+        [
+            ("persons.delete_events", false),
+            (recordings, false),
+            (recordings, true)
+        ]
+    );
+    // One that arrives after the first look.
+    let first = jobs[..2].to_vec();
+    let last = jobs[2..].to_vec();
+    *setup.jobs.0.lock().unwrap() = first;
+    erase_all(&setup).await;
+    let waiting = "SELECT coalesce(sum(cardinality(distinct_ids)), 0) FROM person_deletions \
+        WHERE team_id = $1";
+    assert_eq!(setup.number(waiting).await, 2, "the last look needs them");
+    block("on its way", "p", yesterday).await;
+    *setup.jobs.0.lock().unwrap() = last;
+    erase_all(&setup).await;
+    assert_eq!(setup.number(waiting).await, 0);
+    let deleted: Vec<String> = sqlx::query_scalar(
+        "SELECT session_id FROM recording_deletions WHERE team_id = $1 ORDER BY session_id",
+    )
+    .bind(team)
+    .fetch_all(&setup.context.postgres)
+    .await
+    .unwrap();
+    assert_eq!(deleted, ["after", "before", "on its way"]);
+    setup.finish().await;
+}
+
+#[tokio::test]
 async fn events_that_were_to_stay() {
     let setup = Setup::new().await;
     let _alone = setup.clickhouse_alone().await;
@@ -195,7 +266,7 @@ async fn events_that_were_to_stay() {
     )
     .await;
     let a = || Selection::DistinctIds(vec!["a".into()]);
-    edit::delete(&setup.context, &setup.access(team), a(), false)
+    edit::delete(&setup.context, &setup.access(team), a(), Also::default())
         .await
         .unwrap();
     setup.apply(vec![change("b", 5, json!({}))]).await;
@@ -219,7 +290,7 @@ async fn events_that_were_to_stay() {
         .await
         .unwrap();
     let b = Selection::DistinctIds(vec!["b".into()]);
-    edit::delete(&setup.context, &setup.access(team), b, true)
+    edit::delete(&setup.context, &setup.access(team), b, EVENTS)
         .await
         .unwrap();
     erase_all(&setup).await;
@@ -350,7 +421,7 @@ async fn overrides_become_part_of_the_events() {
     ];
     setup.apply(merges).await;
     let x = Selection::DistinctIds(vec!["x".into()]);
-    edit::delete(&setup.context, &setup.access(team), x, false)
+    edit::delete(&setup.context, &setup.access(team), x, Also::default())
         .await
         .unwrap();
     // Twice, as after a crash before the overrides are removed.

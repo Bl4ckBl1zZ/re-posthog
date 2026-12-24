@@ -19,11 +19,12 @@ use serde_json::{Value, json};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
+use super::order::{Order, first_column};
 use super::{
     MAX_PAGE_BYTES, Stored, begin_search, body, is_too_slow, next, pattern, query, read_stored,
     team, too_slow, unreadable,
 };
-use crate::edit::{self, Key, Selection, Split};
+use crate::edit::{self, Also, Key, Selection, Split};
 use crate::text::clean;
 
 pub(super) const READ: Scope = Scope::read("person");
@@ -175,6 +176,10 @@ pub(crate) struct Filters {
     /// Property filters as JSON, in the format of insights. New persons are found by them
     /// a few seconds later.
     properties: Option<String>,
+    /// Such as `created_at DESC`, which is the order if it is not given, `is_identified`,
+    /// `person_display_name` or `properties.$browser DESC`. Other HogQL on the table
+    /// `persons` needs the scope `query:read`. Persons without a value come last.
+    order_by: Option<String>,
     /// 1 to 1,000; 100 if not given. Large persons can make a page shorter.
     limit: Option<i64>,
     /// From the address in `next`.
@@ -192,6 +197,8 @@ pub(super) enum Cursor {
     /// Milliseconds and uuid: its times are shorter, and it sorts uuids in its own way.
     /// The next page has to come from there too.
     ClickHouse(i64, Uuid),
+    /// Persons before it, in a list with an order of its own.
+    Place(u32),
 }
 
 impl std::fmt::Display for Cursor {
@@ -199,6 +206,7 @@ impl std::fmt::Display for Cursor {
         match self {
             Self::Postgres(at, id) => write!(f, "{}_{id}", at.timestamp_micros()),
             Self::ClickHouse(at, id) => write!(f, "{at}_{id}"),
+            Self::Place(place) => write!(f, "place_{place}"),
         }
     }
 }
@@ -211,6 +219,9 @@ impl TryFrom<String> for Cursor {
         const FIRST: i64 = -210_866_803_200_000_000;
         let parse = || {
             let (at, id) = text.split_once('_')?;
+            if at == "place" {
+                return Some(Self::Place(id.parse().ok()?));
+            }
             let at = at.parse().ok()?;
             if let Ok(id) = id.parse() {
                 let at = DateTime::from_timestamp_micros(at).filter(|_| at >= FIRST)?;
@@ -303,6 +314,49 @@ async fn filtered(
     };
     let next = last.map(|last| Cursor::ClickHouse(times[last - 1], ids[last - 1]));
     Ok((rows, next))
+}
+
+/// Persons in another order than newest first. Each page sorts them all again, which
+/// reads only the columns that the order needs.
+async fn sorted(
+    context: &Context,
+    team: TeamId,
+    properties: &str,
+    term: &Option<String>,
+    limit: i64,
+    (order, place): (&Order, u32),
+) -> Result<(Vec<Row>, Option<Cursor>), ApiError> {
+    let mut query = filter_query(context, team, properties, term).await?;
+    query["query"] = format!(
+        "SELECT toString(id) FROM persons WHERE {MATCHES} ORDER BY {} LIMIT {} OFFSET {place}",
+        order.clause("id"),
+        limit + 1
+    )
+    .into();
+    let request = QueryRequest {
+        query,
+        filters_override: None,
+        variables_override: None,
+        freshness: Freshness::Recalculate,
+    };
+    let answer = context.query.run(team, request).await?;
+    let ids = first_column(&answer.results);
+    let mut ids: Vec<Uuid> = ids.iter().filter_map(|id| id.parse().ok()).collect();
+    let has_more = ids.len() as i64 > limit;
+    ids.truncate(limit as usize);
+    let rows = in_order(context, team, &ids).await?;
+    let is_cut = rows
+        .first()
+        .is_some_and(|row| row.found > rows.len() as i64);
+    let shown = match rows.last() {
+        Some(last) if is_cut => Some(last.position),
+        _ => has_more.then_some(ids.len() as i64),
+    };
+    let shown = shown.and_then(|shown| u32::try_from(shown).ok());
+    Ok((
+        rows,
+        shown.map(|shown| Cursor::Place(place.saturating_add(shown))),
+    ))
 }
 
 /// These persons, as many of the first ones as fit into an answer.
@@ -425,7 +479,7 @@ pub(crate) async fn list(
     filters: Result<Query<Filters>, QueryRejection>,
 ) -> Result<Json<PersonPage>, ApiError> {
     let team = team(&team_id)?;
-    context.auth.team(&headers, team, READ).await?;
+    let access = context.auth.team(&headers, team, READ).await?;
     let filters = query(filters)?;
     let limit = filters.limit.unwrap_or(100);
     if !(1..=1_000).contains(&limit) {
@@ -449,6 +503,40 @@ pub(crate) async fn list(
     // reads only the properties.
     let is_plain = filters.properties.is_none() && email.is_none() && distinct_id.is_none();
     let mut properties = given(&filters.properties);
+    let order = given(&filters.order_by);
+    let order = order.map(|text| {
+        let columns = ["id", "created_at", "is_identified"];
+        Order::parse(&text, &columns, &access.team.person_names()).map(|order| (text, order))
+    });
+    if let Some((text, order)) = order.transpose()?
+        && !order.is_newest_first()
+    {
+        if !order.is_plain {
+            let scope = Scope::read("query");
+            context.auth.team(&headers, team, scope).await?;
+        }
+        let place = match filters.cursor {
+            None => 0,
+            Some(Cursor::Place(place)) => place,
+            Some(_) => return Err(ApiError::invalid("cursor", "Belongs to another list.")),
+        };
+        let wanted = properties.as_deref().unwrap_or("[]");
+        let term = term.or(email).or(distinct_id);
+        let (rows, last) = sorted(&context, team, wanted, &term, limit, (&order, place)).await?;
+        let params = [
+            ("search", term),
+            ("properties", properties),
+            ("order_by", Some(text)),
+            ("limit", Some(limit.to_string())),
+            ("cursor", last.map(|last| last.to_string())),
+        ];
+        let path = format!("/api/projects/{team}/persons");
+        return Ok(Json(PersonPage {
+            next: last.is_some().then(|| next(&context, &path, &params)),
+            previous: None,
+            results: with_ids(&context, team, rows, FEW_IDS).await?,
+        }));
+    }
     let after = match filters.cursor {
         Some(Cursor::ClickHouse(at, id)) if is_plain || properties.is_some() => Some((at, id)),
         Some(Cursor::Postgres(..)) if properties.is_none() => None,
@@ -687,7 +775,9 @@ fn unsupported(name: &str) -> ApiError {
     operation_id = "deletePerson",
     params(("team_id" = i64, Path), ("id" = String, Path, description = "Uuid or id"),
         ("delete_events" = Option<bool>, Query,
-            description = "Also delete the events up to now, in the background")),
+            description = "Also delete the events up to now, in the background"),
+        ("delete_recordings" = Option<bool>, Query,
+            description = "Also delete the recordings up to now, in the background")),
     responses((status = 202, description = "The person is gone"),
         (status = 400, body = ErrorBody), (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody), (status = 404, body = ErrorBody),
@@ -701,13 +791,15 @@ pub(crate) async fn delete(
     let team = team(&team_id)?;
     let access = context.auth.team(&headers, team, WRITE).await?;
     let params = query(params)?;
-    for name in ["delete_recordings", "keep_person"] {
-        if is_set(&params, name) {
-            return Err(unsupported(name));
-        }
+    if is_set(&params, "keep_person") {
+        return Err(unsupported("keep_person"));
     }
     let person = Selection::Keys(vec![Key::parse(&id)?]);
-    match edit::delete(&context, &access, person, is_set(&params, "delete_events")).await? {
+    let also = Also {
+        events: is_set(&params, "delete_events"),
+        recordings: is_set(&params, "delete_recordings"),
+    };
+    match edit::delete(&context, &access, person, also).await? {
         0 => Err(ApiError::NotFound),
         _ => Ok(StatusCode::ACCEPTED),
     }
@@ -723,8 +815,8 @@ pub(crate) struct BulkDeletion {
     /// Also delete the events up to now, in the background.
     #[serde(default)]
     delete_events: bool,
+    /// Also delete the recordings up to now, in the background.
     #[serde(default)]
-    #[schema(ignore)]
     delete_recordings: bool,
     #[serde(default)]
     #[schema(ignore)]
@@ -736,6 +828,7 @@ pub(crate) struct BulkDeletionResult {
     pub persons_found: usize,
     pub persons_deleted: usize,
     pub events_queued_for_deletion: bool,
+    pub recordings_queued_for_deletion: bool,
 }
 
 /// Deletes many persons at once. Unknown ones are ignored.
@@ -755,13 +848,8 @@ pub(crate) async fn bulk_delete(
     let team = team(&team_id)?;
     let access = context.auth.team(&headers, team, WRITE).await?;
     let deletion = body(deletion)?;
-    for (name, is_set) in [
-        ("delete_recordings", deletion.delete_recordings),
-        ("keep_person", deletion.keep_person),
-    ] {
-        if is_set {
-            return Err(unsupported(name));
-        }
+    if deletion.keep_person {
+        return Err(unsupported("keep_person"));
     }
     let selection = match (deletion.ids, deletion.distinct_ids) {
         (Some(ids), None) => {
@@ -781,11 +869,16 @@ pub(crate) async fn bulk_delete(
     if !(1..=MAX_ITEMS).contains(&count) {
         return Err(unreadable("Give 1 to 1000 persons."));
     }
-    let deleted = edit::delete(&context, &access, selection, deletion.delete_events).await?;
+    let also = Also {
+        events: deletion.delete_events,
+        recordings: deletion.delete_recordings,
+    };
+    let deleted = edit::delete(&context, &access, selection, also).await?;
     let result = BulkDeletionResult {
         persons_found: deleted,
         persons_deleted: deleted,
-        events_queued_for_deletion: deletion.delete_events && deleted > 0,
+        events_queued_for_deletion: also.events && deleted > 0,
+        recordings_queued_for_deletion: also.recordings && deleted > 0,
     };
     Ok((StatusCode::ACCEPTED, Json(result)))
 }

@@ -536,14 +536,13 @@ async fn deletion() {
         .apply(ids.iter().map(|id| change(id, 0, json!({}))).collect())
         .await;
     let path = |id: &str| format!("persons/{}", api.uuid(id));
-    for refused in ["delete_recordings=true", "keep_person=1"] {
-        let (status, body) = api.call(delete(format!("{}?{refused}", path("a")))).await;
-        assert_eq!(
-            (status, &body["type"]),
-            (400, &json!("validation_error")),
-            "{body}"
-        );
-    }
+    let refused = delete(format!("{}?keep_person=1", path("a")));
+    let (status, body) = api.call(refused).await;
+    assert_eq!(
+        (status, &body["type"]),
+        (400, &json!("validation_error")),
+        "{body}"
+    );
     let jobs = || api.setup.jobs.0.lock().unwrap().len();
     let quiet = delete(format!("{}?delete_events=false", path("a")));
     assert_eq!((api.call(quiet).await.0, jobs()), (202, 0));
@@ -594,11 +593,14 @@ async fn deletion() {
     let (status, body) = api.call(post("persons/bulk_delete", bulk)).await;
     let expected = json!({
         "persons_found": 2, "persons_deleted": 2, "events_queued_for_deletion": true,
+        "recordings_queued_for_deletion": false,
     });
     assert_eq!((status, body, jobs()), (202, expected, 2));
-    let bulk = json!({"distinct_ids": ["e", "nobody"]});
+    let bulk = json!({"distinct_ids": ["e", "nobody"], "delete_recordings": true});
     let (_, body) = api.call(post("persons/bulk_delete", bulk)).await;
-    assert_eq!((&body["persons_deleted"], jobs()), (&json!(1), 2));
+    assert_eq!(body["recordings_queued_for_deletion"], true, "{body}");
+    // One look at once, and one later.
+    assert_eq!((&body["persons_deleted"], jobs()), (&json!(1), 4));
     assert_eq!(names(&api.get("persons").await), [] as [&str; 0]);
 
     for wrong in [
@@ -608,7 +610,6 @@ async fn deletion() {
         json!({"ids": [1], "distinct_ids": ["a"]}),
         json!({"distinct_ids": vec!["a"; 1_001]}),
         json!({"distinct_ids": ["a"], "keep_person": true}),
-        json!({"distinct_ids": ["a"], "delete_recordings": true}),
     ] {
         let (status, _) = api.call(post("persons/bulk_delete", wrong.clone())).await;
         assert_eq!(status, 400, "{wrong}");
@@ -1061,6 +1062,34 @@ async fn persons_by_filters_and_their_cohorts() {
             "{query}"
         );
     }
+    let ordered = async |query: &str| {
+        let (mut all, mut next) = (vec![], Some(format!("persons?limit=2&{query}")));
+        while let Some(path) = next {
+            let page = api.get(&path).await;
+            all.extend(names(&page).into_iter().map(str::to_owned));
+            next = page["next"].as_str().map(str::to_owned);
+        }
+        all
+    };
+    let (a, b, c) = ("Person a", "Person b", "Person c");
+    for (query, expected) in [
+        ("order_by=created_at%20DESC", vec![c, b, a]),
+        ("order_by=created_at", vec![a, b, c]),
+        ("order_by=properties.name%20DESC", vec![c, b, a]),
+        ("order_by=person_display_name%20ASC", vec![a, b, c]),
+        ("order_by=properties.plan%20DESC&search=Person%20b", vec![b]),
+        ("order_by=length(properties.plan)%20DESC", vec![b]),
+    ] {
+        let found = ordered(query).await;
+        match query.contains("length") {
+            true => assert_eq!((&found[..1], found.len()), (&[b.to_owned()][..], 3)),
+            false => assert_eq!(found, expected, "{query}"),
+        }
+    }
+    let mixed = "persons?order_by=created_at&cursor=1_1";
+    for wrong in [mixed, "persons?cursor=place_1", "persons?order_by=x%20y"] {
+        assert_eq!(api.call(get(wrong)).await.0, 400, "{wrong}");
+    }
     // 30 persons of 600 KB do not fit into one answer.
     let team = setup.team();
     for statement in [
@@ -1210,6 +1239,12 @@ async fn persons_by_filters_and_their_cohorts() {
         .file(&format!("persons/export/?{pro}&search=son%20A"))
         .await;
     assert_eq!(column(&some, "id"), [a.to_string()]);
+    // Only some columns, in the order that was asked for.
+    let columns = "columns=%5B%22properties.plan%22,%22name%22,%22name%22%5D";
+    let few = api.file(&format!("persons/export?{pro}&{columns}")).await;
+    assert_eq!(column(&few, "name"), ["Person a", "Person c"]);
+    assert_eq!(column(&few, "properties.plan"), ["pro", "pro"]);
+    assert!(few.iter().all(|row| row.len() == 2));
     let row = json!({"team_id": team, "cohort_id": ids[1], "version": 5, "person_id": a});
     let insert = clickhouse.statement("INSERT INTO cohort_members FORMAT JSONEachRow");
     insert.insert(row.to_string().into(), None).await.unwrap();
@@ -1219,7 +1254,14 @@ async fn persons_by_filters_and_their_cohorts() {
     );
     let members = api.file(&cohort).await;
     assert_eq!(column(&members, "id"), [a.to_string()]);
-    for wrong in ["properties=x", "source=x", "source=%7B%7D&search=a"] {
+    for wrong in [
+        "properties=x",
+        "source=x",
+        "source=%7B%7D&search=a",
+        "columns=x",
+        "columns=%5B%5D",
+        "columns=%5B%22plan%22%5D",
+    ] {
         let answer = api.call(get(&format!("persons/export?{wrong}"))).await;
         assert_eq!(answer.0, 400, "{wrong}");
     }
@@ -1511,5 +1553,130 @@ async fn json_with_too_many_values_is_refused_before_it_is_read() {
         if expected == 400 {
             assert_eq!(body["code"], "parse_error", "{body}");
         }
+    }
+}
+
+#[tokio::test]
+async fn saved_views() {
+    let api = Api::new().await;
+    assert_eq!(api.get("saved_views?context=events").await, json!([]));
+    let view = |name: &str, more: Value| {
+        let mut view = json!({"context": "events", "name": name, "columns": ["event", "count()"]});
+        let more = more.as_object().unwrap().clone();
+        view.as_object_mut().unwrap().extend(more);
+        view
+    };
+    let filters = json!({"event": "$pageview"});
+    let more = json!({"filters": filters, "order_by": ["count() DESC"]});
+    let (status, own) = api.call(post("saved_views", view(" Mine ", more))).await;
+    assert_eq!(status, 201, "{own}");
+    assert_eq!(
+        (&own["name"], &own["filters"], &own["order_by"]),
+        (&json!("Mine"), &filters, &json!(["count() DESC"]))
+    );
+    assert_eq!(
+        (&own["is_shared"], &own["can_edit"]),
+        (&json!(false), &json!(true))
+    );
+    let shared = view("Mine", json!({"is_shared": true}));
+    let (status, shared) = api.call(post("saved_views", shared)).await;
+    assert_eq!((status, &shared["order_by"]), (201, &Value::Null));
+    for wrong in [
+        view("Mine", json!({})),
+        view("Mine", json!({"is_shared": true})),
+        view(" ", json!({})),
+        view("x", json!({"columns": []})),
+        view("x", json!({"filters": [1]})),
+        view("x", json!({"context": "a b"})),
+    ] {
+        let (status, body) = api.call(post("saved_views", wrong.clone())).await;
+        assert_eq!(status, 400, "{wrong} {body}");
+    }
+
+    let path = format!("saved_views/{}", own["id"].as_str().unwrap());
+    let (status, body) = api.call(patch(&path, json!({"columns": ["event"]}))).await;
+    assert_eq!((status, &body["columns"]), (200, &json!(["event"])));
+    assert_eq!(body["filters"], filters, "the rest stays");
+    let (status, _) = api.call(patch(&path, json!({"is_shared": true}))).await;
+    assert_eq!(status, 400, "the team has one with this name");
+
+    // Views of other people. Nobody in this test has them.
+    api.setup
+        .execute(
+            "INSERT INTO saved_views (team_id, context, name, is_shared, id) VALUES
+                 ($1, 'events', 'shared', true, '00000000-0000-0000-0000-000000000001'),
+                 ($1, 'events', 'hidden', false, '00000000-0000-0000-0000-000000000002')",
+        )
+        .await;
+    let all = api.get("saved_views?context=events").await;
+    let names: Vec<_> = all.as_array().unwrap().iter().map(|v| &v["name"]).collect();
+    assert_eq!(names, ["Mine", "Mine", "shared"]);
+    assert_eq!(all[2]["can_edit"], false);
+    for (id, expected) in [(1, 403), (2, 404), (3, 404)] {
+        let path = format!("saved_views/{}", Uuid::from_u128(id));
+        let change = patch(&path, json!({"name": "x"}));
+        assert_eq!(api.call(change).await.0, expected, "{id}");
+        assert_eq!(api.call(delete(&path)).await.0, expected, "{id}");
+    }
+    assert_eq!(api.call(delete(&path)).await.0, 204);
+    assert_eq!(api.call(delete(&path)).await.0, 404);
+    assert_eq!(api.get("saved_views?context=persons").await, json!([]));
+    api.setup.finish().await;
+}
+
+#[tokio::test]
+async fn groups_by_filters_and_in_order() {
+    let api = api_with_queries().await;
+    let setup = &api.setup;
+    let project = setup.teams[0].project_id;
+    setup.store.group_index(project, "company").await.unwrap();
+    let groups = [("a", "pro", 3), ("b", "free", 1), ("c", "pro", 2)];
+    let groups = groups.map(|(key, plan, seats)| GroupChange {
+        unread: None,
+        type_index: 0,
+        key: key.into(),
+        set: object(json!({"plan": plan, "seats": seats, "name": format!("Company {key}")})),
+        timestamp: at(0),
+    });
+    let stored = setup.store.apply_groups(setup.team(), groups.to_vec());
+    stored.await.unwrap();
+    let rows = setup.outbox().await.into_iter();
+    let rows = rows.filter(|(kind, _)| kind == "group");
+    let rows: Vec<_> = rows.map(|(_, row)| row.to_string()).collect();
+    let insert = setup
+        .context
+        .clickhouse
+        .statement("INSERT INTO groups FORMAT JSONEachRow");
+    insert.insert(rows.join("\n").into(), None).await.unwrap();
+
+    let pro = "properties=%5B%7B%22key%22:%22plan%22,%22value%22:%22pro%22,\
+        %22type%22:%22group%22,%22group_type_index%22:0%7D%5D";
+    for (query, expected) in [
+        (pro.to_owned(), vec!["a", "c"]),
+        (format!("{pro}&search=company%20c"), vec!["c"]),
+        (format!("{pro}&order_by=properties.seats"), vec!["c", "a"]),
+        (
+            "order_by=properties.seats%20DESC".into(),
+            vec!["a", "c", "b"],
+        ),
+        ("order_by=key%20DESC&group_key=B".into(), vec!["b"]),
+    ] {
+        let (mut all, mut next) = (vec![], None);
+        loop {
+            let first = || format!("groups?group_type_index=0&limit=1&{query}");
+            let page = api.get(&next.unwrap_or_else(first)).await;
+            for group in page["results"].as_array().unwrap() {
+                all.push(group["group_key"].as_str().unwrap().to_owned());
+            }
+            next = page["next"].as_str().map(str::to_owned);
+            if next.is_none() {
+                break;
+            }
+        }
+        assert_eq!(all, expected, "{query}");
+    }
+    for wrong in ["properties=x", "properties=[]&cursor=x", "order_by=x%20y"] {
+        let path = format!("groups?group_type_index=0&{wrong}");
+        assert_eq!(api.call(get(&path)).await.0, 400, "{wrong}");
     }
 }

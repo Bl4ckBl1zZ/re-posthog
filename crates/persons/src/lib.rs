@@ -9,6 +9,7 @@ use utoipa_axum::router::OpenApiRouter;
 
 mod edit;
 mod erase;
+mod erase_recordings;
 mod events;
 mod expire;
 mod fold;
@@ -37,6 +38,7 @@ pub fn routes() -> OpenApiRouter<Context> {
 pub fn jobs() -> Vec<Arc<dyn JobHandler>> {
     vec![
         Arc::new(erase::DeletePersonEvents),
+        Arc::new(erase_recordings::DeletePersonRecordings),
         Arc::new(erase::DeleteEvents),
         Arc::new(erase::Purge),
         Arc::new(expire::Expire),

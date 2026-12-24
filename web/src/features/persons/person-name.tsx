@@ -1,8 +1,10 @@
 import { queryOptions, useQuery } from '@tanstack/react-query'
 
 import { projectPath, request } from '@/api/request'
+import { environmentQuery } from '@/features/settings/api'
 
 import { peopleKey, type Person } from './api'
+import { nameOf } from './names'
 
 /** What the server takes at once. */
 const MOST = 200
@@ -47,14 +49,25 @@ const nameQuery = (teamId: number, id: string) =>
     retry: false,
   })
 
-/** The address or name of whom an id belongs to, or the id. */
+/** The name of a person to show, or the ID as long as there is none. */
+export function usePersonName(teamId: number, person: { distinctId: string; properties?: Record<string, unknown> } | undefined): { name: string; isId: boolean } {
+  const { distinctId = '', properties } = person ?? {}
+  const isKnown = properties !== undefined
+  const asked = useQuery({ ...nameQuery(teamId, distinctId), enabled: distinctId !== '' && !isKnown })
+  // Which properties are a name is a setting of the project.
+  const keys = useQuery({ ...environmentQuery(teamId), enabled: isKnown }).data?.settings.person_display_name_properties
+  const name = isKnown ? nameOf(properties, Array.isArray(keys) ? (keys as string[]) : undefined) : asked.data
+  return name ? { name, isId: false } : { name: distinctId, isId: true }
+}
+
+/** Only the text: the address or name of whom an id belongs to, or the id. `person-card.tsx` has the one with a card. */
 export function PersonName({ teamId, distinctId }: { teamId: number; distinctId: string }) {
-  const { data: name } = useQuery({ ...nameQuery(teamId, distinctId), enabled: distinctId !== '' })
-  return name ? (
+  const { name, isId } = usePersonName(teamId, { distinctId })
+  return isId ? (
+    <span className="font-mono text-xs wrap-anywhere">{name}</span>
+  ) : (
     <span className="wrap-break-word" title={distinctId}>
       {name}
     </span>
-  ) : (
-    <span className="font-mono text-xs wrap-anywhere">{distinctId}</span>
   )
 }

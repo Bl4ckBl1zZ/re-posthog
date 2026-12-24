@@ -89,6 +89,10 @@ pub(crate) struct Selection {
     source: Option<String>,
     /// Filters of a dashboard as JSON, laid over `source`.
     filters_override: Option<String>,
+    /// What the file has, in this order, as a JSON list: `id`, `name`, `distinct_id`,
+    /// `other_distinct_ids`, `is_identified`, `first_seen`, `properties.<name>` and
+    /// `other_properties`. All of it if missing.
+    columns: Option<String>,
 }
 
 enum Which {
@@ -126,7 +130,8 @@ pub(crate) async fn export(
 ) -> Result<Response, ApiError> {
     let team = team(&team_id)?;
     let access = context.auth.team(&headers, team, READ).await?;
-    let selection = query(selection)?;
+    let mut selection = query(selection)?;
+    let chosen = chosen(selection.columns.take())?;
     if selection.source.is_some() {
         let query = Scope::read("query");
         context.auth.team(&headers, team, query).await?;
@@ -137,7 +142,10 @@ pub(crate) async fn export(
     })?;
     let mut export = Export {
         which: which(&context, team, selection).await?,
-        columns: columns(&context, access.team.project_id).await?,
+        columns: match chosen {
+            Some(columns) => columns,
+            None => all_columns(&context, access.team.project_id).await?,
+        },
         context,
         team,
         _place: place,
@@ -254,15 +262,48 @@ async fn which(context: &Context, team: TeamId, selection: Selection) -> Result<
     })
 }
 
-/// The properties that persons have, those of the app first.
-async fn columns(context: &Context, project: ProjectId) -> Result<Vec<String>, ApiError> {
+/// The columns that somebody wants, each once.
+fn chosen(text: Option<String>) -> Result<Option<Vec<String>>, ApiError> {
+    let Some(text) = text.filter(|text| !text.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let wrong = |detail: String| ApiError::invalid("columns", detail);
+    let names: Vec<String> = serde_json::from_str(&text)
+        .map_err(|_| wrong("Must be a JSON list of names.".to_owned()))?;
+    let mut columns: Vec<String> = Vec::with_capacity(names.len());
+    for name in names {
+        let is_known = FIXED.contains(&name.as_str())
+            || name == REST
+            || name.strip_prefix(PROPERTY).is_some_and(|key| !key.is_empty());
+        if !is_known {
+            return Err(wrong(format!("There is no column `{name}`.")));
+        }
+        if !columns.contains(&name) {
+            columns.push(name);
+        }
+    }
+    if columns.is_empty() || columns.len() as i64 > MAX_COLUMNS {
+        return Err(wrong(format!("Choose 1 to {MAX_COLUMNS} columns.")));
+    }
+    Ok(Some(columns))
+}
+
+/// Everything, with the properties that persons have, those of the app first.
+async fn all_columns(context: &Context, project: ProjectId) -> Result<Vec<String>, ApiError> {
     let names = sqlx::query_scalar(
         "SELECT name FROM property_definitions WHERE project_id = $1 AND type = 2
          GROUP BY name ORDER BY name LIKE '$%', name LIMIT $2",
     );
     let names = names.bind(project).bind(MAX_COLUMNS);
-    Ok(names.fetch_all(&context.postgres).await?)
+    let names: Vec<String> = names.fetch_all(&context.postgres).await?;
+    let named = names.into_iter().map(|name| format!("{PROPERTY}{name}"));
+    let fixed = FIXED.into_iter().map(str::to_owned);
+    Ok(fixed.chain(named).chain([REST.to_owned()]).collect())
 }
+
+const PROPERTY: &str = "properties.";
+/// All properties without a column of their own, as JSON.
+const REST: &str = "other_properties";
 
 const FIXED: [&str; 6] = [
     "id",
@@ -284,33 +325,37 @@ fn shown(value: &Value) -> String {
 impl Export {
     fn header(&self) -> String {
         let mut out = String::new();
-        let named = self.columns.iter().map(|name| format!("properties.{name}"));
-        let named: Vec<String> = named.collect();
-        let cells = FIXED.into_iter().chain(named.iter().map(String::as_str));
-        push_line(&mut out, cells.chain(["other_properties"]));
+        push_line(&mut out, self.columns.iter().map(String::as_str));
         out
     }
 
     fn line(&self, out: &mut String, person: PersonBody) {
         let mut ids = person.distinct_ids.into_iter();
-        let mut cells = vec![
-            person.uuid.to_string(),
-            person.name,
-            ids.next().unwrap_or_default(),
-            ids.collect::<Vec<_>>().join(" "),
-            person.is_identified.to_string(),
-            person.created_at.to_rfc3339(),
-        ];
+        let first_id = ids.next().unwrap_or_default();
+        let other_ids = ids.collect::<Vec<_>>().join(" ");
         let (mut properties, _) = read_stored(&person.properties);
-        let own = self.columns.iter().map(|name| {
-            let value = properties.remove(name);
-            value.as_ref().map_or_else(String::new, shown)
-        });
-        cells.extend(own);
-        cells.push(match properties.is_empty() {
-            true => String::new(),
-            false => Value::from(properties).to_string(),
-        });
+        let mut cells: Vec<String> = Vec::with_capacity(self.columns.len());
+        for name in &self.columns {
+            cells.push(match name.as_str() {
+                "id" => person.uuid.to_string(),
+                "name" => person.name.clone(),
+                "distinct_id" => first_id.clone(),
+                "other_distinct_ids" => other_ids.clone(),
+                "is_identified" => person.is_identified.to_string(),
+                "first_seen" => person.created_at.to_rfc3339(),
+                name => {
+                    let key = name.strip_prefix(PROPERTY);
+                    let value = key.and_then(|key| properties.remove(key));
+                    value.as_ref().map_or_else(String::new, shown)
+                }
+            });
+        }
+        // Only now it is known what is left.
+        if let Some(place) = self.columns.iter().position(|name| name == REST)
+            && !properties.is_empty()
+        {
+            cells[place] = Value::from(properties).to_string();
+        }
         push_line(out, cells.iter().map(String::as_str));
     }
 

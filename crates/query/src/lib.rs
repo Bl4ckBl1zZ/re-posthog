@@ -22,6 +22,7 @@ mod live;
 mod newest;
 mod queue;
 mod selector;
+mod sessions_query;
 mod traces;
 mod web;
 mod work;

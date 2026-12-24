@@ -541,6 +541,84 @@ async fn persons_have_the_name_that_the_project_chose() {
 }
 
 #[tokio::test]
+async fn sessions_query() {
+    let (context, engine, team) = setup(|_| {}).await;
+    let one = |name: &str, id: &str, session: &str, time: &str, url: &str| {
+        with(
+            event(team.id, name, id, time, json!({"$current_url": url})),
+            json!({"session_id": session, "person_id": person(1)}),
+        )
+    };
+    let events = [
+        one("$pageview", "anon", "s1", "2024-03-01 10:00:00", "https://a.com/x"),
+        one("$pageview", "u1", "s1", "2024-03-01 10:02:00", "https://a.com/y"),
+        one("$autocapture", "u1", "s1", "2024-03-01 10:03:00", "https://a.com/y"),
+        one("$screen", "u3", "s2", "2024-03-02 10:00:00", "https://b.com/"),
+    ];
+    insert(&context.clickhouse, "events", &events).await;
+    let run = async |more: Value| {
+        let mut node = json!({"kind": "SessionsQuery", "select": ["session_id"],
+            "after": "2024-03-01", "before": "2024-03-04"});
+        node.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        engine.run(team.id, request(node)).await
+    };
+    let columns = json!(["session_id", "distinct_id", "$start_timestamp -- Start",
+        "$session_duration", "$entry_current_url", "$pageview_count", "$autocapture_count",
+        "$screen_count", "$num_uniq_urls"]);
+    let answer = run(json!({"select": columns})).await.unwrap();
+    assert_eq!(answer.columns.as_ref().unwrap().len(), 9);
+    assert_eq!(answer.types.as_ref().unwrap().len(), 9);
+    assert_eq!(
+        answer.results,
+        json!([
+            ["s2", "u3", "2024-03-02T10:00:00Z", 0, "https://b.com/", 0, 0, 1, 1],
+            ["s1", "u1", "2024-03-01T10:00:00Z", 180, "https://a.com/x", 2, 1, 0, 2],
+        ])
+    );
+    let of_session = json!({"type": "session", "key": "$session_duration", "operator": "gt", "value": 60});
+    let of_event = json!({"type": "event", "key": "$current_url", "operator": "icontains", "value": "a.com"});
+    for (more, expected) in [
+        (json!({}), json!([["s2"], ["s1"]])),
+        (json!({"limit": 1}), json!([["s2"]])),
+        (json!({"limit": 1, "offset": 1}), json!([["s1"]])),
+        (json!({"orderBy": ["$session_duration DESC"]}), json!([["s1"], ["s2"]])),
+        (
+            json!({"orderBy": ["$pageview_count -- Pageviews ASC"], "select": ["$pageview_count"]}),
+            json!([[0], [2]]),
+        ),
+        (json!({"event": "$screen"}), json!([["s2"]])),
+        (json!({"properties": [of_session]}), json!([["s1"]])),
+        (json!({"properties": [of_event]}), json!([["s1"]])),
+        (
+            json!({"properties": [of_session, of_event], "event": "$screen"}),
+            json!([]),
+        ),
+        (json!({"eventProperties": [of_event]}), json!([["s1"]])),
+        (json!({"personId": person(2)}), json!([])),
+        (json!({"where": ["$session_duration = 0"]}), json!([["s2"]])),
+        (json!({"select": ["count()"]}), json!([[2]])),
+        (json!({"before": "2024-03-02"}), json!([["s1"]])),
+        (json!({"after": "-1h", "before": null}), json!([])),
+    ] {
+        let answer = run(more.clone())
+            .await
+            .unwrap_or_else(|error| panic!("{more}: {error}"));
+        assert_eq!(answer.results, expected, "{more}");
+    }
+    assert!(run(json!({"limit": 1})).await.unwrap().has_more);
+    for (more, expected) in [
+        (json!({"select": []}), "`select` has no columns."),
+        (json!({"actionId": "x"}), "`actionId` must be a number."),
+        (json!({"orderBy": ["x ="]}), "In `orderBy`, `x =`: "),
+    ] {
+        let error = detail(run(more.clone()).await.err().unwrap());
+        assert!(error.starts_with(expected), "{more}: {error}");
+    }
+}
+
+#[tokio::test]
 async fn events_query() {
     let (context, engine, team) = setup(|_| {}).await;
     let run = async |more: Value| {

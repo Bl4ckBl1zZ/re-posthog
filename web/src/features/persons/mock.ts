@@ -37,6 +37,19 @@ export const people = mockState(() => ({
   cohorts: [{ id: 8, name: 'Paying customers', is_static: false }] as PersonCohort[],
 }))
 
+/** Rows without a value come last, as on the server. */
+function inOrder<Row>(rows: Row[], order: string | null, read: (row: Row, key: string) => unknown): Row[] {
+  if (order === null) return rows
+  const [code = '', direction] = order.split(' ')
+  const key = code.replace('properties.', '')
+  const sign = direction === 'DESC' ? -1 : 1
+  return rows.toSorted((a, b) => {
+    const [x, y] = [read(a, key), read(b, key)]
+    if (x === undefined || y === undefined) return Number(x === undefined) - Number(y === undefined)
+    return sign * String(x).localeCompare(String(y), 'en', { numeric: true })
+  })
+}
+
 export const mock: MockFeature = (world) => {
   const state = people(world)
   const person = ({ params }: MockRequest) => {
@@ -57,18 +70,17 @@ export const mock: MockFeature = (world) => {
   const without = (properties: Record<string, unknown>, key: unknown) =>
     Object.fromEntries(Object.entries(properties).filter(([name]) => name !== key))
   answerQueries(world, 'persons', {
-    EventsQuery: (query) =>
-      query.personId === undefined && query.fixedProperties === undefined
-        ? undefined
-        : {
-            results: [
-              ['event-1', 'order placed', '2026-12-20T10:01:00Z', 'user-1', 'https://shop.example.com/cart', '{"amount":30}'],
-            ],
-          },
-    HogQLQuery: ({ query }) => {
+    HogQLQuery: ({ query, values }) => {
       if (typeof query !== 'string') return undefined
-      if (query.includes('$group_0')) return { results: [[uuid(1), 'user-1', '2026-12-20T10:01:00Z', 7]] }
-      return query.includes('FROM persons WHERE id IN {ids}') ? { results: [[uuid(1), 'ada@example.com', null]] } : undefined
+      const { ids = [], keys = [] } = (values ?? {}) as { ids?: string[]; keys?: string[] }
+      if (query === 'SELECT count() FROM persons') return { results: [[state.persons.length]] }
+      if (query.startsWith('SELECT count() FROM groups')) return { results: [[state.groups.length]] }
+      if (query.includes('FROM events WHERE $group_0 = {key}')) {
+        return { results: query.startsWith('SELECT $group_0') ? [['acme', 'web', '', '', '', '2026-12-20T10:01:00Z']] : [[uuid(1), 'user-1', '2026-12-20T10:01:00Z']] }
+      }
+      if (query.includes('FROM events WHERE person_id IN {ids}')) return { results: ids.map((id) => [id, '2026-12-20T10:01:00Z']) }
+      if (query.includes('FROM persons WHERE id IN {ids}')) return { results: ids.map((id, index) => [id, index]) }
+      return query.includes('FROM groups WHERE index = {index} AND key IN {keys}') ? { results: keys.map((key, index) => [key, index]) } : undefined
     },
   })
   return {
@@ -76,15 +88,16 @@ export const mock: MockFeature = (world) => {
       const { query, params } = request
       const search = (query.get('search') ?? '').toLowerCase()
       const id = query.get('distinct_id')
-      const filters = JSON.parse(query.get('properties') ?? '[]') as { key?: string; value?: unknown }[]
+      const filters = JSON.parse(query.get('properties') ?? '[]') as { type?: string; key?: string; value?: unknown }[]
       const found = state.persons.filter(
         ({ name, distinct_ids: ids, properties }) =>
           params.team === '1' &&
           (search === '' || name.includes(search) || ids.includes(search)) &&
           (id === null || ids.includes(id)) &&
-          filters.every(({ key = '', value }) => [value].flat().includes(properties[key])),
+          // Who is in a cohort is for its own tests to say.
+          filters.every(({ type, key = '', value }) => type === 'cohort' || [value].flat().includes(properties[key])),
       )
-      return cursorPage(request, found, 25)
+      return cursorPage(request, inOrder(found, query.get('order_by'), (person, key) => (key === 'person_display_name' ? person.name : person.properties[key])), 25)
     },
     'POST /api/projects/:team/persons/batch_by_distinct_ids/': ({ body, params }) => {
       const owner = (id: string) => (params.team === '1' ? state.persons.find((item) => item.distinct_ids.includes(id)) : undefined)
@@ -118,8 +131,8 @@ export const mock: MockFeature = (world) => {
     },
     'POST /api/projects/:team/persons/:id/split/': (request) => {
       const found = person(request)
-      const ids = request.body.distinct_ids_to_split as string[]
-      found.distinct_ids = found.distinct_ids.filter((id) => !ids.includes(id))
+      const { distinct_ids_to_split: ids, main_distinct_id: main } = request.body as { distinct_ids_to_split?: string[]; main_distinct_id?: string }
+      found.distinct_ids = ids ? found.distinct_ids.filter((id) => !ids.includes(id)) : [main ?? found.distinct_ids[0] ?? '']
       return Response.json({ success: true }, { status: 201 })
     },
     'POST /api/projects/:team/persons/:id/merge/': (request) => {
@@ -134,11 +147,11 @@ export const mock: MockFeature = (world) => {
     'GET /api/projects/:team/groups/': (request) => {
       const search = (request.query.get('search') ?? '').toLowerCase()
       const index = Number(request.query.get('group_type_index'))
-      return cursorPage(
-        request,
-        state.groups.filter((item) => item.group_type_index === index && item.group_key.includes(search)),
-        25,
+      const filters = JSON.parse(request.query.get('properties') ?? '[]') as { key: string; value?: unknown }[]
+      const found = state.groups.filter(
+        (item) => item.group_type_index === index && item.group_key.includes(search) && filters.every(({ key, value }) => [value].flat().includes(item.group_properties[key])),
       )
+      return cursorPage(request, inOrder(found, request.query.get('order_by'), (group, key) => (key === 'key' ? group.group_key : group.group_properties[key])), 25)
     },
     'GET /api/projects/:team/groups/find/': group,
     'POST /api/projects/:team/groups/update_property/': (request) => {

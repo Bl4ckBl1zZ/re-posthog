@@ -18,8 +18,8 @@ use uuid::Uuid;
 
 use super::jobs::{close, erase_all, event, insert, names};
 use super::outbox::rows;
-use super::support::{Setup, at, change, merge, object, plain};
-use crate::edit::{self, Key, Selection, Split};
+use super::support::{EVENTS, Setup, at, change, merge, object, plain};
+use crate::edit::{self, Also, Key, Selection, Split};
 use crate::{erase, outbox};
 
 fn ids(ids: &[&str]) -> Selection {
@@ -28,7 +28,11 @@ fn ids(ids: &[&str]) -> Selection {
 
 async fn delete(setup: &Setup, id: &str, delete_events: bool) {
     let access = setup.access(setup.team());
-    let deleted = edit::delete(&setup.context, &access, ids(&[id]), delete_events).await;
+    let also = Also {
+        events: delete_events,
+        recordings: false,
+    };
+    let deleted = edit::delete(&setup.context, &access, ids(&[id]), also).await;
     assert_eq!(deleted.unwrap(), 1, "{id}");
 }
 
@@ -310,7 +314,7 @@ async fn erased_ids_are_remembered_as_hashes_while_a_copy_can_come() {
     // All ids of a person, also those that were merged into it.
     setup.apply(vec![merge("c", 0, "d", MergeKind::Safe)]).await;
     let access = setup.access(setup.team());
-    let deleted = edit::delete(&setup.context, &access, ids(&["c"]), true).await;
+    let deleted = edit::delete(&setup.context, &access, ids(&["c"]), EVENTS).await;
     assert!(deleted.unwrap() >= 1);
     let first = known(&setup).await;
     let mut hashes: Vec<_> = first.iter().map(|row| row.1.clone()).collect();
@@ -392,7 +396,7 @@ async fn a_busy_team_does_not_block_the_others() {
     assert!(quick.is_ok(), "all connections wait for the first team");
     // Nor do people wait long for an answer.
     let access = setup.access(setup.team());
-    let edit = edit::delete(&setup.context, &access, ids(&["p"]), false);
+    let edit = edit::delete(&setup.context, &access, ids(&["p"]), Also::default());
     let edit = timeout(Duration::from_secs(27), edit).await;
     assert!(
         matches!(edit, Ok(Err(ApiError::Unavailable(_)))),
@@ -414,7 +418,7 @@ async fn waiting_for_another_process_ends() {
     let setup = Setup::new().await;
     let _other = hold_team(&setup).await;
     let access = setup.access(setup.team());
-    let edit = edit::delete(&setup.context, &access, ids(&["p"]), false);
+    let edit = edit::delete(&setup.context, &access, ids(&["p"]), Also::default());
     let edit = timeout(Duration::from_secs(27), edit).await;
     assert!(
         matches!(edit, Ok(Err(ApiError::Unavailable(_)))),
@@ -430,7 +434,7 @@ async fn a_change_waits_for_a_slow_batch() {
     setup.apply(vec![change("p", 0, json!({}))]).await;
     let mut other = hold_team(&setup).await;
     let access = setup.access(setup.team());
-    let edit = edit::delete(&setup.context, &access, ids(&["p"]), false);
+    let edit = edit::delete(&setup.context, &access, ids(&["p"]), Also::default());
     let batch = async {
         sleep(Duration::from_secs(8)).await;
         let unlock = sqlx::query("SELECT pg_advisory_unlock_all()");

@@ -14,7 +14,7 @@ use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use crate::PgPersons;
-use crate::edit::remove;
+use crate::edit::{Also, remove};
 use crate::erase::{self, Request};
 use crate::store::{Group, load_groups, save_groups};
 use crate::text::{clean, clean_all, is_long, size_all};
@@ -234,7 +234,11 @@ impl PgPersons {
         if count == 0 {
             return Ok(0);
         }
-        remove(&mut work, persons, delete_events).await?;
+        let also = Also {
+            events: delete_events,
+            recordings: false,
+        };
+        remove(&mut work, persons, also).await?;
         if delete_events {
             let request = Request {
                 team,

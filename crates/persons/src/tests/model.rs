@@ -13,7 +13,7 @@ use proptest::test_runner::{Config, TestCaseError, TestRunner};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::support::{Setup, at, object, unread};
+use super::support::{EVENTS, Setup, at, object, unread};
 use crate::edit::{self, Key, Selection, Split};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -480,7 +480,7 @@ async fn check(setup: &Setup, steps: Vec<Step>) -> Result<(), TestCaseError> {
             }
             Step::Delete(id) => {
                 let ids = Selection::DistinctIds(vec![id.clone()]);
-                let deleted = edit::delete(&setup.context, &setup.access(team), ids, true)
+                let deleted = edit::delete(&setup.context, &setup.access(team), ids, EVENTS)
                     .await
                     .unwrap();
                 let person = model.ids.get(&id).copied();
