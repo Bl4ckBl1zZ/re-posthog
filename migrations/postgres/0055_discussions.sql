@@ -6,6 +6,8 @@ CREATE TABLE comments (
     -- Kind of the thing, with the names of the activity log, such as `Insight`.
     scope text NOT NULL,
     item_id text NOT NULL,
+    -- The moment in a recording that it is about.
+    item_time timestamptz,
     content text NOT NULL,
     -- The first comment of the thread that this one answers.
     source_comment uuid REFERENCES comments ON DELETE CASCADE,

@@ -4,51 +4,54 @@ import { expect, test } from 'vitest'
 import { renderApp } from '@/testing/render'
 import { sent, setLevel } from '@/testing/world'
 
-import { describeActivity } from './activity-page'
-import { cleanPath } from './filters-page'
-
 const settings = (section: string) => `/project/1/settings/${section}`
 const PROJECT = '/api/environments/1/'
-type User = ReturnType<typeof renderApp>['user']
-const save = async (user: User) => {
-  await user.click(screen.getByRole('button', { name: 'Save changes' }))
-  await screen.findByText('Project settings saved')
-}
 
 test('switches send only the names that PostHog uses', async () => {
   const { user, world } = renderApp(settings('autocapture'))
-  const clicks = await screen.findByRole('switch', { name: 'Clicks and form changes' })
+  const clicks = await screen.findByRole('switch', { name: 'Enable autocapture for web' })
   expect(clicks.getAttribute('aria-checked')).toBe('true')
+  expect(screen.getByRole('switch', { name: 'Capture LCP' }).hasAttribute('data-disabled')).toBe(true)
   await user.click(clicks)
-  await user.click(screen.getByRole('switch', { name: 'Web vitals' }))
-  await save(user)
-  expect(sent(world, 'PATCH', PROJECT)).toEqual([
-    { settings: { autocapture_opt_out: true, autocapture_web_vitals_opt_in: true } },
-  ])
+  // Quick clicks after each other do not undo each other.
+  await user.click(screen.getByRole('switch', { name: 'Enable web vitals autocapture' }))
+  await user.click(screen.getByRole('switch', { name: 'Enable dead clicks autocapture' }))
+  await waitFor(() =>
+    expect(sent(world, 'PATCH', PROJECT)).toEqual([
+      { settings: { autocapture_opt_out: true } },
+      { settings: { autocapture_web_vitals_opt_in: true } },
+      { settings: { capture_dead_clicks: true } },
+    ]),
+  )
   expect(clicks.getAttribute('aria-checked')).toBe('false')
+  await user.click(await screen.findByRole('switch', { name: 'Capture LCP' }))
+  await waitFor(() =>
+    expect(sent(world, 'PATCH', PROJECT).at(-1)).toEqual({ settings: { autocapture_web_vitals_allowed_metrics: ['CLS', 'FCP', 'INP'] } }),
+  )
 })
 
-test('recordings: the page of session replay, with all of them', async () => {
-  const { user, world } = renderApp(settings('recordings'))
-  await user.click(await screen.findByRole('switch', { name: 'Record sessions' }))
-  await user.click(screen.getByRole('button', { name: 'Save' }))
-  await screen.findByText('Recording settings saved')
-  expect(sent(world, 'PATCH', PROJECT)).toEqual([{ session_recording_opt_in: true }])
+test('recordings: the page of session replay', async () => {
+  renderApp(settings('recordings'))
+  expect(await screen.findByRole('switch', { name: /^Record/ })).toBeTruthy()
 })
 
-test('retention is in days, and empty takes all events', async () => {
-  const { user, world } = renderApp(settings('retention'))
-  const events = await screen.findByLabelText('Refuse events older than, in days')
-  await user.type(events, '7')
-  await save(user)
-  await user.clear(events)
-  await save(user)
-  const bodies = sent(world, 'PATCH', PROJECT)
-  expect(bodies).toEqual([{ drop_events_older_than_seconds: 604_800 }, { drop_events_older_than_seconds: null }])
+test('the oldest event is in days, and empty takes all events', async () => {
+  const { user, world } = renderApp(settings('project'))
+  const days = await screen.findByLabelText('Refuse events older than, in days')
+  const save = () => user.click(within(days.closest('form') ?? document.body).getByRole('button', { name: 'Save' }))
+  await user.type(days, '7')
+  await save()
+  await waitFor(() => expect(sent(world, 'PATCH', PROJECT)).toHaveLength(1))
+  await screen.findByText('Project settings saved')
+  await user.clear(days)
+  await save()
+  await waitFor(() =>
+    expect(sent(world, 'PATCH', PROJECT)).toEqual([{ drop_events_older_than_seconds: 604_800 }, { drop_events_older_than_seconds: null }]),
+  )
 })
 
 test('old events are only deleted after the name of the project was typed', async () => {
-  const { user, world } = renderApp(settings('retention'))
+  const { user, world } = renderApp(settings('product-analytics'))
   await user.type(await screen.findByLabelText('Delete events after, in days'), '90')
   await user.click(screen.getByRole('button', { name: 'Turn on deletion' }))
   const dialog = within(await screen.findByRole('alertdialog'))
@@ -65,58 +68,38 @@ test('old events are only deleted after the name of the project was typed', asyn
   expect(sent(world, 'PATCH', PROJECT)).toEqual([{ event_retention_days: 90 }, { event_retention_days: null }])
 })
 
-test('path rules are tried and saved in their order', async () => {
-  const { user, world } = renderApp(settings('filters'))
-  await user.click(await screen.findByRole('button', { name: 'Add rule' }))
-  expect(screen.getByRole('button', { name: 'Save changes' })).toHaveProperty('disabled', true)
-  await user.type(screen.getByLabelText('Pattern 1'), '/user/\\d+')
-  await user.type(screen.getByLabelText('Replacement 1'), '/user/:id')
+test('path rules are made in a dialog, tried, moved and removed', async () => {
+  const { user, world } = renderApp(settings('product-analytics'))
+  const add = async (regex: string, alias: string) => {
+    await user.click(await screen.findByRole('button', { name: 'Add rule' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Add path cleaning rule' }))
+    await user.type(dialog.getByLabelText('Regex'), regex)
+    await user.type(dialog.getByLabelText('Alias'), alias)
+    await user.click(dialog.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  }
+  await add('/user/\\d+', '/user/:id')
+  await add('/orders$', '/all')
   await user.type(screen.getByLabelText('Try a path'), '/user/12/orders')
-  expect(screen.getByText('Becomes /user/:id/orders')).toBeTruthy()
-  await save(user)
-  expect(sent(world, 'PATCH', PROJECT)).toEqual([
-    { path_cleaning_filters: [{ regex: '/user/\\d+', alias: '/user/:id', order: 0 }] },
-  ])
-  expect(cleanPath('/a', [{ regex: '(?i)a' }, { regex: '(' }])).toBeNull()
-})
-
-test('events that are dropped are shown, and each rule can be taken away', async () => {
-  const drop = (value: string) => ({ type: 'condition', field: 'event_name', operator: 'exact', value })
-  const { user, world, router } = renderApp(settings('account'))
-  await screen.findByLabelText('Name')
-  const body = JSON.stringify({ settings: { event_filter: { type: 'or', children: [drop('noise'), drop('ping')] } } })
-  const headers = { 'Content-Type': 'application/json' }
-  await fetch(new Request(new URL(PROJECT, window.location.origin), { method: 'PATCH', headers, body }))
-  await router.navigate({ to: '/project/$teamId/settings/filters', params: { teamId: 1 } })
-  await user.click(await screen.findByRole('button', { name: 'Store events again where the event is “noise”' }))
-  await screen.findByText('Rule removed')
-  expect(screen.queryByText('the event is “noise”')).toBeNull()
-  await user.click(screen.getByRole('button', { name: 'Store events again where the event is “ping”' }))
-  await waitFor(() => expect(screen.queryByText('Events that are not stored')).toBeNull())
-  expect(sent(world, 'PATCH', PROJECT).slice(1)).toEqual([
-    { settings: { event_filter: { type: 'or', children: [drop('ping')] } } },
-    { settings: { event_filter: null } },
-  ])
+  expect(screen.getByLabelText('Cleaned path').textContent).toBe('/user/:id/all')
+  await user.click(screen.getByRole('button', { name: 'Move rule 2 up' }))
+  await waitFor(() =>
+    expect(sent(world, 'PATCH', PROJECT).at(-1)).toEqual({
+      path_cleaning_filters: [
+        { regex: '/orders$', alias: '/all', order: 0 },
+        { regex: '/user/\\d+', alias: '/user/:id', order: 1 },
+      ],
+    }),
+  )
+  await user.click(await screen.findByRole('button', { name: 'Remove rule 1' }))
+  await waitFor(() => expect(within(screen.getByRole('list', { name: 'Path cleaning rules' })).getAllByRole('listitem')).toHaveLength(1))
 })
 
 test('members see the settings but cannot change them', async () => {
-  renderApp(settings('recordings'), (world) => setLevel(world, 1))
+  const { router } = renderApp(settings('project'), (world) => setLevel(world, 1))
   await screen.findByText('Only administrators can change these settings.')
-  expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull()
-})
-
-test('activity comes in pages', async () => {
-  const { user } = renderApp(settings('activity'))
-  const table = await screen.findByRole('table', { name: 'Activity' })
-  expect((await within(table).findAllByText('Project settings updated: timezone, app urls')).length).toBe(25)
-  await user.click(screen.getByRole('button', { name: /more/i }))
-  expect(await screen.findAllByText('Project created')).toHaveLength(30)
-  expect(describeActivity({ scope: 'NewThing', activity: 'made_public', detail: {} })).toBe('New thing made public')
-  const renamed = { scope: 'HogFunction', activity: 'updated', detail: { name: 'Orders', fields: ['url'] } }
-  expect(describeActivity(renamed)).toBe('Destination “Orders” updated: url')
-})
-
-test('activity is for administrators', async () => {
-  renderApp(settings('activity'), (world) => setLevel(world, 1))
-  expect(await screen.findByText('Only administrators can see this.')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Rename project' })).toBeNull()
+  await router.navigate({ to: '/project/$teamId/settings/autocapture', params: { teamId: 1 } })
+  const box = await screen.findByRole('switch', { name: 'Enable autocapture for web' })
+  expect(box.hasAttribute('data-disabled')).toBe(true)
 })

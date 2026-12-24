@@ -83,7 +83,7 @@ export function ProjectPage() {
               <InternalUsers environment={environment} disabled={disabled} />
             </Setting>
             <Setting id="dropped-events" description="Events that are refused when they arrive. They are gone for good.">
-              <DroppedEvents environment={environment} disabled={disabled} />
+              <DroppedEvents environment={environment} />
             </Setting>
             <Setting id="base-currency" description="The currency that sums of money are shown in.">
               <BaseCurrency saved={typeof currency === 'string' ? currency : 'USD'} disabled={disabled} />

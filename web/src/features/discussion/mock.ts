@@ -1,3 +1,4 @@
+import { LEVELS } from '@/features/auth/api'
 import { fail, type MockFeature } from '@/testing/mock'
 import { mockState } from '@/testing/state'
 import type { World } from '@/testing/world'
@@ -14,6 +15,7 @@ const me = (world: World): Person => ({ uuid: world.user.uuid, name: world.user.
 export const comment = (fields: Partial<Comment> & Pick<Comment, 'id' | 'content'>): Comment => ({
   scope: 'Dashboard',
   item_id: '1',
+  item_time: null,
   source_comment: null,
   is_task: false,
   completed_at: null,
@@ -81,6 +83,7 @@ export function filterActivity(entries: readonly Activity[], query: URLSearchPar
   const has = (key: string, value: string) => listed(key)?.includes(value) ?? true
   const search = query.get('search')?.toLowerCase()
   const field = query.get('field')
+  const system = query.get('is_system')
   return entries.filter((item) => {
     const text = JSON.stringify(item.detail).toLowerCase()
     return (
@@ -88,6 +91,8 @@ export function filterActivity(entries: readonly Activity[], query: URLSearchPar
       has('scope', item.scope) &&
       has('activity', item.activity) &&
       has('item_id', item.item_id) &&
+      has('item_ids', item.item_id) &&
+      (system === null || String(item.is_system === true) === system) &&
       has('user', item.user?.uuid ?? '') &&
       has('teams', String(item.team_id)) &&
       (search === undefined || text.includes(search)) &&
@@ -119,6 +124,18 @@ export const mock: MockFeature = (world) => {
     'GET /api/projects/:team/comments/count/': ({ query }) => ({
       count: about(query).filter(({ completed_at }) => completed_at === null).length,
     }),
+    'GET /api/projects/:team/comments/items/': ({ query }) => {
+      const search = (query.get('search') ?? '').toLowerCase()
+      const fits = state.comments.filter(
+        (item) => !item.deleted && item.scope === query.get('scope') && item.content.toLowerCase().includes(search),
+      )
+      const ids = [...new Set(fits.map(({ item_id }) => item_id).reverse())]
+      const results = ids.map((item_id) => {
+        const own = fits.filter((item) => item.item_id === item_id)
+        return { item_id, count: own.length, last_comment_at: own.at(-1)?.created_at ?? ago(0) }
+      })
+      return { results, has_more: false }
+    },
     'POST /api/projects/:team/comments/': ({ body }) => {
       if (String(body.content ?? '').trim() === '') throw fail(400, 'required', 'Write something.', 'content')
       const item = comment({
@@ -126,6 +143,7 @@ export const mock: MockFeature = (world) => {
         scope: String(body.scope),
         item_id: String(body.item_id),
         content: String(body.content),
+        item_time: (body.item_time as string | undefined) ?? null,
         source_comment: (body.source_comment as string | undefined) ?? null,
         is_task: body.is_task === true,
         mentions: people(body.mentions),
@@ -161,6 +179,11 @@ export const mock: MockFeature = (world) => {
         ...(next.length > 0 ? [{ emoji, users: next }] : []),
       ]
       return item
+    },
+    'GET /api/organizations/:id/activity_log/': ({ params, query }) => {
+      const organization = world.organizations.find(({ id }) => id === params.id)
+      if ((organization?.membership_level ?? 0) < LEVELS.admin) throw fail(403, 'permission_denied', 'You do not have permission to do this.')
+      return { results: filterActivity(state.activity, query).slice(0, Number(query.get('limit') ?? 100)) }
     },
     'GET /api/projects/:project/activity_log/': ({ query }) => ({
       results: filterActivity(state.activity, query).slice(0, Number(query.get('limit') ?? 100)),

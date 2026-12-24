@@ -23,6 +23,8 @@ export const resetLink = mockState((world) => ({
 }))
 /** The new address of the person, until they open the link. */
 export const pendingEmail = mockState(() => ({ address: null as string | null }))
+/** What the app keeps for the person: theme, notifications, sidebar. */
+export const ownSettings = mockState(() => ({ value: {} as Record<string, unknown>, picture: null as number | null }))
 /** Links to confirm an address. */
 export const verifyLink = mockState(() => ({ usedUp: false }))
 
@@ -38,6 +40,8 @@ export function toMe(world: World): Me {
     is_staff: world.instanceAdmin,
     can_create_organizations: world.instanceAdmin,
     pending_email: pendingEmail(world).address,
+    settings: ownSettings(world).value,
+    picture: ownSettings(world).picture,
     organization,
     organizations: world.organizations.map(({ id, name, membership_level }) => ({ id, name, membership_level })),
     team: organization?.teams.find(({ id }) => id === world.teamId) ?? null,
@@ -94,6 +98,8 @@ export const mock: MockFeature = (world) => ({
       world.user.password = checkPassword(body.password)
     }
     if (typeof body.name === 'string') world.user.name = body.name
+    // Each key is replaced as a whole, as on the server.
+    if (typeof body.settings === 'object') Object.assign(ownSettings(world).value, body.settings)
     if (typeof body.set_current_team === 'number') enterTeam(world, body.set_current_team)
     if (typeof body.set_current_organization === 'string') {
       const organization = world.organizations.find(({ id }) => id === body.set_current_organization)
@@ -250,6 +256,10 @@ export const mock: MockFeature = (world) => ({
     if (is_pending) pendingEmail(world).address = String(body.email)
     else world.user.email = String(body.email)
     return { is_pending }
+  },
+  'POST /api/users/@me/change_email/cancel/': () => {
+    pendingEmail(world).address = null
+    return { success: true }
   },
   'DELETE /api/users/@me/': ({ body }) => {
     confirmPassword(world, body)

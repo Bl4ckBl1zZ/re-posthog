@@ -124,6 +124,67 @@ async fn threads_with_their_answers() {
 }
 
 #[tokio::test]
+async fn recordings_with_comments() {
+    let room = room().await;
+    let write = async |item: &str, content: &str, time: Value| {
+        let body = json!({ "scope": "Replay", "item_id": item, "content": content,
+            "item_time": time });
+        room.write(&room.ann, body).await
+    };
+    let moment = "2026-12-01T10:00:01.250Z";
+    let first = write("a", "It hangs HERE 100%", json!(moment)).await;
+    let time = |value: &Value| {
+        let text = value["item_time"].as_str().unwrap();
+        chrono::DateTime::parse_from_rfc3339(text).unwrap()
+    };
+    let expected = chrono::DateTime::parse_from_rfc3339(moment).unwrap();
+    assert_eq!(time(&first), expected);
+    assert!(write("b", "nice", Value::Null).await["item_time"].is_null());
+    let answer = json!({ "scope": "Replay", "item_id": "a", "content": "me too",
+        "source_comment": first["id"] });
+    room.write(&room.ann, answer).await;
+    write("a", "another", Value::Null).await;
+    room.write(&room.ann, about("not a recording")).await;
+    let bad = json!({ "scope": "Replay", "item_id": "a", "content": "x", "item_time": "1:23" });
+    room.server.post(&room.ann.cookie, &room.path, bad).await.expect(400);
+
+    let items = async |who: &Person, path: &str, more: &str| {
+        let path = format!("{path}items/?scope=Replay{more}");
+        room.server.get(&who.cookie, &path).await
+    };
+    let short = |body: &Value| -> Vec<Value> {
+        let all = body["results"].as_array().unwrap().iter();
+        all.map(|one| json!([one["item_id"], one["count"]])).collect()
+    };
+    // From all environments of the project, and the newest first.
+    for path in [&room.path, &room.beside] {
+        let all = items(&room.ben, path, "").await.expect(200).body;
+        assert_eq!(short(&all), [json!(["a", 3]), json!(["b", 1])]);
+        assert_eq!(all["has_more"], false);
+    }
+    let page = items(&room.ben, &room.path, "&limit=1").await.expect(200).body;
+    assert_eq!((short(&page), &page["has_more"]), (vec![json!(["a", 3])], &json!(true)));
+    let next = items(&room.ben, &room.path, "&limit=1&offset=1").await;
+    assert_eq!(short(&next.expect(200).body), [json!(["b", 1])]);
+    for (search, found) in [("here", 1), ("100%25", 1), ("1%25", 0), ("_", 0)] {
+        let more = format!("&search={search}");
+        let body = items(&room.ben, &room.path, &more).await.expect(200).body;
+        assert_eq!(short(&body).len(), found, "{search}");
+    }
+    // Answers go with their thread.
+    let path = room.one(&first, "");
+    let gone = json!({ "deleted": true });
+    let gone = room.server.call(&room.ann.cookie, "PATCH", &path, gone).await;
+    gone.expect(200);
+    let left = items(&room.ben, &room.path, "").await.expect(200).body;
+    assert_eq!(short(&left), [json!(["a", 1]), json!(["b", 1])]);
+
+    let stranger = room.server.organization().await;
+    let stranger = room.server.member(stranger, 15).await;
+    items(&stranger, &room.path, "").await.expect(404);
+}
+
+#[tokio::test]
 async fn only_the_author_changes_a_comment() {
     let room = room().await;
     let comment = room.write(&room.ben, about("teh text")).await;

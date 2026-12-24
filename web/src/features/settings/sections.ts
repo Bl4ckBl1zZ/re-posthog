@@ -101,8 +101,19 @@ export const SECTIONS: Section[] = [
     group: 'Products',
     label: 'Session replay',
     to: at('recordings'),
-    keywords: 'recordings sample masking privacy console canvas domains triggers url event flag minimum length retention',
-    settings: [],
+    keywords: 'recordings',
+    // The page belongs to session replay. Its parts have these titles, and the ids are made of them.
+    settings: [
+      { id: 'session-replay', title: 'Session replay', keywords: 'record user sessions recordings turn on' },
+      { id: 'log-capture', title: 'Log capture', keywords: 'console messages' },
+      { id: 'canvas-capture', title: 'Canvas capture', keywords: 'charts maps games' },
+      { id: 'network-capture', title: 'Network capture', keywords: 'requests performance' },
+      { id: 'network-headers-and-payloads', title: 'Network headers and payloads', keywords: 'bodies requests' },
+      { id: 'authorized-domains', title: 'Authorized domains', keywords: 'sites urls' },
+      { id: 'recording-conditions', title: 'Recording conditions', keywords: 'triggers url event flag sampling minimum length' },
+      { id: 'data-retention', title: 'Data retention', keywords: 'days keep delete old recordings' },
+      { id: 'privacy-and-masking', title: 'Privacy and masking', keywords: 'mask text inputs' },
+    ],
   },
   {
     level: 'Project',

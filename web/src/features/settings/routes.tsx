@@ -194,6 +194,12 @@ const security = createRoute({
   },
 })
 
+const eventFiltering = createRoute({
+  getParentRoute: () => projectRoute,
+  path: 'data-management/event-filtering',
+  component: lazyRouteComponent(() => import('./event-filter-page'), 'EventFilterPage'),
+})
+
 const onboarding = createRoute({
   getParentRoute: () => projectRoute,
   path: 'onboarding',
@@ -233,6 +239,7 @@ export const routes = [
     retention,
     security,
   ]),
+  eventFiltering,
   onboarding,
 ] as const
 

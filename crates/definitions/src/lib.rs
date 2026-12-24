@@ -8,6 +8,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 mod annotations;
+mod drops;
 mod events;
 mod properties;
 mod stored;
@@ -31,6 +32,7 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(values::persons),
         routes!(values::groups),
         routes!(warnings::list),
+        routes!(drops::try_filter),
         routes!(annotations::list, annotations::create),
         routes!(annotations::read, annotations::update, annotations::delete),
     ] {

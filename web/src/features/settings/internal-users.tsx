@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { useMutation } from '@/api/mutation'
 import { useCurrentProject } from '@/app/session'
 import { Banner } from '@/components/banner'
-import { Button } from '@/components/button'
+import { Button, LinkButton } from '@/components/button'
 import { TextField } from '@/components/field'
 import { describeFilter, isComplete, type PropertyFilter, PropertyFilterEditor } from '@/components/property-filter'
 import { toast } from '@/components/toast'
@@ -14,6 +14,7 @@ import { formatNumber, plural } from '@/lib/format'
 import { applyTestAccountFilter, type EnvironmentSettings } from './api'
 import { AskDialog } from './ask-dialog'
 import { SettingForm, SettingSwitch } from './environment-page'
+import { conditionsOf, readForm } from './event-filter'
 import { useEnvironmentSave } from './save'
 
 const KEEPS_ONLY = new Set(['exact', 'icontains', 'regex', 'is_set', 'in'])
@@ -156,29 +157,12 @@ function ExistingInsights({ hasFilters, disabled }: { hasFilters: boolean; disab
 
 const DAY = 86_400
 
-/** As PostHog has it. */
-type EventFilter =
-  | { type: 'condition'; field: 'event_name' | 'distinct_id'; operator: 'exact' | 'contains'; value: string }
-  | { type: 'and' | 'or'; children: EventFilter[] }
-  | { type: 'not'; child: EventFilter }
-
-function describeRule(rule: EventFilter): string {
-  if (rule.type === 'condition') {
-    const field = rule.field === 'event_name' ? 'the event' : 'the distinct ID'
-    return `${field} ${rule.operator === 'exact' ? 'is' : 'contains'} “${rule.value}”`
-  }
-  if (rule.type === 'not') return `not (${describeRule(rule.child)})`
-  const parts = rule.children.map((child) => (child.type === 'condition' ? describeRule(child) : `(${describeRule(child)})`))
-  return parts.join(` ${rule.type} `)
-}
-
-/** Old events, and the rules that came along from PostHog. */
-export function DroppedEvents({ environment, disabled }: PartProps) {
-  const { save } = useEnvironmentSave({ message: 'Rule removed' })
+/** Old events, and where the filter for all others is. */
+export function DroppedEvents({ environment }: { environment: EnvironmentSettings }) {
+  const { team } = useCurrentProject()
   const oldest = environment.drop_events_older_than_seconds
-  const filter = environment.settings.event_filter as EventFilter | null | undefined
-  // Each of these drops events by itself, so each can be taken away.
-  const rules = !filter ? [] : filter.type === 'or' ? filter.children : [filter]
+  const { mode, tree } = readForm(environment.settings)
+  const count = conditionsOf(tree).length
   return (
     <div className="flex flex-col gap-4">
       <SettingForm
@@ -200,28 +184,15 @@ export function DroppedEvents({ environment, disabled }: PartProps) {
           />
         )}
       </SettingForm>
-      {rules.length > 0 && (
-        <ul aria-label="Rules" className="flex max-w-3xl flex-col gap-2">
-          {rules.map((one, index) => (
-            <li key={index} className="flex items-center justify-between gap-3">
-              <span className="wrap-anywhere">{describeRule(one)}</span>
-              {!disabled && (
-                <Button
-                  size="sm"
-                  aria-label={`Store events again where ${describeRule(one)}`}
-                  loading={save.isPending}
-                  onClick={() => {
-                    const children = rules.toSpliced(index, 1)
-                    save.mutate({ settings: { event_filter: children.length > 0 ? { type: 'or', children } : null } })
-                  }}
-                >
-                  Store them again
-                </Button>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
+      <div>
+        <h3 className="font-semibold">By name or distinct ID</h3>
+        <p className="mb-2 max-w-160 text-muted">
+          {mode === 'live' ? `A filter with ${plural(count, 'condition')} drops events when they arrive.` : 'No filter drops events by their name or distinct ID.'}
+        </p>
+        <LinkButton size="sm" to="/project/$teamId/data-management/event-filtering" params={{ teamId: team.id }}>
+          Event ingestion filtering
+        </LinkButton>
+      </div>
     </div>
   )
 }

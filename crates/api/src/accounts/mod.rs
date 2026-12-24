@@ -299,6 +299,7 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(activity::export_project_activity),
         routes!(comments::list, comments::create),
         routes!(comments::count),
+        routes!(comments::items),
         routes!(comments::update),
         routes!(comments::complete),
         routes!(comments::reopen),

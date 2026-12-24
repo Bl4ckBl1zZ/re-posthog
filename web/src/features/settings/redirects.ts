@@ -50,5 +50,6 @@ export const redirects: readonly Redirect[] = [
   ['settings/project-*', 'settings/project'],
   ['settings/environment-*', 'settings/project'],
   ['settings/environment', 'settings/install'],
+  ['event-filtering', 'data-management/event-filtering'],
   ['onboarding/*', 'onboarding'],
 ]

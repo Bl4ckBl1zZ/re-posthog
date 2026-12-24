@@ -1,10 +1,12 @@
 import { queryOptions } from '@tanstack/react-query'
 
 import { api, unwrap } from '@/api/client'
-import { environmentPath, request } from '@/api/request'
+import { environmentPath, projectPath, request } from '@/api/request'
 import type { components } from '@/api/schema'
 import type { PropertyFilter } from '@/components/property-filter'
 import type { Level, Me, MemberNotice, Organization, ProjectSummary } from '@/features/auth/api'
+
+import type { FilterNode } from './event-filter'
 
 type Schemas = components['schemas']
 
@@ -98,6 +100,31 @@ export const moveProject = (project: number, organizationId: string) =>
 /** Turns the filter for internal and test users on or off for every insight that has one. */
 export const applyTestAccountFilter = (teamId: number, enabled: boolean) =>
   request<{ changed: number }>('POST', environmentPath(teamId, 'apply_test_account_filter/'), { body: { enabled } })
+
+/** What a filter would have dropped of the events that arrived in the last 24 hours. Changes nothing. */
+export interface FilterTrial {
+  total: number
+  dropped: number
+  /** The names with the most of them. */
+  events: { event: string; total: number; dropped: number }[]
+}
+
+export const tryEventFilter = (teamId: number, filter: FilterNode, signal?: AbortSignal) =>
+  request<FilterTrial>('POST', projectPath(teamId, 'event_filter/try/'), { body: { filter }, ...(signal && { signal }) })
+
+/** How many events were dropped by a filter, for each of the last days in UTC. */
+export const droppedQuery = (teamId: number, days: number) =>
+  queryOptions({
+    queryKey: ['ingestion-warnings', teamId, 'event_filter', days],
+    queryFn: async ({ signal }) => {
+      const { results } = await request<{ results: { type: string; count: number; per_day: number[] }[] }>(
+        'GET',
+        projectPath(teamId, 'ingestion_warnings/'),
+        { query: { days }, signal },
+      )
+      return results.find(({ type }) => type === 'event_filter') ?? { count: 0, per_day: Array.from({ length: days }, () => 0) }
+    },
+  })
 
 export const deleteProject = (project: number) =>
   unwrap(api.DELETE('/api/projects/{project}/', { params: { path: { project: String(project) } } }))

@@ -20,6 +20,8 @@ export interface Comment {
   id: string
   scope: string
   item_id: string
+  /** The moment in a recording that it is about. */
+  item_time: string | null
   content: string
   /** The first comment of the thread that this one answers. */
   source_comment: string | null
@@ -72,9 +74,29 @@ export const commentCountQuery = (teamId: number, about: About) =>
       }),
   })
 
+export interface CommentedItem {
+  item_id: string
+  /** With answers. */
+  count: number
+  last_comment_at: string
+}
+
+/** Which things of a kind have comments, the one with the newest first. At most 1,000. `search` looks in their texts. */
+export const commentedItemsQuery = (teamId: number, scope: string, search = '', limit = 1000) =>
+  queryOptions({
+    queryKey: ['comments', teamId, scope, 'items', search, limit],
+    queryFn: ({ signal }) =>
+      request<{ results: CommentedItem[]; has_more: boolean }>('GET', path(teamId, 'items/'), {
+        query: { scope, limit, ...(search !== '' && { search }) },
+        signal,
+      }),
+  })
+
 export interface NewComment {
   scope: string
   item_id: string
+  /** ISO 8601. The moment in a recording that it is about. */
+  item_time?: string
   content: string
   /** The uuids of the people who get a mail. */
   mentions: string[]

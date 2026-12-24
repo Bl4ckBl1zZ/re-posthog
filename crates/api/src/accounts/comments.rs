@@ -41,6 +41,8 @@ pub struct Comment {
     /// Kind of the thing, such as `Insight`.
     scope: String,
     item_id: String,
+    /// The moment in a recording that it is about.
+    item_time: Option<DateTime<Utc>>,
     content: String,
     /// The first comment of the thread that this one answers.
     source_comment: Option<Uuid>,
@@ -64,8 +66,8 @@ pub struct Comment {
 macro_rules! comments {
     ($rest:literal) => {
         concat!(
-            "SELECT c.id, c.scope, c.item_id, c.content, c.source_comment, c.is_task,
-                 c.completed_at, c.created_at, c.version,
+            "SELECT c.id, c.scope, c.item_id, c.item_time, c.content, c.source_comment,
+                 c.is_task, c.completed_at, c.created_at, c.version,
                  (SELECT jsonb_build_object('uuid', u.uuid, 'name', u.name, 'email', u.email,
                       'picture', u.picture)
                   FROM users u JOIN organization_members m ON m.user_id = u.id
@@ -208,6 +210,69 @@ pub async fn count(
     .fetch_one(&accounts.pool)
     .await?;
     Ok(Json(CommentCount { count }))
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct Commented {
+    /// Kind of the things, such as `Replay`.
+    scope: String,
+    /// Only with a comment that has this text.
+    search: Option<String>,
+    /// Default 100, at most 1,000.
+    limit: Option<i64>,
+    offset: Option<i64>,
+}
+
+#[derive(Serialize, ToSchema, sqlx::FromRow)]
+pub struct CommentedItem {
+    item_id: String,
+    /// Comments and answers, or those with the text that was looked for.
+    count: i64,
+    last_comment_at: DateTime<Utc>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct CommentedItems {
+    /// The one with the newest comment first.
+    results: Vec<CommentedItem>,
+    has_more: bool,
+}
+
+/// Which things of a kind have comments, such as all recordings with one.
+#[utoipa::path(get, path = "/api/projects/{team_id}/comments/items/",
+    operation_id = "listCommentedItems", tag = "comments",
+    params(("team_id" = String, Path, description = "Id, or `@current`"), Commented),
+    responses((status = 200, body = CommentedItems), (status = "4XX", body = ErrorBody)))]
+pub async fn items(
+    Service(accounts): Service,
+    Ids(id): Ids<String>,
+    headers: HeaderMap,
+    Params(commented): Params<Commented>,
+) -> Result<Json<CommentedItems>, ApiError> {
+    let scope = Scope::read("comment");
+    let access = accounts.environment_access(&headers, &id, scope, Level::Member);
+    let (_, reach) = access.await?;
+    let limit = commented.limit.unwrap_or(100).clamp(1, 1000);
+    let mut results: Vec<CommentedItem> = sqlx::query_as(
+        "SELECT c.item_id, count(*) AS count, max(c.created_at) AS last_comment_at
+         FROM comments c LEFT JOIN comments t ON t.id = c.source_comment
+         WHERE c.team_id = ANY($1) AND c.scope = $2
+             AND c.deleted_at IS NULL AND t.deleted_at IS NULL
+             AND strpos(lower(c.content), lower($3)) > 0
+         GROUP BY c.item_id ORDER BY max(c.created_at) DESC, c.item_id LIMIT $4 OFFSET $5",
+    )
+    .bind(reach.reachable_teams())
+    .bind(commented.scope)
+    // Every text has an empty one at its start.
+    .bind(commented.search.unwrap_or_default())
+    .bind(limit + 1)
+    .bind(commented.offset.unwrap_or(0).max(0))
+    .fetch_all(&accounts.pool)
+    .await?;
+    let has_more = results.len() as i64 > limit;
+    results.truncate(limit as usize);
+    Ok(Json(CommentedItems { results, has_more }))
 }
 
 fn check_content(content: &str) -> Result<String, ApiError> {
@@ -402,6 +467,9 @@ pub struct CreateComment {
     /// Kind of the thing, with the names of the activity log, such as `Insight`.
     scope: String,
     item_id: String,
+    /// The moment in a recording that it is about.
+    #[serde(default)]
+    item_time: Option<DateTime<Utc>>,
     content: String,
     /// Uuids of members, who get a mail.
     #[serde(default)]
@@ -461,8 +529,8 @@ pub async fn create(
     let by = reach.caller.user_id;
     let new: Uuid = sqlx::query_scalar(
         "INSERT INTO comments (team_id, scope, item_id, content, source_comment, is_task,
-             created_by, mentions)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+             created_by, mentions, item_time)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
     )
     .bind(team)
     .bind(&input.scope)
@@ -472,6 +540,7 @@ pub async fn create(
     .bind(input.is_task)
     .bind(by)
     .bind(people.iter().map(|person| person.id).collect::<Vec<_>>())
+    .bind(input.item_time)
     .fetch_one(&mut *db)
     .await?;
     let detail = json!({ "comment": new });

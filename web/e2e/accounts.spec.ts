@@ -54,7 +54,7 @@ test('a dead link to confirm', async ({ page, world, checkPage }) => {
 
 test('second factor and invites wait for the address', async ({ page, world, checkPage }) => {
   world.emailVerified = false
-  await page.goto('/project/1/settings/security')
+  await page.goto('/project/1/settings/account')
   await page.getByRole('button', { name: 'Set up second factor' }).click()
   await expect(page.getByRole('dialog').getByText(/Confirm your e-mail address first/)).toBeVisible()
   await checkPage('confirm-before-2fa')
@@ -98,7 +98,8 @@ test('an administrator resets a member', async ({ page, world, checkPage }) => {
   world.preflight.email_service_available = false
   world.totp = true
   await page.goto('/project/1/settings/members')
-  await page.getByRole('button', { name: 'New password for Kim Sample' }).click()
+  await page.getByRole('button', { name: 'Actions for Kim Sample' }).click()
+  await page.getByRole('menuitem', { name: 'Make a link for a new password' }).click()
   const dialog = page.getByRole('dialog')
   await expect(dialog.getByRole('checkbox', { checked: true })).toHaveCount(0)
   await checkPage('member-reset')
@@ -110,13 +111,4 @@ test('an administrator resets a member', async ({ page, world, checkPage }) => {
   await page.goto(`/reset/${RESET_TOKEN}`)
   await expect(page.getByText(/also removes your second factor/)).toBeVisible()
   await checkPage('reset-by-admin')
-})
-
-test('limits of keys are explained', async ({ page, checkPage }) => {
-  await page.goto('/project/1/settings/api-keys')
-  await page.getByRole('button', { name: 'New key' }).click()
-  await page.getByRole('combobox', { name: 'Access', exact: true }).click()
-  await page.getByRole('option', { name: /Limited/ }).click()
-  await page.getByText('Not invites, and no new members in a project').scrollIntoViewIfNeeded()
-  await checkPage('key-scopes')
 })

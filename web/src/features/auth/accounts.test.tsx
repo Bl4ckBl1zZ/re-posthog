@@ -203,7 +203,8 @@ test('an administrator decides about the second factor and the keys one by one',
   const { user, world } = renderApp('/project/1/settings/members')
   const path = `/api/organizations/${world.organizationId}/members/u2/password_reset/`
   const open = async () => {
-    await user.click(await screen.findByRole('button', { name: 'New password for Kim Sample' }))
+    await user.click(await screen.findByRole('button', { name: 'Actions for Kim Sample' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Make a link for a new password' }))
     return within(await screen.findByRole('dialog'))
   }
   let dialog = await open()
@@ -229,13 +230,13 @@ test('the person sees what an administrator has chosen', async () => {
 })
 
 test('administrators of only the project cannot delete it', async () => {
-  renderApp('/project/1/settings/project', (world) => {
+  const { router } = renderApp('/project/1/settings/project', (world) => {
     const [organization] = world.organizations
     if (organization) organization.membership_level = 1
   })
-  const name = await screen.findAllByLabelText('Name')
-  expect(name[0]?.hasAttribute('disabled')).toBe(false)
-  expect(screen.queryByRole('button', { name: 'Delete project' })).toBeNull()
+  expect((await screen.findByLabelText('Name')).hasAttribute('disabled')).toBe(false)
+  await router.navigate({ to: '/project/$teamId/settings/danger-zone', params: { teamId: 1 } })
+  expect((await screen.findByRole('button', { name: 'Delete project' })).getAttribute('aria-disabled')).toBe('true')
 })
 
 test('a reset in a browser where somebody else is signed in offers to sign out', async () => {
