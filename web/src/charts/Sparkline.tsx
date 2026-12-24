@@ -40,7 +40,7 @@ export function Sparkline({ title, data, width = 96, height = 24, format, locale
   const solid = incomplete ? data.length - 1 : data.length
   const name = `${title}: from ${text(values[0]!)} to ${text(values.at(-1)!)}, lowest ${text(Math.min(...values))}, highest ${text(Math.max(...values))}`
   return (
-    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={name}>
+    <svg className="chart-spark" width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={name}>
       <g fill="none" stroke={slotColor(0)} strokeWidth="1.5" strokeLinejoin="round">
         <path d={path(0, solid)} />
         {incomplete && <path d={path(Math.max(0, solid - 1), data.length)} strokeDasharray="2 3" />}

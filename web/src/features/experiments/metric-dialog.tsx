@@ -239,7 +239,7 @@ function RecentActivity({ teamId, metric }: { teamId: number; metric: Metric }) 
   const counts = run.data?.results
   return (
     <section aria-label="Recent activity" aria-busy={run.isRunning} className="rounded-md border border-line px-3 py-2">
-      <h3 className="font-medium">Recent activity</h3>
+      <h2 className="font-medium">Recent activity</h2>
       {run.error ? (
         <p className="text-muted">The events could not be counted: {run.error.message}</p>
       ) : !counts ? (

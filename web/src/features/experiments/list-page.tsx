@@ -215,7 +215,7 @@ function List() {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div role="search" className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-2">
+        <div role="search" className="flex min-w-0 flex-1 basis-80 flex-wrap items-center gap-x-3 gap-y-2">
           <div ref={box} className="w-full max-w-80">
             <Input type="search" aria-label="Search experiments" placeholder="Search by name or flag" value={text} onValueChange={setText} />
           </div>

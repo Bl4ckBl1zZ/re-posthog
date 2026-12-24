@@ -29,7 +29,8 @@ test('lists, sessions and an old address', async ({ page, checkPage }) => {
     await checkPage(`ai-${view}`)
   }
   await page.goto('/project/1/ai?view=sessions')
-  await expect(page.getByText('Select a session to view it')).toBeVisible()
+  // Phones have room for the list alone.
+  if ((page.viewportSize()?.width ?? 1440) >= 768) await expect(page.getByText('Select a session to view it')).toBeVisible()
   await page.getByRole('list', { name: 'Sessions' }).getByRole('button').first().click()
   await expect(page.getByRole('list', { name: 'Turns' })).toBeVisible()
   await checkPage('ai-sessions')

@@ -4,7 +4,7 @@ const url = '/project/1/activity/live'
 
 test('events arrive and can be opened', async ({ page, checkPage }) => {
   await page.goto(url)
-  await expect(page.getByText('Live', { exact: true })).toBeVisible()
+  await expect(page.getByRole('main').getByText('Live', { exact: true }).first()).toBeVisible()
   const counter = page.getByText(/events since/)
   await expect(counter).toHaveText(/^4\d events/)
   await checkPage('live')

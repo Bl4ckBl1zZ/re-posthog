@@ -26,6 +26,8 @@ export function ReplayTabs({ current }: { current: 'all' | 'collections' }) {
         search={rememberedSearch<Filters>(teamId, MEMORY) ?? {}}
         aria-current={current === 'all' ? 'page' : undefined}
         activeProps={{}}
+        // The address of the collections begins with the other one.
+        activeOptions={{ exact: true }}
         className={LOOK}
       >
         All recordings
@@ -36,6 +38,8 @@ export function ReplayTabs({ current }: { current: 'all' | 'collections' }) {
         search={rememberedSearch<CollectionsSearch>(teamId, COLLECTIONS_MEMORY) ?? {}}
         aria-current={current === 'collections' ? 'page' : undefined}
         activeProps={{}}
+        // The address of the collections begins with the other one.
+        activeOptions={{ exact: true }}
         className={LOOK}
       >
         Collections

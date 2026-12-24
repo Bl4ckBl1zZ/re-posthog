@@ -82,7 +82,7 @@ export function GroupsPage() {
               to="/project/$teamId/activity/explore"
               params={{ teamId }}
               search={{ filters: [{ type: 'event', key: `$group_${index}`, operator: 'is_set' }] }}
-              className="text-accent hover:underline"
+              className="text-accent underline hover:no-underline"
             >
               View the source events
             </Link>

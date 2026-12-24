@@ -19,8 +19,8 @@ import {
 
 import { api, unwrap } from '@/api/client'
 import { useMutation } from '@/api/mutation'
-import { PlacesCredit } from '@/charts/ui/PlacesCredit'
-import { Menu, MenuChoice, type MenuEntry, MenuItems, MenuMore, MenuSeparator } from '@/components/menu'
+import { PLACES_CREDIT } from '@/charts/ui/PlacesCredit'
+import { Menu, MenuAnchor, MenuChoice, type MenuEntry, MenuItems, MenuMore, MenuSeparator } from '@/components/menu'
 import { toast } from '@/components/toast'
 import { displayName, signOut } from '@/features/auth/api'
 import { Logo } from '@/features/settings/picture'
@@ -58,13 +58,14 @@ export function Version() {
   if (!version.data) return null
   const { version: number, commit } = version.data
   return (
-    <p className="px-2 py-1 text-xs text-muted">
-      Version {number}
-      {commit !== 'unknown' && ` (${commit.slice(0, 8)})`}
+    <>
+      <p className="px-2 pt-1 text-xs text-muted">
+        Version {number}
+        {commit !== 'unknown' && ` (${commit.slice(0, 8)})`}
+      </p>
       {/* On every page, since any of them can show properties of an event with its place. */}
-      <br />
-      <PlacesCredit />
-    </p>
+      <MenuAnchor href={PLACES_CREDIT.href}>{PLACES_CREDIT.text}</MenuAnchor>
+    </>
   )
 }
 

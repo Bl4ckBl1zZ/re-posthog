@@ -353,7 +353,7 @@ function Row(props: RowProps) {
         {json !== null || isWrapped ? text : text.replaceAll('\n', ' ')}
       </span>
       {(isNear || isCursor) && (
-        <span className="absolute top-0.5 right-2 max-sm:hidden">
+        <span role="cell" className="absolute top-0.5 right-2 max-sm:hidden">
           <RowActions
             log={log}
             isPinned={props.isPinned}

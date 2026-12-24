@@ -4,7 +4,7 @@ const FIRST = '0195cccc-0000-7000-8000-000000000001'
 
 test('alerts', async ({ page, checkPage }) => {
   await page.goto('/project/1/alerts')
-  await expect(page.getByText('Sign-ups fell')).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Sign-ups fell' })).toBeVisible()
   await checkPage('alerts')
   await page.goto(`/project/1/alerts?alert=${FIRST}`)
   await expect(page.getByRole('dialog', { name: 'Edit alert' })).toBeVisible()

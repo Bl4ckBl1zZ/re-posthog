@@ -32,7 +32,7 @@ const rowOf = async (name: string) => {
 test('changes status, severity and assignee in the row', async () => {
   const { user, world } = renderApp(LIST)
   const row = await rowOf('TimeoutError')
-  await user.click(row.getByRole('button', { name: 'Severity: None' }))
+  await user.click(row.getByRole('button', { name: 'Severity: No severity' }))
   await user.click(await screen.findByRole('menuitemradio', { name: 'Low' }))
   await waitFor(async () => expect((await rowOf('TimeoutError')).getByRole('button', { name: 'Severity: Low' })).toBeTruthy())
   await user.click((await rowOf('TimeoutError')).getByRole('button', { name: 'Status: Active' }))

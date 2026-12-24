@@ -43,6 +43,11 @@
   --chart-good: light-dark(#006c10, #53c556);
 }
 
+/* Smaller where there is less room. */
+.chart-spark {
+  max-width: 100%;
+}
+
 .chart {
   position: relative;
   min-width: 0;

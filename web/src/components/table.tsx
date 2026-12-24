@@ -119,7 +119,7 @@ function phoneLayout<Row>(columns: readonly Column<Row>[]) {
   const main = Math.max(0, beside.findIndex((column) => !column.hideHeader))
   return {
     isFirst: main === 0,
-    template: beside.map((_, index) => (index === main ? 'minmax(0, 1fr)' : 'auto')).join(' '),
+    template: beside.map((_, index) => (index === main ? 'minmax(9rem, 1fr)' : 'auto')).join(' '),
     place: (column: Column<Row>) => {
       if (column.belowOnPhone) return { gridColumn: main + 1, gridRow: below.indexOf(column) + 2 }
       const position = beside.indexOf(column) + 1
@@ -164,7 +164,8 @@ function HeaderCell<Row>({
       scope="col"
       role={role}
       aria-sort={active ? (active.descending ? 'descending' : 'ascending') : undefined}
-      style={width === undefined ? { width: column.width } : fixedWidth(width)}
+      // On phones it fills its place in the grid.
+      style={width !== undefined ? fixedWidth(width) : role ? undefined : { width: column.width }}
       className={cx(
         role && 'flex items-center',
         'relative h-8 border-b border-line bg-surface px-2 text-xs font-bold tracking-[0.03125rem] whitespace-nowrap text-muted uppercase',
@@ -509,7 +510,8 @@ export function DataTable<Row>({
       ref={scroller}
       // Positioned, or hidden labels in cells would widen the page. Scrolls sideways on small screens, so the keyboard must reach it.
       tabIndex={0}
-      role="region"
+      // No region: the section around it often has the same name, and a page with several tables would have many.
+      role="group"
       aria-label={label}
       aria-busy={!sorted}
       style={{ height }}

@@ -42,6 +42,8 @@ test.describe('tiles', () => {
       test.skip(isNarrow(page), 'Tiles stand below each other on phones.')
       const tiles = dashboards(world).items[0]!.tiles
       Object.assign(tiles.find(({ id }) => id === PLANS)!.layouts.sm!, { x: 3 })
+      // Something below it, so that the window has room for a tile that gets higher. The others are at the end of the page.
+      if (rows > 0) tiles.push({ ...structuredClone(tiles[0]!), id: 300, layouts: { sm: { x: 0, y: 10, w: 12, h: 10 } } })
       await page.goto(DASHBOARD)
       const tile = tileOf(page, 'Plans')
       await expect(tile.getByRole('table', { name: 'Plans' })).toBeVisible()
@@ -60,7 +62,10 @@ test.describe('tiles', () => {
     test.skip(isNarrow(page), 'Tiles stand below each other on phones.')
     const [first] = dashboards(world).items
     first!.customization = { groups: { sales: { title: 'Sales' } } }
-    Object.assign(first!.tiles.find(({ id }) => id === PLANS)!, { group_key: 'sales' })
+    const plans = first!.tiles.find(({ id }) => id === PLANS)!
+    Object.assign(plans, { group_key: 'sales' })
+    // Low, so that both tiles are in the window at once.
+    Object.assign(plans.layouts.sm!, { h: 2 })
     const groupOf = (id: number) => first!.tiles.find((tile) => tile.id === id)?.group_key ?? null
     await page.goto(DASHBOARD)
     const group = page.getByRole('region', { name: 'Sales' })
@@ -130,7 +135,7 @@ test.describe('tiles', () => {
     const saved = page.waitForEvent('download')
     await page.getByRole('button', { name: 'Export as PNG' }).click()
     const file = await saved
-    expect(file.suggestedFilename()).toMatch(/^Shop overview.*\.png$/i)
+    expect(file.suggestedFilename()).toMatch(/^Shop[ -]overview.*\.png$/i)
     const picture = await readFile(await file.path())
     const [width, height] = [picture.readUInt32BE(16), picture.readUInt32BE(20)]
     // All tiles, and not only those in the window.

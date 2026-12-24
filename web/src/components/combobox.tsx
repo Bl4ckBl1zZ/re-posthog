@@ -195,6 +195,13 @@ export function MultiCombobox({
     [options, values],
   )
   const text = search.trim()
+  /** What was typed counts when somebody goes on, as with Enter. */
+  const takeText = () => {
+    if (!allowCustom || text === '') return
+    if (!values.includes(text)) onChange([...values, text])
+    setSearch('')
+    onSearch?.('')
+  }
   const groups = useMemo(() => {
     const known = options.some((option) => option.value === text) || values.includes(text)
     if (!allowCustom || text === '' || known) return toGroups(options)
@@ -248,6 +255,10 @@ export function MultiCombobox({
         <Base.Input
           aria-label={ariaLabel}
           placeholder={values.length === 0 ? placeholder : undefined}
+          onBlur={({ relatedTarget }) => {
+            // Going to the list is no end of typing.
+            if (!(relatedTarget instanceof Element && relatedTarget.closest('[role=listbox]'))) takeText()
+          }}
           className="h-5.5 min-w-16 flex-1 bg-transparent px-1 outline-none pointer-coarse:text-[1rem]"
         />
       </Base.Chips>

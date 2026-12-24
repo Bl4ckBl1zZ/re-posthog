@@ -9,6 +9,9 @@ export default defineConfig({
   testDir: 'e2e',
   testMatch: '*.spec.ts',
   fullyParallel: true,
+  // Some tests go through many pages, and each is checked and pictured.
+  timeout: 90_000,
+  expect: { timeout: 10_000 },
   forbidOnly: !!process.env.CI,
   workers: 6,
   reporter: [['list']],

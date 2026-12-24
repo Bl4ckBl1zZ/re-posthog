@@ -97,7 +97,10 @@ test('moves with keys, selects and pins', async () => {
   await user.keyboard('{Escape}')
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Log details' })).toBeNull())
   await user.hover(within(await table()).getByText('The cache is slow'))
-  await user.click((await within(await table()).findAllByRole('button', { name: 'Pin log' }))[0]!)
+  const pins = await within(await table()).findAllByRole('button', { name: 'Pin log' })
+  expect(pins).toHaveLength(2)
+  // Here the pointer leaves the row on its way to a button in it, but the row of the cursor keeps its buttons.
+  await user.click(pins[1]!)
   expect(await screen.findByRole('table', { name: 'Pinned logs' })).toBeTruthy()
 })
 

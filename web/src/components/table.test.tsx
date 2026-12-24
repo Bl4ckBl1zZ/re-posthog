@@ -53,7 +53,7 @@ test('leaves sorting to the server when asked to', async () => {
 test('shows loading, error and empty states', () => {
   const props = { label: 'Things', columns, rowKey: (row: Row) => row.id }
   const { rerender } = render(<DataTable {...props} rows={undefined} />)
-  expect(screen.getByRole('region').getAttribute('aria-busy')).toBe('true')
+  expect(screen.getByRole('group').getAttribute('aria-busy')).toBe('true')
   rerender(<DataTable {...props} rows={undefined} error={new Error('Broken')} />)
   expect(screen.getByRole('alert').textContent).toContain('Broken')
   rerender(<DataTable {...props} rows={[]} empty={<p>None</p>} />)

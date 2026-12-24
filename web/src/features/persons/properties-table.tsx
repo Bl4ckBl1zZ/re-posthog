@@ -130,7 +130,7 @@ export function PropertiesTable({ label, kind, properties, event, tools = false,
           <table aria-label={label} className="w-full border-separate border-spacing-0 [&_td]:border-b [&_td]:border-line [&_tr:last-child_td]:border-b-0">
             <thead className={cx(embedded && 'sr-only')}>
               <tr className="text-left text-xs text-muted [&_th]:h-8 [&_th]:border-b [&_th]:border-line [&_th]:px-3 [&_th]:font-medium [&_th:first-child]:pl-4">
-                <th scope="col" aria-sort={descending ? 'descending' : 'ascending'} className="w-64">
+                <th scope="col" aria-sort={descending ? 'descending' : 'ascending'} className="w-64 max-sm:w-32">
                   <button type="button" onClick={() => setDescending(!descending)} className="-mx-1 inline-flex h-6 items-center gap-1 rounded-sm px-1 text-text">
                     Key
                     <Direction size={12} aria-hidden />
@@ -145,7 +145,7 @@ export function PropertiesTable({ label, kind, properties, event, tools = false,
             <tbody>
               {rows.map(({ key, value, name }) => (
                 <tr key={key} className="hover:bg-sunken/60 [&_td]:px-3 [&_td]:py-1 [&_td]:align-middle [&_td:first-child]:pl-4 [&_td:last-child]:pr-4">
-                  <td className="w-64 max-w-64">
+                  <td className="w-64 max-w-64 max-sm:w-32 max-sm:max-w-32">
                     <PropertyName name={key} label={name} />
                   </td>
                   <td>
@@ -269,7 +269,7 @@ function Value({ name, value, onSet }: ValueProps) {
   }
   return (
     <span className="flex min-w-0 items-center gap-2">
-      <span className="min-w-0">{shown}</span>
+      <span className="min-w-28">{shown}</span>
       <span className="shrink-0 rounded-sm bg-sunken px-1 font-mono text-[0.625rem] leading-4 text-muted uppercase">{type}</span>
     </span>
   )

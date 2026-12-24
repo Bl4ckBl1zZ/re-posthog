@@ -1,5 +1,6 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { EditorView } from '@codemirror/view'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { expect, test, vi } from 'vitest'
 
 import { insights, makeInsight } from '@/features/insights/mock'
 import { fail } from '@/testing/mock'
@@ -15,25 +16,11 @@ const run = async (user: ReturnType<typeof renderApp>['user']) => user.click(awa
 /** Tables with a height only draw the rows that fit, and here nothing has a size. */
 const rowCount = () => screen.getByRole('table', { name: 'Rows' }).getAttribute('aria-rowcount')
 
-beforeEach(() => {
-  // Browsers tell about a new selection a moment later, happy-dom at once, in the middle of an update of the editor.
-  const dispatch = document.dispatchEvent.bind(document)
-  let isTold = false
-  vi.spyOn(document, 'dispatchEvent').mockImplementation((event) => {
-    if (event.type !== 'selectionchange') return dispatch(event)
-    // The editor may set the same selection again, which is no change.
-    if (isTold) return true
-    isTold = true
-    queueMicrotask(() => {
-      dispatch(event)
-      isTold = false
-    })
-    return true
-  })
-})
-afterEach(() => {
-  vi.restoreAllMocks()
-})
+/** Puts text at the end. happy-dom tells about a new selection in the middle of an update of the editor, so nothing can be typed. */
+function write(editor: HTMLElement, insert: string) {
+  const view = EditorView.findFromDOM(editor)!
+  act(() => view.dispatch({ changes: { from: view.state.doc.length, insert }, userEvent: 'input.type' }))
+}
 
 test('a link opens a text without running it', async () => {
   const { user, world, router } = renderApp(at(DEMO.top))
@@ -283,8 +270,7 @@ test('changes of an insight are saved after a question, or thrown away', async (
   const button = await screen.findByRole<HTMLButtonElement>('button', { name: 'Update insight' })
   expect(button.disabled).toBe(true)
   const editor = await screen.findByLabelText('SQL', { selector: '[contenteditable]' })
-  await user.click(editor)
-  await user.type(editor, ' LIMIT 5')
+  write(editor, ' LIMIT 5')
   await waitFor(() => expect(button.disabled).toBe(false))
   expect(screen.getByText('Edited')).toBeTruthy()
 
@@ -292,8 +278,7 @@ test('changes of an insight are saved after a question, or thrown away', async (
   await user.click(await screen.findByRole('button', { name: 'Save anyway' }))
   await waitFor(() => expect(stored().source.query).toContain('LIMIT 5'))
 
-  await user.click(editor)
-  await user.type(editor, '0')
+  write(editor, '0')
   await user.click(await screen.findByRole('button', { name: 'Discard changes' }))
   expect(await screen.findByRole('group', { name: 'Changes' })).toBeTruthy()
   await user.click(screen.getAllByRole('button', { name: 'Discard changes' }).at(-1)!)

@@ -15,10 +15,15 @@ async function openNavigation(page: Page) {
 }
 
 for (const path of STUBS) {
-  test(`page ${path}`, async ({ page, checkPage }) => {
-    await page.goto(`/project/1/${path}`)
-    await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
-    await checkPage(`page-${path}`)
+  test.describe(() => {
+    // The check for accessibility tries to run scripts in the recorded page, and the browser reports each.
+    test.use({ allowErrors: path === 'replay' })
+
+    test(`page ${path}`, async ({ page, checkPage }) => {
+      await page.goto(`/project/1/${path}`)
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
+      await checkPage(`page-${path}`)
+    })
   })
 }
 

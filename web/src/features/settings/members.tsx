@@ -257,7 +257,8 @@ function ProjectCell({ access, name, onOpen }: { access: Access[] | undefined; n
   if (!access) return <span className="text-muted">–</span>
   if (access.length === 0) return <span className="text-muted">No projects</span>
   return (
-    <button type="button" aria-label={`Projects of ${name}`} onClick={onOpen} className="flex flex-wrap items-center gap-1 text-left">
+    <button type="button" onClick={onOpen} className="relative flex flex-wrap items-center gap-1 text-left">
+      <span className="sr-only">Projects of {name}:</span>
       {access.slice(0, SHOWN).map(({ project }) => (
         <span key={project.id} className="inline-flex h-5 max-w-40 items-center rounded-sm bg-sunken px-1 text-[0.6875rem] font-medium">
           <span className="truncate">{project.name}</span>

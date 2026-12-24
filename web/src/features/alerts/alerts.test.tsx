@@ -255,7 +255,7 @@ test('an insight shows its alerts over the page', async () => {
   const { user, router } = renderApp('/project/1/insights')
   await user.click(await screen.findByRole('link', { name: /Visits per day/ }))
   await user.click(await screen.findByRole('button', { name: /^Monitor/ }))
-  await user.click(await screen.findByRole('menuitem', { name: 'Alerts (2)' }))
+  await user.click(await screen.findByRole('menuitem', { name: /^Alerts\s*2/ }))
   const dialog = within(await screen.findByRole('dialog', { name: 'Manage alerts' }))
   expect(await dialog.findByText('2 alerts')).toBeTruthy()
   await user.click(dialog.getByRole('button', { name: 'Open Too few views' }))
@@ -266,8 +266,9 @@ test('an insight shows its alerts over the page', async () => {
 test('a dashboard has subscriptions and no alerts', async () => {
   const { user, world } = renderApp('/project/1/dashboard/1')
   await user.click(await screen.findByRole('button', { name: 'Subscribe' }))
-  await user.click(await screen.findByRole('menuitem', { name: 'Subscriptions' }))
-  expect(screen.queryByRole('menuitem', { name: /^Alerts/ })).toBeNull()
+  // There is nothing else to choose, so no menu.
+  expect(await screen.findByRole('dialog', { name: 'Subscriptions' })).toBeTruthy()
+  expect(screen.queryByText(/^Alerts/)).toBeNull()
   await user.click(await screen.findByRole('button', { name: 'Create subscription' }))
   const dialog = within(await screen.findByRole('dialog', { name: 'New subscription' }))
   expect(await dialog.findByLabelText('Insights to include')).toBeTruthy()

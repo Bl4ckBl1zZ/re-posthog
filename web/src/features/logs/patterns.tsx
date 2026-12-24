@@ -98,12 +98,12 @@ export function Patterns({
   const found = useQuery(patternsQuery(teamId, filter, other))
   const data = found.data
   const about = (value: number) => `${data?.sampled ? '~' : ''}${formatNumber(Math.round(value))}`
-  const level: Column<Pattern> = { id: 'level', header: 'Level', width: '5rem', cell: (one) => <LevelBadge level={levelOf(one) || 'info'} /> }
+  const level: Column<Pattern> = { id: 'level', header: 'Level', width: '5rem', belowOnPhone: true, cell: (one) => <LevelBadge level={levelOf(one) || 'info'} /> }
   const pattern: Column<Pattern> = {
     id: 'pattern',
     header: 'Pattern',
     cell: (one) => (
-      <span className="line-clamp-3 font-mono text-xs wrap-anywhere">
+      <span className="line-clamp-3 min-w-56 font-mono text-xs wrap-anywhere max-sm:min-w-0">
         <Text pattern={one.pattern} />
       </span>
     ),
@@ -114,7 +114,7 @@ export function Patterns({
       ? [
           level,
           pattern,
-          { id: 'trend', header: 'Trend', width: '7rem', cell: (one) => <Trend values={one.trend} /> },
+          { id: 'trend', header: 'Trend', width: '7rem', belowOnPhone: true, cell: (one) => <Trend values={one.trend} /> },
           { id: 'count', header: 'Count', align: 'right', width: '6rem', sortValue: (one) => one.estimated_count, cell: (one) => about(one.estimated_count) },
           {
             id: 'share',

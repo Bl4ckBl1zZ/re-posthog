@@ -94,7 +94,7 @@ const LINES = {
 function ValueDiff({ before, after }: { before: unknown; after: unknown }) {
   const parts = useMemo(() => foldDiff(diffLines(toText(before), toText(after))), [before, after])
   return (
-    <div tabIndex={0} role="region" aria-label="Old and new value" className="overflow-x-auto rounded-md border border-line bg-page py-1 font-mono text-xs leading-5">
+    <div tabIndex={0} role="group" aria-label="Old and new value" className="overflow-x-auto rounded-md border border-line bg-page py-1 font-mono text-xs leading-5">
       {parts.map((part, index) => {
         if (part.kind === 'hidden') {
           return (

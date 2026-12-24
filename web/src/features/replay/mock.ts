@@ -168,14 +168,14 @@ function events(recording: Recording): Line[] {
   add(9, 6, { plugin: 'rrweb/console@1', payload: { level: 'log', payload: ['"Basket opened"'], trace: [] } })
   add(10, 6, {
     plugin: 'rrweb/network@1',
-    payload: { requests: [{ name: 'https://shop.example.com/api/basket', entryType: 'resource', method: 'GET', status: 200, duration: 84, timestamp: start + 10 * SECOND }] },
+    payload: { requests: [{ name: 'https://shop.example.com/api/basket', entryType: 'resource', initiatorType: 'fetch', method: 'GET', status: 200, duration: 84, timestamp: start + 10 * SECOND }] },
   })
   picture(40)
   for (let step = 1; step <= 20; step++) move(41 + step / 4, 200 + step, 380 - step)
   add(47, 3, { source: 2, type: 2, id: 12, x: 220, y: 360 })
   add(48, 6, {
     plugin: 'rrweb/network@1',
-    payload: { requests: [{ name: 'https://shop.example.com/api/orders', entryType: 'resource', method: 'POST', status: 500, duration: 412, timestamp: start + 48 * SECOND }] },
+    payload: { requests: [{ name: 'https://shop.example.com/api/orders', entryType: 'resource', initiatorType: 'fetch', method: 'POST', status: 500, duration: 412, timestamp: start + 48 * SECOND }] },
   })
   add(48.5, 6, { plugin: 'rrweb/console@1', payload: { level: 'error', payload: ['"Order failed: no answer from the bank"'], trace: ['at order (shop.js:12:4)'] } })
   add(49, 3, { source: 0, adds: [], removes: [], attributes: [], texts: [{ id: 13, value: 'Something went wrong' }] })

@@ -120,7 +120,7 @@ function FiltersTab({ filters, hidesTests, onChange, onReplace, saved, personNam
         <AddFilter filters={filters} onChange={onChange} />
       </div>
       <section aria-label="Applied filters" className="flex flex-col gap-3 rounded-md border border-line p-3">
-        <h3 className="font-medium">Applied filters</h3>
+        <h2 className="font-medium">Applied filters</h2>
         <div className="flex flex-wrap items-center gap-3">
           <DateRangePicker
             value={{ date_from: filters.from ?? '-3d', date_to: filters.to ?? null }}

@@ -42,7 +42,7 @@ test('patterns, groups and saved views', async ({ page, checkPage }) => {
   await page.getByRole('button', { name: 'Save current view' }).click()
   await page.getByLabel('Name', { exact: true }).fill('By service')
   await page.getByRole('button', { name: 'Save', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'By service' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'By service', level: 1 })).toBeVisible()
   await page.getByRole('button', { name: 'Saved views' }).click()
   await expect(page.getByRole('table', { name: 'Saved views' })).toBeVisible()
   await checkPage('logs-views')

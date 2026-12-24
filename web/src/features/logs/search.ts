@@ -124,6 +124,8 @@ export interface OperationSearch {
   /** The durations that were chosen, in nanoseconds. */
   min?: string | undefined
   max?: string | undefined
+  /** Of links of PostHog, see below. */
+  dateRange?: undefined
 }
 
 export const readOperationSearch = (search: Raw): OperationSearch => {
@@ -134,6 +136,8 @@ export const readOperationSearch = (search: Raw): OperationSearch => {
     name: searchText(search.name),
     from: searchText(search.from) ?? searchText(old?.date_from),
     to: searchText(search.to) ?? searchText(old?.date_to),
+    // It would stay in the address, and come back when the others go.
+    dateRange: undefined,
     chart: searchOneOf(search.chart, ['heatmap']),
     min: searchText(search.min),
     max: searchText(search.max),

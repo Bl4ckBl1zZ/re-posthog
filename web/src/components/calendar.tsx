@@ -100,7 +100,6 @@ export function Calendar({ from, to, onPick, months = 1 }: CalendarProps) {
                             data-day={day}
                             data-own={isOwn || undefined}
                             tabIndex={isStop ? 0 : -1}
-                            aria-label={showDay(day)}
                             aria-pressed={isEdge || isBetween}
                             aria-current={day === today ? 'date' : undefined}
                             onClick={() => {
@@ -118,7 +117,8 @@ export function Calendar({ from, to, onPick, months = 1 }: CalendarProps) {
                               day === today && 'after:absolute after:bottom-1 after:left-1/2 after:size-1 after:-translate-x-1/2 after:rounded-full after:bg-current',
                             )}
                           >
-                            {Number(day.slice(8))}
+                            <span aria-hidden>{Number(day.slice(8))}</span>
+                            <span className="sr-only">{showDay(day)}</span>
                           </button>
                         </td>
                       )

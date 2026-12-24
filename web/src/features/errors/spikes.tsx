@@ -32,7 +32,7 @@ export function Spikes() {
             to="/project/$teamId/error_tracking/configuration"
             params={{ teamId: team.id }}
             search={{ section: 'alerting' }}
-            className="text-accent hover:underline"
+            className="text-accent underline hover:no-underline"
           >
             Alerting
           </Link>

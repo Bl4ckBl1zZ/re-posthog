@@ -224,9 +224,23 @@ interface TileResultProps {
 
 export function TileResult({ answer, error, isStopped = false, onRetry, insight, name, height, timezone, lines = NO_LINES, notes, onPick, legend, detailed, onZoom, noteSlot }: TileResultProps) {
   const problem = error && explainQueryError(error)
+  const box = useRef<HTMLDivElement>(null)
+  /** What stands around the drawing: its legend, the notes below it, a warning. */
+  const [around, setAround] = useState(8)
+  const hasAnswer = answer !== null
+  useEffect(() => {
+    const element = box.current
+    if (!element) return
+    const observer = new ResizeObserver(() => {
+      const drawing = element.querySelector<HTMLElement>('.chart-body')
+      if (drawing) setAround(element.offsetHeight - drawing.offsetHeight)
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [hasAnswer])
   if (answer) {
     return (
-      <div className="dashboard-tile-result px-2 pb-1">
+      <div ref={box} className="dashboard-tile-result px-2 pb-1">
         {problem && <Banner tone="warning">Could not refresh: {problem.detail}</Banner>}
         <InsightResult
           query={insight.query}
@@ -234,8 +248,7 @@ export function TileResult({ answer, error, isStopped = false, onRetry, insight,
           columns={answer.columns}
           types={answer.types}
           title={name}
-          // Room for the legend and the notes below the drawing.
-          height={Math.max(120, height - 56)}
+          height={Math.max(120, height - around)}
           timezone={timezone}
           computedAt={answer.last_refresh ?? undefined}
           toolbar={false}

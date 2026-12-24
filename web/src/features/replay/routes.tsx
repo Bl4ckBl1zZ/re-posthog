@@ -16,6 +16,9 @@ export interface ReplaySearch extends Filters {
   t?: number | undefined
   /** A time, such as that of an error. */
   at?: string | undefined
+  /** Of links of PostHog, see below. */
+  timestamp?: undefined
+  filters?: undefined
 }
 
 /** Links of PostHog have all filters in one object. */
@@ -42,6 +45,9 @@ const list = createRoute({
       savedFilterId: searchText(search.savedFilterId),
       t: searchNumber(search.t),
       at: searchText(search.at) ?? searchText(search.timestamp),
+      // They would stay in the address, and undo what somebody changes later.
+      timestamp: undefined,
+      filters: undefined,
     }
     return search.filters === undefined ? known : { ...known, ...theirFilters(search.filters) }
   },

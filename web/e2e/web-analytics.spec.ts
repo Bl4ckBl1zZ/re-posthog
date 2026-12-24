@@ -2,12 +2,12 @@ import { expect, test } from './fixtures'
 
 test('web analytics', async ({ page, checkPage }) => {
   await page.goto('/project/1/web')
-  await expect(page.getByRole('table', { name: 'Paths' })).toBeVisible()
   // Tiles ask for their numbers when someone scrolls to them.
-  for (const name of ['Channels', 'Device types', 'World map', 'Error tracking', 'Retention', 'Active hours', 'Goals', 'Session replay', 'Frustrating pages']) {
+  for (const name of ['Paths', 'Channels', 'Device types', 'World map', 'Error tracking', 'Retention', 'Active hours', 'Goals', 'Session replay', 'Frustrating pages']) {
     await page.getByRole('heading', { name, exact: true }).scrollIntoViewIfNeeded()
   }
   await expect(page.getByRole('table', { name: 'Goals' })).toBeVisible()
+  await expect(page.getByRole('table', { name: 'Paths' })).toBeVisible()
   await expect(page.getByText('Calculating…')).toHaveCount(0)
   await checkPage('web-overview')
   await page.getByRole('button', { name: 'Show more: Paths' }).click()
@@ -28,7 +28,7 @@ test('web analytics', async ({ page, checkPage }) => {
   await expect(page.getByRole('listitem').filter({ hasText: 'Germany' }).first()).toBeVisible()
   await checkPage('web-live')
   await tabs.getByRole('link', { name: 'Sessions', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'ada@example.com' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'ada@example.com', exact: true })).toBeVisible()
   await checkPage('web-sessions')
   await tabs.getByRole('link', { name: /^Installation Health/ }).click()
   await expect(page.getByText('6 of 7 checks passed')).toBeVisible()
@@ -40,6 +40,7 @@ test('web analytics', async ({ page, checkPage }) => {
 
 test('a click on a value filters, and Back undoes it', async ({ page }) => {
   await page.goto('/project/1/web')
+  await page.getByRole('heading', { name: 'Channels', exact: true }).scrollIntoViewIfNeeded()
   await page.getByRole('button', { name: 'Organic Search' }).click()
   await expect(page).toHaveURL(/channel_type/)
   await expect(page.getByRole('table', { name: 'Referrers' })).toBeVisible()

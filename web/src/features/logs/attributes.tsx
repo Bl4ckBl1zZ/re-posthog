@@ -177,7 +177,7 @@ function AttributeValue({ name, value, at }: { name: string; value: string; at?:
 }
 
 export function Rows({ children }: { children: ReactNode }) {
-  return <dl className="divide-y divide-line rounded-md border border-line">{children}</dl>
+  return <ul className="divide-y divide-line rounded-md border border-line">{children}</ul>
 }
 
 export function Row({
@@ -195,18 +195,19 @@ export function Row({
   below?: ReactNode
 }) {
   return (
-    <div>
+    // Names and values with buttons around them, which a list of definitions may not hold.
+    <li>
       <div className="flex items-start gap-1 px-1 py-0.5">
         {buttons}
-        <dt className="w-2/5 shrink-0 px-1 py-1 font-mono text-xs text-muted wrap-anywhere">{name}</dt>
-        <dd className="min-w-0 flex-1 py-1 font-mono text-xs wrap-anywhere">{children}</dd>
+        <span className="w-2/5 shrink-0 px-1 py-1 font-mono text-xs text-muted wrap-anywhere">{name}</span>
+        <span className="min-w-0 flex-1 py-1 font-mono text-xs wrap-anywhere">{children}</span>
         {copy !== undefined && copy !== '' && (
-          <dd className="shrink-0">
+          <span className="shrink-0">
             <CopyButton text={copy} label={`Copy ${name}`} />
-          </dd>
+          </span>
         )}
       </div>
-      {below && <dd>{below}</dd>}
-    </div>
+      {below}
+    </li>
   )
 }

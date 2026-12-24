@@ -107,7 +107,7 @@ export function FunnelTable({ query, onChange, results, title, series, onPick }:
                 onPick={(next) => onChange({ ...query, funnelsFilter: customizeFunnel(filter, breakdown_value === undefined ? {} : { breakdown_value }, { color: next, customColor: undefined }) })}
               />
             )}
-            <span className="min-w-0 wrap-anywhere">{keys.length > 1 ? label : 'Baseline'}</span>
+            <span className="min-w-28 wrap-anywhere">{keys.length > 1 ? label : 'Baseline'}</span>
             {isCompared && <Badge>{previous ? 'Previous' : 'Current'}</Badge>}
           </span>
         )

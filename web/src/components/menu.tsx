@@ -173,6 +173,15 @@ export function MenuLink({ link, icon, children }: { link: LinkProps; icon?: Rea
   )
 }
 
+/** An entry that leads out of the app, in a new tab. */
+export function MenuAnchor({ href, children }: { href: string; children: ReactNode }) {
+  return (
+    <Base.LinkItem closeOnClick href={href} target="_blank" rel="noopener noreferrer" className={cx(POPUP_ITEM, 'text-xs text-muted')}>
+      {children}
+    </Base.LinkItem>
+  )
+}
+
 interface MenuChoiceProps {
   label: string
   value: string

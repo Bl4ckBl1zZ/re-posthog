@@ -40,7 +40,7 @@ export function PatternList({ label, hint, patterns, onChange, placeholder = 'Su
     <section aria-label={label} className="flex flex-col gap-2">
       <div className="flex flex-wrap items-start gap-2">
         <div className="min-w-0 flex-1">
-          <h4 className="font-medium">{label}</h4>
+          <h3 className="font-medium">{label}</h3>
           {hint && <p className="text-xs text-muted">{hint}</p>}
         </div>
         {!disabled && (

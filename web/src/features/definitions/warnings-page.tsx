@@ -132,7 +132,7 @@ function Details({ teamId, warning: { type, sample } }: { teamId: number; warnin
   // Dropped events are nowhere to be found.
   const canOpen = effect !== 'dropped' && typeof uuid === 'string' && typeof timestamp === 'string'
   return (
-    <div className="flex flex-col items-start gap-3">
+    <div className="flex flex-col items-start gap-3 p-4">
       <div className="max-w-3xl">
         <p>{about}</p>
         <p className="mt-1">
@@ -146,7 +146,7 @@ function Details({ teamId, warning: { type, sample } }: { teamId: number; warnin
         </p>
       </div>
       <div className="w-full">
-        <h3 className="mb-1 font-medium">Last example</h3>
+        <h2 className="mb-1 font-medium">Last example</h2>
         <CodeBlock code={JSON.stringify({ type, ...sample }, null, 2)} label="Example" />
       </div>
       {canOpen && (

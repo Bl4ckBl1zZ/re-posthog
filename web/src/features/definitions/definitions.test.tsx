@@ -39,7 +39,7 @@ test('filters events, and keeps that in the address', async () => {
 
 test('filters by tags and sorts on the server', async () => {
   const { user, world } = renderApp(EVENTS)
-  await user.click(await screen.findByRole('button', { name: 'Tags: any' }))
+  await user.click(await screen.findByRole('button', { name: 'Tags: Any tags' }))
   await user.click(await screen.findByRole('checkbox', { name: 'growth' }))
   await waitFor(() => expect(world.requests.some(({ query }) => new URLSearchParams(query).get('tags') === '["growth"]')).toBe(true))
   await user.keyboard('{Escape}')

@@ -32,6 +32,8 @@ test('repeated change', async ({ page, checkPage }) => {
 
 test('editor', async ({ page, checkPage }) => {
   await page.goto(`${url}/21/edit`)
+  // Several sets are closed at first.
+  await page.getByRole('button', { name: 'Expand all' }).click()
   await expect(page.getByText(/Filters match:/).first()).toBeVisible()
   await checkPage('flag-edit')
 })
@@ -44,7 +46,7 @@ test('templates, a new flag and the projects', async ({ page, checkPage }) => {
   await expect(page.getByLabel('Flag key')).toHaveValue('multivariate-flag')
   await checkPage('flag-new')
   await page.goto(`${url}?tab=projects`)
-  await expect(page.getByText('dark-mode')).toBeVisible()
+  await expect(page.getByRole('link', { name: /^dark-mode/ })).toBeVisible()
   await checkPage('flags-projects')
 })
 

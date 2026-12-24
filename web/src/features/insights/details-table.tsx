@@ -109,11 +109,15 @@ export function DetailsTable<Row>({ label, columns: given, rows, rowKey, ribbon,
           <thead>
             {hasGroups && (
               <tr>
-                {groups.map(({ name, span }, index) => (
-                  <th key={index} scope="colgroup" colSpan={span} className={cx('border-line px-3 pt-2 text-left font-medium', index > 0 && 'border-l')}>
-                    {name}
-                  </th>
-                ))}
+                {groups.map(({ name, span }, index) => {
+                  const look = cx('border-line px-3 pt-2 text-left font-medium', index > 0 && 'border-l')
+                  if (name === undefined) return <td key={index} colSpan={span} className={look} />
+                  return (
+                    <th key={index} scope="colgroup" colSpan={span} className={look}>
+                      {name}
+                    </th>
+                  )
+                })}
               </tr>
             )}
             <tr ref={head}>

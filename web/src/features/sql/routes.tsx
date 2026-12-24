@@ -14,6 +14,9 @@ export interface SqlSearch {
   name?: string | undefined
   /** An empty tab. */
   new?: boolean | undefined
+  /** Of links of PostHog, see below. */
+  open_query?: undefined
+  open_insight?: undefined
 }
 
 export interface VariablesSearch {
@@ -28,6 +31,9 @@ const list = createRoute({
     // PostHog calls them `open_query` and `open_insight`.
     q: searchText(search.q) ?? searchText(search.open_query),
     insight: searchText(search.insight) ?? searchText(search.open_insight),
+    // They would stay in the address, and come back when the others go.
+    open_query: undefined,
+    open_insight: undefined,
     dashboard: searchNumber(search.dashboard),
     name: searchText(search.name),
     new: searchFlag(search.new),

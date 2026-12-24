@@ -17,7 +17,7 @@ test('lists, filters and pins actions', async () => {
   expect(await screen.findByRole('button', { name: 'Unpin Signed up' })).toBeTruthy()
   expect(typeof sent(world, 'PATCH', '/api/projects/1/actions/32/')[0]?.pinned_at).toBe('string')
 
-  await user.click(screen.getByRole('button', { name: 'Created by: any' }))
+  await user.click(screen.getByRole('button', { name: 'Created by: Any user' }))
   await user.click(await screen.findByRole('checkbox', { name: 'Alex Sample' }))
   await waitFor(() => expect(screen.queryByRole('link', { name: 'Checkout started' })).toBeNull())
   expect(screen.getByRole('link', { name: 'Signed up' })).toBeTruthy()

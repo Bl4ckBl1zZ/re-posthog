@@ -86,7 +86,7 @@ function NewFlagForm({ initial }: { initial: FlagForm }) {
       teamId={teamId}
       initial={initial}
       back={
-        <LinkButton size="sm" variant="ghost" to="/project/$teamId/feature_flags/templates" params={{ teamId }}>
+        <LinkButton size="sm" variant="ghost" icon={<ArrowLeft size={14} aria-hidden />} to="/project/$teamId/feature_flags/templates" params={{ teamId }}>
           Templates
         </LinkButton>
       }

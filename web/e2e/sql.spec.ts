@@ -57,6 +57,7 @@ test('keys of the editor: find, format, Tab and running a part', async ({ page, 
 
 test('the tables write their names into the text', async ({ page, checkPage }) => {
   await page.goto('/project/1/sql')
+  await expect(page.getByRole('textbox', { name: 'SQL' })).toBeVisible()
   const closed = page.getByRole('button', { name: 'Expand database schema panel' })
   if (await closed.isVisible()) await closed.click()
   await page.getByRole('button', { name: 'events', exact: true }).click()
@@ -116,9 +117,9 @@ test('variables, filters and saving', async ({ page, world, checkPage }) => {
 
 test('the pages of the variables', async ({ page, checkPage }) => {
   await page.goto('/project/1/data-management/variables')
-  await expect(page.getByRole('link', { name: 'Event name' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Event name', exact: true })).toBeVisible()
   await checkPage('sql-variables-list')
-  await page.getByRole('link', { name: 'Event name' }).click()
+  await page.getByRole('link', { name: 'Event name', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Event name' })).toBeVisible()
   await checkPage('sql-variable')
 })

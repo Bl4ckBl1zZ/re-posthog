@@ -51,6 +51,7 @@ export function Wizard(props: WizardProps) {
   return (
     <div className="flex min-h-[calc(100dvh-6rem)] flex-col">
       <title>{`${draft.name || 'New survey'} · Analytics`}</title>
+      <h1 className="sr-only">{draft.name || 'New survey'}</h1>
       <header className="sticky top-0 z-20 -mx-1 flex flex-col gap-2 border-b border-line bg-page px-1 py-2">
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="ghost" icon={<ArrowLeft size={14} aria-hidden />} onClick={onBack}>

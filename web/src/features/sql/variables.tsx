@@ -145,7 +145,7 @@ export function Dot({ label }: { label: string }) {
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section aria-label={title}>
-      <h3 className={POPUP_GROUP_LABEL}>{title}</h3>
+      <h2 className={POPUP_GROUP_LABEL}>{title}</h2>
       <ul>{children}</ul>
     </section>
   )

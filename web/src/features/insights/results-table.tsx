@@ -165,7 +165,7 @@ export function ResultsTable({ query, onChange, results, title, series, onPick }
         return (
           <span className="flex items-center gap-2">
             {hasBoxes && <PickBox label={`Show ${names.labels[row.index]!}`} checked={!hidden.has(key)} onChange={(isShown) => toggle(key, isShown)} />}
-            <span className="line-clamp-4 min-w-0 wrap-anywhere" title={name}>
+            <span className="line-clamp-4 min-w-28 wrap-anywhere" title={name}>
               {name}
             </span>
             {isCompared && <Badge>{row.result.compare_label === 'previous' ? 'Previous' : 'Current'}</Badge>}

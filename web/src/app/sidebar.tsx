@@ -112,7 +112,7 @@ function AppsTab() {
   }, [])
   return (
     // Settings and help stay in sight on low screens. What fades out says that there is more below.
-    <div ref={entries} className="-mx-2 flex min-h-0 flex-1 scroll-pb-6 flex-col gap-3 overflow-y-auto mask-b-from-[calc(100%-1.5rem)] px-2 pt-0.5 pb-6">
+    <div ref={entries} className="-mx-2 flex min-h-0 flex-1 scroll-pt-8 scroll-pb-14 flex-col gap-3 overflow-y-auto mask-b-from-[calc(100%-1.5rem)] px-2 pt-0.5 pb-6">
       <ul className="flex flex-col gap-px">
         <HomeRow />
         {itemsOf(NAV_TOP, isInstanceAdmin)

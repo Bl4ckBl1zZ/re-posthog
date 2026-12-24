@@ -227,7 +227,8 @@ test('an insight that is opened from a dashboard has its numbers, until somebody
   await waitFor(() => expect(asked().filters_override?.date_from).toBe('-3d'))
   await user.click(own)
   await waitFor(() => expect(asked().filters_override).toBeUndefined())
-  expect(router.state.location.search).not.toHaveProperty('dashboard')
+  // Only the way back to the dashboard stays.
+  expect(router.state.location.search).toHaveProperty('dashboard', { id: 1 })
 }, 20_000)
 
 test('a breakdown for all insights is chosen, saved in the format of PostHog and taken away', async () => {

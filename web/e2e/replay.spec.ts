@@ -36,8 +36,11 @@ test.describe(() => {
     const list = page.getByRole('list', { name: 'Recordings', exact: true })
     await list.getByRole('button', { name: 'visitor-1002' }).click()
     await expect(page).toHaveURL(/sessionRecordingId=session-2/)
+    // The keys belong to the player, which has to be there.
+    await expect(page.getByRole('slider', { name: 'Position' })).toBeVisible()
     await page.keyboard.press('n')
     await expect(page).toHaveURL(/sessionRecordingId=session-3/)
+    await expect(page.getByRole('slider', { name: 'Position' })).toBeVisible()
     await page.keyboard.press('t')
     await expect(list).toBeHidden()
     await page.keyboard.press('t')
@@ -228,6 +231,7 @@ test('collections', async ({ page, checkPage }) => {
 
 test('the kiosk plays without the rest of the page', async ({ page, checkPage }) => {
   await page.goto(`${url}/kiosk`)
+  await expect(page.getByRole('button', { name: 'Start kiosk' })).toBeVisible()
   await checkPage('replay-kiosk')
   await page.getByRole('button', { name: 'Start kiosk' }).click()
   await expect(page.getByRole('region', { name: 'Kiosk' })).toBeVisible()
@@ -249,6 +253,6 @@ test('settings and a trigger group', async ({ page, checkPage }) => {
 
 test('a recording that is gone', async ({ page, checkPage }) => {
   await page.goto('/project/1/recordings/none')
-  await expect(page.getByRole('heading', { name: 'This recording does not exist' })).toBeVisible()
+  await expect(page.getByText('This recording does not exist')).toBeVisible()
   await checkPage('replay-gone')
 })

@@ -36,14 +36,16 @@ export function ChoiceSelect({ name, any, many, options, value, onChange }: Choi
   const chosen = all.filter((option) => value.includes(option.value))
   const [first] = chosen
   const what = name.toLowerCase()
+  const names = chosen.map(({ label }) => label).join(', ')
+  const shows = first === undefined ? any : chosen.length === 1 ? first.label : many(chosen.length)
   return (
     <span className="inline-flex items-center">
       <Popover
         label={name}
         align="end"
         trigger={
-          <Button aria-label={chosen.length === 0 ? `${name}: any` : `${name}: ${chosen.map(({ label }) => label).join(', ')}`}>
-            <span className="max-w-40 truncate">{first === undefined ? any : chosen.length === 1 ? first.label : many(chosen.length)}</span>
+          <Button aria-label={chosen.length > 1 ? `${name}: ${shows} (${names})` : `${name}: ${shows}`}>
+            <span className="max-w-40 truncate">{shows}</span>
             <ChevronDown size={14} className="text-muted" aria-hidden />
           </Button>
         }

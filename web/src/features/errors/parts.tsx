@@ -93,7 +93,7 @@ export function SeverityMenu({ value, onChange, size = 'sm', disabled = false }:
   return (
     <Menu
       trigger={
-        <Button size={size} disabled={disabled} aria-label={`Severity: ${value === null ? 'None' : SEVERITY_LABELS[value]}`}>
+        <Button size={size} disabled={disabled} aria-label={`Severity: ${value === null ? 'No severity' : SEVERITY_LABELS[value]}`}>
           {value === null ? <span className="text-muted">No severity</span> : <SeverityBadge severity={value} />}
           <Down />
         </Button>
@@ -143,7 +143,7 @@ export function AssigneeMenu({ value, label, onChange, size = 'sm', disabled = f
   return (
     <Menu
       trigger={
-        <Button size={size} disabled={disabled} aria-label={label ?? `Assignee: ${nameOf(value)}`}>
+        <Button size={size} disabled={disabled} aria-label={label ?? `Assignee: ${value === null ? 'Unassigned' : nameOf(value)}`}>
           {label ?? (
             <span className={cx('inline-flex max-w-40 items-center gap-1.5', value === null && 'text-muted')}>
               <UserRound size={14} className="shrink-0" aria-hidden />

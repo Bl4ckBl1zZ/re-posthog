@@ -237,7 +237,7 @@ export function LogsAlertsPage() {
       </div>
       <p className="mt-3 text-muted">
         Alerts with SQL of their own are at{' '}
-        <Link to="/project/$teamId/alerts" params={{ teamId }} className="text-accent hover:underline">
+        <Link to="/project/$teamId/alerts" params={{ teamId }} className="text-accent underline hover:no-underline">
           Alerts
         </Link>
         .

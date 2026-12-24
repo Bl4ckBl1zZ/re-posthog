@@ -419,7 +419,6 @@ function ScheduleFields({ values, onChange, zone }: { values: SubscriptionValues
                     key={day}
                     type="button"
                     aria-pressed={isOn}
-                    aria-label={capital(day)}
                     title={capital(day)}
                     // Always in the order of the week.
                     onClick={() => edit({ days: WEEKDAYS.filter((one) => (one === day ? !isOn : days.includes(one))) })}
@@ -428,7 +427,8 @@ function ScheduleFields({ values, onChange, zone }: { values: SubscriptionValues
                       isOn ? 'border-accent bg-accent-soft text-accent' : 'border-control bg-surface text-muted hover:bg-sunken',
                     )}
                   >
-                    {capital(day).slice(0, 2)}
+                    <span aria-hidden>{capital(day).slice(0, 2)}</span>
+                    <span className="sr-only">{capital(day)}</span>
                   </button>
                 )
               })}

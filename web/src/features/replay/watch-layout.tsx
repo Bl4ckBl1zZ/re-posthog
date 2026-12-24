@@ -1,7 +1,7 @@
 import { PanelLeftOpen } from 'lucide-react'
 import { type ReactNode, useRef } from 'react'
 
-import { IconButton } from '@/components/button'
+import { Button, IconButton } from '@/components/button'
 import { cx } from '@/lib/cx'
 
 import { setPreferences, usePreferences } from './preferences'
@@ -29,7 +29,13 @@ export function WatchLayout({ list, children, embedded = false }: WatchLayoutPro
     return (
       <div ref={box} className="flex flex-col gap-2">
         <div className="h-[75dvh] min-h-96 overflow-hidden rounded-lg border border-line">{children}</div>
-        <div className="h-[75dvh]">{list}</div>
+        {isListOpen ? (
+          <div className="h-[75dvh]">{list}</div>
+        ) : (
+          <Button icon={<PanelLeftOpen size={14} aria-hidden />} onClick={() => setPreferences({ isListOpen: true })}>
+            Show the list
+          </Button>
+        )}
       </div>
     )
   }

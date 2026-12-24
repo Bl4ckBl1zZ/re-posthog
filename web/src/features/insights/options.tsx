@@ -237,8 +237,10 @@ function trendsTabs({ query, onChange, results, vizOptions, onVizOptions }: Edit
             <Select inline aria-label="Format of values" options={FORMATS} value={filter.aggregationAxisFormat ?? 'numeric'} onChange={(aggregationAxisFormat) => change({ aggregationAxisFormat })} />
           </Setting>
           <Setting label="Prefix and postfix">
-            <Narrow label="Text before values" placeholder="Before" value={filter.aggregationAxisPrefix} onChange={(aggregationAxisPrefix) => change({ aggregationAxisPrefix })} />
-            <Narrow label="Text after values" placeholder="After" value={filter.aggregationAxisPostfix} onChange={(aggregationAxisPostfix) => change({ aggregationAxisPostfix })} />
+            <span className="flex gap-2">
+              <Narrow label="Text before values" placeholder="Before" value={filter.aggregationAxisPrefix} onChange={(aggregationAxisPrefix) => change({ aggregationAxisPrefix })} />
+              <Narrow label="Text after values" placeholder="After" value={filter.aggregationAxisPostfix} onChange={(aggregationAxisPostfix) => change({ aggregationAxisPostfix })} />
+            </span>
           </Setting>
           <Setting label="Decimal places">
             <NumberBox label="Decimals" optional min={0} max={10} placeholder="Auto" value={filter.decimalPlaces} onChange={(decimalPlaces) => change({ decimalPlaces })} />
@@ -335,7 +337,7 @@ function trendsTabs({ query, onChange, results, vizOptions, onVizOptions }: Edit
 
 function Narrow({ label, placeholder, value, onChange }: { label: string; placeholder: string; value: string | undefined; onChange: (value: string | undefined) => void }) {
   return (
-    <div className="w-24">
+    <div className="w-20">
       <Input aria-label={label} placeholder={placeholder} value={value ?? ''} onValueChange={(text) => onChange(text || undefined)} />
     </div>
   )

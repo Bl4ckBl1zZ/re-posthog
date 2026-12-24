@@ -63,6 +63,9 @@ test('all charts of trends', async ({ page, checkPage }) => {
     await page.getByRole('option').filter({ has: page.getByText(display, { exact: true }) }).click()
     await expect(page.getByRole('combobox', { name: 'Chart type' })).toContainText(display)
     await expect(page.getByRole('figure', { name: 'Visits per day' })).toBeVisible()
+    // The old drawing stays until the new results are there.
+    await page.waitForTimeout(800)
+    await expect(page.locator('main [aria-busy=true]')).toHaveCount(0)
     await checkPage(`trends-${display.toLowerCase().replace(/[^a-z]+/g, '-')}`)
   }
 })

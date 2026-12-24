@@ -75,7 +75,7 @@ test.describe('components', () => {
     await table.getByRole('button', { name: 'Count' }).click()
     await table.getByRole('button', { name: 'Count' }).click()
     await expect(table.getByRole('row').nth(1)).toContainText('5002')
-    await page.getByRole('region', { name: 'Many rows' }).evaluate((element) => element.scrollTo(0, element.scrollHeight))
+    await page.getByRole('group', { name: 'Many rows' }).evaluate((element) => element.scrollTo(0, element.scrollHeight))
     await expect(table.locator('tr[aria-rowindex="5001"]')).toBeVisible()
     await expect(table.locator('tr[aria-rowindex="5001"]')).toContainText('event 0')
   })

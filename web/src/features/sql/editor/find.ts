@@ -140,7 +140,9 @@ function panel(view: EditorView): Panel {
   const now = () => view.state.field(findField)
   const change = (search: Partial<Search>) => view.dispatch({ effects: setFind.of({ search: { ...now().search, ...search } }) })
   const button = (label: string, text: string, run: Command) => {
-    const element = make('button', { type: 'button', 'aria-label': label, title: label }, text)
+    const element = make('button', { type: 'button', title: label })
+    // What is drawn is a sign for the eyes, such as `ab`.
+    element.append(make('span', { 'aria-hidden': 'true' }, text), make('span', { class: 'sr-only' }, label))
     element.addEventListener('click', () => run(view))
     return element
   }

@@ -48,6 +48,7 @@ const countColumn = <Row extends Counted>(): Column<Row> => ({
   id: 'count',
   header: 'Count',
   align: 'right',
+  belowOnPhone: true,
   sortValue: (row) => row.recording_count,
   cell: (row) => <span title={`${unwatched(row)} not watched`}>{formatNumber(row.recording_count)}</span>,
 })

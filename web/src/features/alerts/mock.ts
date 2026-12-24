@@ -72,7 +72,7 @@ const weekly: Subscription = {
   resource_type: 'dashboard',
   insight: null,
   insight_short_id: null,
-  dashboard: 21,
+  dashboard: 2,
   resource_name: 'Marketing',
   dashboard_export_insights: [],
   title: 'Monday numbers',

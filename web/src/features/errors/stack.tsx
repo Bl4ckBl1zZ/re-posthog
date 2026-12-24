@@ -75,10 +75,10 @@ export function StackTrace({ exceptions }: { exceptions: readonly Exception[] })
         <section key={index} aria-label={exception.type} className="border-b border-line last:border-b-0">
           <div className="px-4 py-3">
             {index > 0 && <p className="text-xs text-muted">Caused by</p>}
-            <h3 className="font-semibold wrap-anywhere">
+            <h2 className="font-semibold wrap-anywhere">
               {exception.type}{' '}
               {exception.mechanism?.handled === false && <Badge tone="danger">Unhandled</Badge>}
-            </h3>
+            </h2>
             <p className="wrap-anywhere text-muted">{exception.value}</p>
           </div>
           <Frames frames={framesOf(exception)} showAll={showAll || !hasLibraries} contexts={contexts} />

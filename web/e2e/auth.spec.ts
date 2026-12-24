@@ -45,7 +45,7 @@ test('another project', async ({ page, checkPage }) => {
   await page.getByRole('button', { name: /Change project/ }).click()
   await page.getByRole('menuitem', { name: 'Web shop' }).click()
   await page.getByRole('menuitem', { name: 'New project' }).click()
-  await expect(heading(page, 'New project')).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'Create a project within Northwind' })).toBeVisible()
   await checkPage('new-project')
   await page.getByLabel('Name').fill('Docs')
   await page.getByRole('button', { name: 'Create project' }).click()

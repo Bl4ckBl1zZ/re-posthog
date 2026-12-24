@@ -20,6 +20,9 @@ export interface ListSearch {
   order?: string | undefined
   /** From 1. */
   page?: number | undefined
+  /** Of links from before, see below. */
+  mine?: undefined
+  tag?: undefined
 }
 
 const ORDERS = ['name', 'created_by', 'created_at', 'last_modified_at', 'last_viewed_at'].flatMap((column) => [column, `-${column}`])
@@ -36,6 +39,9 @@ const list = createRoute({
   path: 'insights',
   validateSearch: (search: Record<string, unknown>): ListSearch => ({
     tab: searchOneOf(search.tab, TABS) ?? (searchFlag(search.mine) ? 'yours' : undefined),
+    // Read here and above. They would stay in the address, and come back when the others go.
+    mine: undefined,
+    tag: undefined,
     search: searchText(search.search),
     type: searchOneOf(search.type, TYPES),
     favorited: searchFlag(search.favorited),

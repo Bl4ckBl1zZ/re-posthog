@@ -77,7 +77,7 @@ export function Frame({ chart, table, legend, notes = [], credit, empty = false,
               >
                 CSV
               </button>
-              <button type="button" aria-label="Download for Excel" onClick={() => saveTable('xlsx', title, table(), caution)}>
+              <button type="button" aria-label="Download as XLSX" onClick={() => saveTable('xlsx', title, table(), caution)}>
                 XLSX
               </button>
               <button type="button" aria-label="Download as PNG" onClick={exportPng}>

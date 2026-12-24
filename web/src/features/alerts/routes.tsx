@@ -19,6 +19,8 @@ export const SUBSCRIPTION_TABS = ['all', 'mine', 'dashboard', 'insight'] as cons
 export interface AlertsSearch {
   /** The one that is open. PostHog calls it `alert_id`, and so do links in its mails. */
   alert?: string | undefined
+  /** Read above. It would stay in the address, and open the alert again. */
+  alert_id?: undefined
   /** Only those of one insight or dashboard. */
   insight?: number | undefined
   dashboard?: number | undefined
@@ -36,6 +38,7 @@ const list = createRoute({
   path: 'alerts',
   validateSearch: (search: Record<string, unknown>): AlertsSearch => ({
     alert: searchText(search.alert) ?? searchText(search.alert_id),
+    alert_id: undefined,
     insight: searchNumber(search.insight),
     dashboard: searchNumber(search.dashboard),
     search: searchText(search.search),

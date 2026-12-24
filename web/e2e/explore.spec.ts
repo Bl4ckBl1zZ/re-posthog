@@ -32,7 +32,7 @@ test('chooses columns', async ({ page, checkPage }) => {
   await page.getByRole('button', { name: 'Configure columns' }).click()
   const dialog = page.getByRole('dialog', { name: 'Configure columns' })
   await dialog.getByRole('option', { name: 'amount' }).click()
-  await expect(dialog.getByRole('button', { name: 'Move amount' })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Move amount', exact: true })).toBeVisible()
   await checkPage('events-columns')
   await dialog.getByRole('button', { name: 'Save' }).click()
   await expect(page.getByRole('columnheader', { name: 'amount' })).toBeAttached()

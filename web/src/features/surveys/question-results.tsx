@@ -197,9 +197,9 @@ function Score({ nps }: { nps: NonNullable<QuestionStats['nps']> }) {
   const total = nps.promoters + nps.passives + nps.detractors
   return (
     <div className="flex flex-col gap-2">
-      <dl>
-        <dd className="text-4xl font-semibold tabular-nums">{nps.score}</dd>
+      <dl className="flex flex-col-reverse">
         <dt className="text-muted">Net promoter score: the share of promoters without the share of detractors</dt>
+        <dd className="text-4xl font-semibold tabular-nums">{nps.score}</dd>
       </dl>
       <StackedBar parts={GROUPS.map(({ key, label, class: color }) => ({ label, count: nps[key], color }))} total={total} />
     </div>
@@ -218,8 +218,10 @@ export function StackedBar({ parts, total }: { parts: { label: string; count: nu
       <dl className="flex flex-wrap gap-x-5 gap-y-1 text-xs">
         {parts.map(({ label, count, color }) => (
           <div key={label} className="flex items-center gap-1.5">
-            <span aria-hidden className={cx('size-2 rounded-full', color)} />
-            <dt className="text-muted">{label}</dt>
+            <dt className="flex items-center gap-1.5 text-muted">
+              <span aria-hidden className={cx('size-2 rounded-full', color)} />
+              {label}
+            </dt>
             <dd className="tabular-nums">
               {formatNumber(count)} ({share(count).toFixed(1)}%)
             </dd>

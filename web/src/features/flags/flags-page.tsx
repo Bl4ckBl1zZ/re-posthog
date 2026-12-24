@@ -238,7 +238,7 @@ function Overview() {
   }
 
   // Those that nobody gets step back.
-  const cellStyle = (flag: FeatureFlag) => (flag.active ? undefined : { opacity: 0.6 })
+  const cellStyle = (flag: FeatureFlag) => (flag.active ? undefined : { color: 'var(--color-muted)' })
   const columns: Column<FeatureFlag>[] = [
     {
       id: 'key',

@@ -51,7 +51,7 @@ export function KindCards({ dashboard, onGo }: { dashboard?: number | undefined;
       {SECTIONS.map(({ title, text, cards }) => (
         <section key={title} aria-label={title} className="flex flex-col gap-2.5">
           <div>
-            <h3 className="truncate font-semibold">{title}</h3>
+            <h2 className="truncate font-semibold">{title}</h2>
             <p className="truncate text-xs text-muted">{text}</p>
           </div>
           <div className="grid grid-cols-3 gap-2">

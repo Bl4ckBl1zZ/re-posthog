@@ -141,11 +141,13 @@ test('keys of the project', async ({ page, checkPage, world }) => {
   setLevel(world, 1)
   await page.reload()
   await expect(heading(page, 'Settings - Project secret API keys')).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Create project secret API key' })).toBeDisabled()
+  await expect(page.getByText('Only administrators can see and make project secret API keys.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Create project secret API key' })).toHaveCount(0)
 })
 
 test('organisation', async ({ page, checkPage }) => {
   await page.goto(settings('organization'))
+  await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Northwind')
   await checkPage('settings-organization')
   await page.getByLabel('Name', { exact: true }).fill('Northwind Ltd')
   await page.getByRole('button', { name: 'Save changes' }).click()
@@ -278,7 +280,7 @@ test('activity logs', async ({ page, checkPage }) => {
   await expect(list.getByText('project settings Production')).toBeVisible()
   await checkPage('settings-activity')
   await page.getByRole('button', { name: 'Expand activity details' }).nth(1).click()
-  await expect(page.getByRole('region', { name: 'Old and new value' }).first()).toBeVisible()
+  await expect(page.getByRole('group', { name: 'Old and new value' }).first()).toBeVisible()
   await page.getByRole('button', { name: 'More filters' }).click()
   await checkPage('settings-activity-open')
   await page.getByRole('searchbox', { name: 'Field' }).fill('active')
@@ -316,6 +318,8 @@ test('parts of the filter are dragged', async ({ page, world }) => {
     },
   }
   await page.goto('/project/1/data-management/event-filtering')
+  // A small window scrolls while something is dragged, and the mouse is then above another part.
+  await page.setViewportSize({ width: page.viewportSize()?.width ?? 1440, height: 1600 })
   const group = page.getByRole('group', { name: 'Group 3' })
   await page.getByRole('button', { name: 'Move part 1' }).dragTo(group.getByRole('button', { name: 'Add condition' }))
   await expect(page.getByRole('group', { name: 'Group 2' }).getByLabel('Value')).toHaveCount(2)

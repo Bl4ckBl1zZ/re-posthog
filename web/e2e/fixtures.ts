@@ -162,19 +162,20 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
       await page.evaluate(() => document.fonts.ready)
       await settle(page)
       await page.screenshot({ path: `e2e/screenshots/${name}-${project.name}.png`, animations: 'disabled' })
+      // Soft, so that one run tells about all pages of a test.
       const { violations } = await new AxeBuilder({ page }).analyze()
       const found = violations.flatMap(({ id, help, nodes }) =>
         nodes
           // Menus are drawn at the end of the page and are no landmark. Focus moves into them.
           .filter(({ html }) => !(id === 'region' && html.includes('role="menu"')))
-          .map((node) => `${id}: ${help} at ${node.target.join(' ')}\n${node.failureSummary ?? ''}`),
+          .map((node) => `${id}: ${help} at ${node.target.join(' ')}\n${node.html.slice(0, 300)}\n${node.failureSummary ?? ''}`),
       )
-      expect(found, `accessibility of ${name}`).toEqual([])
+      expect.soft(found, `accessibility of ${name}`).toEqual([])
       const overflow = await page.evaluate(() => {
         const { scrollWidth, clientWidth } = document.documentElement
         return scrollWidth - clientWidth
       })
-      expect(overflow, `${name} scrolls sideways`).toBeLessThanOrEqual(0)
+      expect.soft(overflow, `${name} scrolls sideways`).toBeLessThanOrEqual(0)
     })
   },
 })

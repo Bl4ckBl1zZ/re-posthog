@@ -33,9 +33,11 @@ const TITLES: Record<OnboardingStep, string> = {
 /** The way through a new project: products, SDK, their settings, colleagues. Each step can be skipped. */
 export function OnboardingPage() {
   const { team, isProjectAdmin } = useCurrentProject()
+  const { step = 'products' } = route.useSearch()
   const environment = useQuery(environmentQuery(team.id))
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col px-4 py-8">
+      <title>{`${TITLES[step]} · Analytics`}</title>
       {environment.error ? (
         <ErrorState error={environment.error} onRetry={() => void environment.refetch()} />
       ) : !environment.data ? (
