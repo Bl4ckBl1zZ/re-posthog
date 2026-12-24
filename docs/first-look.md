@@ -1,6 +1,7 @@
 # Try a backup and a restore on the new server
 
-**Not tried yet as written: that follows with the final build. Please wait for it.**
+**Tried on 2026-12-24 with `6515b2ad`:** all commands of this page, on an x86 server, with the containers started as Dokploy
+does it. **Not tried:** on ARM, and the clicks in Dokploy, such as deleting the service.
 
 Optional, about 10 minutes. It shows on your own server, with its own processor, that a backup of this app brings
 everything back. You make 100 events, back them up, make 100 more, and restore: then there must be 100 again.
