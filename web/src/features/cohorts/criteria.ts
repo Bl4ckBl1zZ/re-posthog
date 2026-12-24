@@ -73,17 +73,18 @@ export interface Groups {
 }
 export interface Filters {
   properties?: unknown
+  /** Leaves out who the filters for internal and test users name. Only those about persons count. */
   filterTestAccounts?: boolean
 }
 
 export const BEHAVIOURS: Record<Behaviour, { is: string; not: string }> = {
-  performed_event: { is: 'did', not: 'did not do' },
-  performed_event_multiple: { is: 'did, a number of times', not: 'did not do that many times' },
-  performed_event_first_time: { is: 'did for the first time', not: 'did not do for the first time' },
-  performed_event_sequence: { is: 'did, and then something else', not: 'did not do in this order' },
-  performed_event_regularly: { is: 'did regularly', not: 'did not do regularly' },
-  stopped_performing_event: { is: 'stopped doing', not: 'did not stop doing' },
-  restarted_performing_event: { is: 'started again to do', not: 'did not start again to do' },
+  performed_event: { is: 'Completed event', not: 'Did not complete event' },
+  performed_event_multiple: { is: 'Completed an event multiple times', not: 'Did not complete an event multiple times' },
+  performed_event_first_time: { is: 'Completed an event for the first time', not: 'Did not complete an event for the first time' },
+  performed_event_sequence: { is: 'Completed a sequence of events', not: 'Did not complete a sequence of events' },
+  performed_event_regularly: { is: 'Completed an event regularly', not: 'Did not complete an event regularly' },
+  stopped_performing_event: { is: 'Stopped doing an event', not: 'Did not stop doing an event' },
+  restarted_performing_event: { is: 'Started doing an event again', not: 'Did not start doing an event again' },
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
