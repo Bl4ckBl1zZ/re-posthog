@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { Copy, ExternalLink, RefreshCw, Settings2 } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
@@ -13,7 +14,7 @@ import { formatDateTime, formatRelative, plural } from '@/lib/format'
 import { fromLocalInput, toLocalInput } from '@/lib/zoned'
 
 import { useAnswers } from './answers'
-import { type Experiment, exposureSpec, resultSpec, shippedVariant } from './api'
+import { type Experiment, exposureSpec, healthQuery, resultSpec, shippedVariant } from './api'
 import { useChange } from './experiment-actions'
 import { isOld } from './metric'
 import { placedMetrics } from './metric-lists'
@@ -209,6 +210,10 @@ function Refresh({ experiment }: { experiment: Experiment }) {
     ...metrics.flatMap(({ metric }) => (isOld(metric) ? [] : [resultSpec(experiment, metric)])),
   ]
   const { running, refreshed, refresh } = useAnswers(specs)
+  const { team } = useCurrentProject()
+  const client = useQueryClient()
+  // The warnings above are about the same events.
+  const refreshAll = () => Promise.all([refresh(), client.invalidateQueries({ queryKey: healthQuery(team.id, experiment).queryKey })])
   const isBusy = running > 0
   return (
     <Button
@@ -216,7 +221,7 @@ function Refresh({ experiment }: { experiment: Experiment }) {
       variant="ghost"
       disabled={isBusy}
       icon={<RefreshCw size={14} aria-hidden className={isBusy ? 'animate-spin motion-reduce:animate-none' : undefined} />}
-      onClick={() => void refresh().catch((error: unknown) => toast.error('Not all results were refreshed', error instanceof Error ? error.message : undefined))}
+      onClick={() => void refreshAll().catch((error: unknown) => toast.error('Not all results were refreshed', error instanceof Error ? error.message : undefined))}
     >
       {isBusy ? (
         `Loading ${specs.length - running} of ${specs.length} results…`

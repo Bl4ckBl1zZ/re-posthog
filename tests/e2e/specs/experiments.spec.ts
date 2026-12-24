@@ -105,6 +105,8 @@ test("an experiment from the draft to the variant for everybody", async ({ page,
     await expect(row).toContainText(share(variant));
   }
   await expect(results.getByText("Better")).toBeVisible();
+  // The event has arrived by now, and the page must not say otherwise.
+  await expect(page.getByText("Metrics use events that never arrived")).toHaveCount(0);
   const table = page.getByRole("table", { name: "Primary metrics", exact: true });
   await expect(table.getByRole("row", { name: /test/ })).toContainText(share("test"));
   await page.getByRole("button", { name: /^Exposures/ }).click();

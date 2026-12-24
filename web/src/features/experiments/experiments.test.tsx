@@ -400,3 +400,13 @@ test('says that a metric was converted, until it counts something else', async (
   const saved = sent(world, 'PATCH', `${API}1/`) as { metrics: Metric[] }[]
   expect(saved.map(({ metrics }) => 'converted_from' in (metrics[0] ?? {}))).toEqual([true, false])
 })
+
+test('a refresh takes away warnings that are over', async () => {
+  const { user, world } = renderApp(`${LIST}/1`, (world) => {
+    experiments(world).findings.push({ code: 'metric_event_not_ingested', severity: 'warning', title: 'Metrics use events that never arrived', detail: 'None yet.' })
+  })
+  expect(await screen.findByText('Metrics use events that never arrived')).toBeTruthy()
+  experiments(world).findings.length = 0
+  await user.click(await screen.findByRole('button', { name: /^Refreshed/ }))
+  await vi.waitFor(() => expect(screen.queryByText('Metrics use events that never arrived')).toBeNull())
+})
