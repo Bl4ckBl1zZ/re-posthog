@@ -1174,7 +1174,12 @@ async fn an_export_ends_and_its_backfills_can_be_followed_and_stopped() {
         );
     }
     world.call(&who, "DELETE", &path, json!({})).await;
+    // What comes up while it is deleted waits, or it could never be done after that.
+    let stop = CancellationToken::new();
+    let job = export::Run.run(&world.context, json!({"run": own[0]["id"]}), stop);
+    job.await.unwrap();
     let back = world.ok("POST", &format!("{path}/restore"), json!({})).await;
+    assert_eq!(runs("status=running").await.len(), 0);
     assert_eq!((&back["enabled"], &back["needs_key"]), (&json!(true), &json!(false)));
     assert_eq!(back["ends_at"], json!(hour(11)));
 }

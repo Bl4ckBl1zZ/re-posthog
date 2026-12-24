@@ -721,6 +721,7 @@ async fn restore(
     if restored.rows_affected() == 0 {
         return Err(ApiError::NotFound);
     }
+    export::resume(&context, &mut transaction, id).await?;
     log(
         &mut transaction,
         &access,

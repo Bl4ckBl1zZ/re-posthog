@@ -15,9 +15,9 @@ use app_core::ids::TeamId;
 use app_core::jobs::{JobError, JobHandler, NewJob};
 use app_core::network::{Client, PRIVATE, Redirects, is_refused};
 use app_core::secrets::Secrets;
+use app_query::engine;
 use app_query::filters::Scope;
 use app_query::hogql::{self, ParamValue, Params};
-use app_query::engine;
 use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::{DateTime, Datelike as _, Days, NaiveDate, NaiveTime, TimeZone as _, Utc};
@@ -430,6 +430,23 @@ pub async fn add_run(
     Ok(id)
 }
 
+/// Puts the runs of an export that was deleted for some time into the queue again.
+pub async fn resume(
+    context: &Context,
+    db: &mut sqlx::PgConnection,
+    export: Uuid,
+) -> Result<(), ApiError> {
+    let sql = "SELECT id FROM batch_export_runs WHERE export_id = $1 AND status = 'waiting'";
+    let ids: Vec<i64> = sqlx::query_scalar(sql)
+        .bind(export)
+        .fetch_all(&mut *db)
+        .await?;
+    for id in ids {
+        context.jobs.enqueue_in(&mut *db, run_job(id)).await?;
+    }
+    Ok(())
+}
+
 pub struct Run;
 
 #[async_trait]
@@ -475,6 +492,15 @@ async fn run(context: &Context, id: i64, stop: &CancellationToken) -> Result<(),
         .await
         .map_err(retry)?;
     let Some(export) = export else {
+        // It was deleted. Whoever restores it puts what waits into the queue again.
+        sqlx::query(
+            "UPDATE batch_export_runs SET status = 'waiting', attempts = attempts - 1
+             WHERE id = $1 AND status = 'running'",
+        )
+        .bind(id)
+        .execute(postgres)
+        .await
+        .map_err(retry)?;
         return Ok(());
     };
     let own = stop.child_token();
