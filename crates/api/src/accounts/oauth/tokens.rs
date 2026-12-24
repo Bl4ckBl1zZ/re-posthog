@@ -265,7 +265,11 @@ pub async fn revoke(
     let input: OneToken = read(request).await?;
     let hash = key_hash(&input.token);
     // The database cannot take it, and no app has such an id.
-    if input.client_id.as_deref().is_some_and(|id| id.contains('\0')) {
+    if input
+        .client_id
+        .as_deref()
+        .is_some_and(|id| id.contains('\0'))
+    {
         return Ok(StatusCode::OK);
     }
     for query in [
