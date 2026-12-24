@@ -1,6 +1,9 @@
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useState } from 'react'
 import { expect, test, vi } from 'vitest'
+
+import { watchSight } from '@/testing/in-sight'
 
 import { type Column, DataTable } from './table'
 
@@ -108,4 +111,142 @@ test('on a phone nothing goes below a box to tick, which is too narrow', () => {
   expect(cells.map(({ style }) => style.gridColumn)).toEqual(['1', '2', '2', '3'])
   expect(screen.getByRole('table').style.gridTemplateColumns).toBe('auto minmax(0, 1fr) auto')
   media.mockRestore()
+})
+
+function Picking({ onChange }: { onChange: (selected: string[]) => void }) {
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  return (
+    <DataTable
+      label="Things"
+      columns={columns}
+      rows={rows}
+      rowKey={(row) => row.id}
+      defaultSort={{ column: 'name', descending: false }}
+      selection={{
+        selected,
+        onChange: (next) => {
+          setSelected(next)
+          onChange([...next].toSorted())
+        },
+      }}
+    />
+  )
+}
+
+test('ticks all rows, one row, and with Shift all between two, in the order that is shown', async () => {
+  const onChange = vi.fn()
+  const user = userEvent.setup()
+  render(<Picking onChange={onChange} />)
+  await user.click(screen.getByRole('checkbox', { name: 'Select all rows' }))
+  expect(onChange).toHaveBeenLastCalledWith(['1', '2', '3'])
+  await user.click(screen.getByRole('checkbox', { name: 'Deselect all rows' }))
+  expect(onChange).toHaveBeenLastCalledWith([])
+
+  // Shown as 3, 2, 1.
+  const boxes = screen.getAllByRole('checkbox', { name: 'Select this row' })
+  await user.click(boxes[1] as HTMLElement)
+  expect(onChange).toHaveBeenLastCalledWith(['2'])
+  expect(screen.getByRole('checkbox', { name: 'Select all rows' }).getAttribute('aria-checked')).toBe('mixed')
+  await user.click(boxes[1] as HTMLElement)
+  await user.click(boxes[0] as HTMLElement)
+  await user.keyboard('{Shift>}')
+  await user.click(boxes[2] as HTMLElement)
+  await user.keyboard('{/Shift}')
+  expect(onChange).toHaveBeenLastCalledWith(['1', '2', '3'])
+})
+
+test('a click on a row is one, but not on what can be pressed in it', async () => {
+  const [onRowClick, onEdit] = [vi.fn(), vi.fn()]
+  const user = userEvent.setup()
+  const edit = { id: 'edit', header: 'Edit', cell: () => <button onClick={onEdit}>Edit</button> }
+  render(<DataTable label="Things" columns={[...columns, edit]} rows={rows} rowKey={(row) => row.id} onRowClick={onRowClick} />)
+  await user.click(screen.getAllByRole('button', { name: 'Edit' })[0] as HTMLElement)
+  expect(onEdit).toHaveBeenCalledOnce()
+  expect(onRowClick).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('cell', { name: 'Item 9' }))
+  expect(onRowClick).toHaveBeenLastCalledWith(rows[1])
+  ;(screen.getAllByRole('row')[3] as HTMLElement).focus()
+  await user.keyboard('{Enter}')
+  expect(onRowClick).toHaveBeenLastCalledWith(rows[2])
+})
+
+test('a row opens to show more, if it has more', async () => {
+  const user = userEvent.setup()
+  render(<DataTable label="Things" columns={columns} rows={rows} rowKey={(row) => row.id} expand={(row) => (row.size === null ? null : <p>More about {row.name}</p>)} />)
+  const arrows = screen.getAllByRole('button', { name: 'Show details' })
+  expect(arrows).toHaveLength(2)
+  await user.click(arrows[0] as HTMLElement)
+  expect(screen.getByText('More about item 10')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Hide details' }))
+  expect(screen.queryByText('More about item 10')).toBeNull()
+})
+
+test('the menu of a row has what can be done with it, and says why something cannot', async () => {
+  const [onCopy, onRowClick] = [vi.fn(), vi.fn()]
+  const user = userEvent.setup()
+  render(
+    <DataTable
+      label="Things"
+      columns={columns}
+      rows={rows}
+      rowKey={(row) => row.id}
+      onRowClick={onRowClick}
+      rowMenu={(row) =>
+        row.size === null ? [] : [{ label: 'Copy', onSelect: () => onCopy(row.id) }, false, { label: 'Delete', danger: true, separator: true, disabledReason: 'It is in use' }]
+      }
+    />,
+  )
+  const menus = screen.getAllByRole('button', { name: 'More' })
+  expect(menus).toHaveLength(2)
+  await user.click(menus[1] as HTMLElement)
+  expect((await screen.findByRole('menuitem', { name: /Delete.*It is in use/ })).getAttribute('aria-disabled')).toBe('true')
+  await user.click(screen.getByRole('menuitem', { name: 'Copy' }))
+  expect(onCopy).toHaveBeenCalledWith(3)
+  expect(onRowClick).not.toHaveBeenCalled()
+})
+
+test('columns are chosen, ordered, and stay so', async () => {
+  const user = userEvent.setup()
+  const headers = () => screen.getAllByRole('columnheader').map((header) => header.textContent)
+  const table = <DataTable label="Things" columns={columns} rows={rows} rowKey={(row) => row.id} columnChoice={{ key: 'things', defaults: ['name', 'size'] }} />
+  const { unmount } = render(table)
+  expect(headers()).toEqual(['Name', 'Size'])
+  await user.click(screen.getByRole('button', { name: 'Configure columns' }))
+  await user.click(await screen.findByRole('button', { name: 'Show Other' }))
+  await user.click(screen.getByRole('button', { name: 'Hide Name' }))
+  screen.getByRole('button', { name: 'Move Other' }).focus()
+  await user.keyboard('{ArrowUp}')
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(headers()).toEqual(['Other', 'Size']))
+  unmount()
+
+  render(table)
+  expect(headers()).toEqual(['Other', 'Size'])
+  await user.click(screen.getByRole('button', { name: 'Configure columns' }))
+  await user.click(await screen.findByRole('button', { name: 'Reset to defaults' }))
+  await waitFor(() => expect(headers()).toEqual(['Name', 'Size']))
+})
+
+test('the next page loads when the end is in sight, but not over and over after a failure', () => {
+  const sight = watchSight()
+  const load = vi.fn()
+  const show = (more: { isLoading?: boolean; error?: Error }) => (
+    <DataTable label="Things" columns={columns} rows={rows} rowKey={(row) => row.id} autoLoad more={{ hasMore: true, isLoading: false, error: null, load, ...more }} />
+  )
+  const { rerender } = render(show({}))
+  sight.reach()
+  expect(load).toHaveBeenCalledOnce()
+  rerender(show({ isLoading: true }))
+  sight.reach()
+  rerender(show({ error: new Error('Broken') }))
+  sight.reach()
+  expect(load).toHaveBeenCalledOnce()
+  expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
+})
+
+test('the third click on a header gives the order back that the list had', async () => {
+  const user = userEvent.setup()
+  render(<DataTable label="Things" columns={columns} rows={rows} rowKey={(row) => row.id} />)
+  for (let click = 0; click < 3; click += 1) await user.click(screen.getByRole('button', { name: 'Name' }))
+  expect(names()).toEqual(['item 10', 'Item 9', 'item 1'])
 })
