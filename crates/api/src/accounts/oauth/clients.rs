@@ -26,6 +26,11 @@ const PREFIX: &str = "app_";
 const MAX_URIS: usize = 10;
 const MAX_URI: usize = 2000;
 const MAX_NAME: usize = 100;
+/// Of all addresses of one client that registers.
+const MAX_ALL_URIS: usize = 4000;
+/// Clients that registered and that nobody has connected yet. Strangers can make them, from as
+/// many addresses as they have. Whoever loses theirs registers again.
+const MAX_WAITING: i64 = 5000;
 /// Of a document, which is about half of one kB.
 const MAX_DOCUMENT: usize = 16 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -303,6 +308,9 @@ pub async fn register(
     if input.redirect_uris.is_empty() || input.redirect_uris.len() > MAX_URIS {
         return Err(wrong("Give 1 to 10 redirect_uris."));
     }
+    if input.redirect_uris.iter().map(String::len).sum::<usize>() > MAX_ALL_URIS {
+        return Err(wrong("The redirect_uris are too long."));
+    }
     let uris = input.redirect_uris.iter().map(|uri| redirect(uri));
     let uris: Result<Vec<_>, _> = uris.map(|url| url.map(String::from)).collect();
     let uris = uris.map_err(wrong)?;
@@ -320,6 +328,15 @@ pub async fn register(
     .bind(&name)
     .bind(&uri)
     .bind(uris)
+    .execute(&accounts.pool)
+    .await?;
+    // `used_at` twice: someone may connect one at this moment.
+    sqlx::query(
+        "DELETE FROM oauth_clients WHERE used_at IS NULL AND id IN (
+             SELECT id FROM oauth_clients WHERE used_at IS NULL AND NOT is_document
+             ORDER BY created_at DESC OFFSET $1)",
+    )
+    .bind(MAX_WAITING)
     .execute(&accounts.pool)
     .await?;
     let mut body = json!({

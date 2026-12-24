@@ -446,6 +446,52 @@ async fn sends_nothing_to_addresses_it_does_not_know() {
     }
 }
 
+/// Strangers can register as often as they have addresses, and must not fill the disk.
+#[tokio::test]
+async fn only_so_many_wait_for_someone() {
+    let server = Server::new(false).await;
+    let mark = Uuid::new_v4().simple().to_string();
+    // Older than those of all other tests, which share the database. The oldest is in use.
+    sqlx::query(
+        "INSERT INTO oauth_clients (id, name, redirect_uris, is_document, created_at, used_at)
+         SELECT 'app_' || $1 || n, 'x', '{https://app.example/}', false,
+             timestamptz '2000-01-01' + make_interval(secs => n),
+             CASE WHEN n = 0 THEN timestamptz '2000-01-02' END
+         FROM generate_series(0, 5010) n",
+    )
+    .bind(&mark)
+    .execute(&server.pool)
+    .await
+    .unwrap();
+    let new = register(&server, &[BACK]).await;
+    let has = async |id: String| -> bool {
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM oauth_clients WHERE id = $1)")
+            .bind(id)
+            .fetch_one(&server.pool)
+            .await
+            .unwrap()
+    };
+    assert!(has(new).await);
+    assert!(has(format!("app_{mark}0")).await);
+    assert!(!has(format!("app_{mark}1")).await);
+    let left = "SELECT count(*) FROM oauth_clients WHERE used_at IS NULL AND NOT is_document";
+    let left: i64 = sqlx::query_scalar(left)
+        .fetch_one(&server.pool)
+        .await
+        .unwrap();
+    // Other tests may be registering.
+    assert!(left <= 5100, "{left}");
+    sqlx::query("DELETE FROM oauth_clients WHERE starts_with(id, 'app_' || $1)")
+        .bind(&mark)
+        .execute(&server.pool)
+        .await
+        .unwrap();
+    let long = format!("https://app.example/{}", "a".repeat(1500));
+    let body = json!({"redirect_uris": [long, long, long]});
+    let reply = server.post(&As::Nobody, "/oauth/register", body).await;
+    assert_eq!(reply.expect(400).body["error"], "invalid_redirect_uri");
+}
+
 #[tokio::test]
 async fn only_the_page_of_this_server_connects() {
     let server = Server::new(false).await;

@@ -14,6 +14,9 @@ CREATE TABLE oauth_clients (
     -- When somebody last allowed it something.
     used_at timestamptz
 );
+-- Anybody can register, so only the newest of those that nobody has connected are kept.
+CREATE INDEX oauth_clients_waiting ON oauth_clients (created_at)
+    WHERE used_at IS NULL AND NOT is_document;
 
 -- What a person allowed an app. Deleting it ends all of its tokens.
 CREATE TABLE oauth_grants (
