@@ -87,7 +87,7 @@ const withOwn = (options: readonly { value: string; label: string }[], value: st
 /** Step 2: when it fires, with a trial on what has happened. */
 export function TriggerFields({ draft, onChange }: FieldsProps) {
   const { team } = useCurrentProject()
-  const [hasMore, setMore] = useState(draft.periods !== '1' || draft.cooldown !== '0' || draft.quietFrom !== '' || draft.skipWeekend)
+  const [hasMore, setMore] = useState(draft.periods !== '1' || draft.cooldown !== '0' || !draft.tellEnd || draft.quietFrom !== '' || draft.skipWeekend)
   const problem = problemOf(draft)
   return (
     <div className="flex flex-col gap-4">
@@ -112,11 +112,11 @@ export function TriggerFields({ draft, onChange }: FieldsProps) {
       {problem && <Banner tone="warning">{problem}</Banner>}
       <Switch
         label="Advanced"
-        hint="Several bad checks before it fires, a pause between messages, and quiet hours."
+        hint="Several bad checks before it fires, a pause between messages, a message at the end, and quiet hours."
         checked={hasMore}
         onChange={(on) => {
           setMore(on)
-          if (!on) onChange({ datapoints: '1', periods: '1', cooldown: '0', quietFrom: '', quietTo: '', skipWeekend: false })
+          if (!on) onChange({ datapoints: '1', periods: '1', cooldown: '0', tellEnd: true, quietFrom: '', quietTo: '', skipWeekend: false })
         }}
       />
       {hasMore && (
@@ -137,6 +137,14 @@ export function TriggerFields({ draft, onChange }: FieldsProps) {
           </Field>
           <div className="self-end pb-1">
             <Switch label="Not on weekends" checked={draft.skipWeekend} onChange={(skipWeekend) => onChange({ skipWeekend })} />
+          </div>
+          <div className="sm:col-span-2">
+            <Switch
+              label="Tell me when it is over"
+              hint="Without it, a message comes only when the alert fires."
+              checked={draft.tellEnd}
+              onChange={(tellEnd) => onChange({ tellEnd })}
+            />
           </div>
           <TextField
             label="Quiet from"

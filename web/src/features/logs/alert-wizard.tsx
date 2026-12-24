@@ -122,6 +122,7 @@ function Review({ draft, destinations }: { draft: Draft; destinations: NewDestin
     ['Fires when', describeTrigger(trigger)],
     ['Checked', trigger.everyMinutes < 15 ? 'Every 2 minutes' : 'Every 15 minutes'],
     ...(draft.cooldown === '0' ? [] : ([['Pause between messages', `${draft.cooldown} minutes`]] as [string, string][])),
+    ['Message when it is over', draft.tellEnd ? 'Yes' : 'No'],
     ...(draft.quietFrom && draft.quietTo ? ([['Quiet hours', `${draft.quietFrom} to ${draft.quietTo}`]] as [string, string][]) : []),
     ['E-mail to', draft.people.length === 0 ? 'Nobody' : plural(draft.people.length, 'person', 'people')],
     ['Chats and webhooks', destinations.map(({ type }) => labelOfDestination(type)).join(', ') || 'None'],

@@ -35,6 +35,8 @@ export interface Draft {
   datapoints: string
   periods: string
   cooldown: string
+  /** One more message when it is over. */
+  tellEnd: boolean
   quietFrom: string
   quietTo: string
   /** UUIDs. */
@@ -73,6 +75,8 @@ export function toDraft(alert: Alert | null, filter: Partial<LogsFilter>, me: st
     datapoints: text(trigger?.datapoints, '1'),
     periods: text(trigger?.periods, '1'),
     cooldown: text(alert?.config?.cooldown_minutes, '0'),
+    // On for a new one, as in PostHog. One that was saved without it sends no such message.
+    tellEnd: alert === null || alert.config?.notify_on_end === true,
     quietFrom: quiet?.start.slice(0, 5) ?? '',
     quietTo: quiet?.end.slice(0, 5) ?? '',
     people: alert ? alert.subscribed_users.map(({ uuid }) => uuid) : [me],
@@ -130,7 +134,14 @@ export function toInput(draft: Draft, insight: number, old: Alert | null): Alert
     subscribed_users: draft.people,
     condition: { type: 'absolute_value' },
     threshold: { configuration: { type: 'absolute', bounds } },
-    config: { ...old?.config, type: 'HogQLAlertConfig', once: true, cooldown_minutes: Number(draft.cooldown) || 0, logs },
+    config: {
+      ...old?.config,
+      type: 'HogQLAlertConfig',
+      once: true,
+      cooldown_minutes: Number(draft.cooldown) || 0,
+      notify_on_end: draft.tellEnd,
+      logs,
+    },
     detector_config: null,
     calculation_interval: isOften(trigger.windowMinutes) ? 'real_time' : 'every_15_minutes',
     schedule_start_time: null,

@@ -34,7 +34,7 @@ Branch `ux/logs`. **Nothing here was compiled, type-checked or tested**, neither
 | 26 | Nothing found | done | Longer time, link to the drop rules |
 | 27 | Tabs in the details | done | Details, Raw, Related errors with number (within 12 hours) |
 | 28 | Link to one log | done | Found by its id and time, wherever the list is |
-| 29 | Alerts on logs | partly | List, four steps, trial, a button that takes the filters of the viewer, "x of y", pause, quiet hours, snooze, page with form and history. No message when an alert ends: `crates/alerts` has none |
+| 29 | Alerts on logs | done | List, four steps, trial, a button that takes the filters of the viewer, "x of y", pause, message when it is over (on by default, as in PostHog), quiet hours, snooze, page with form and history. Not for each service by itself |
 | 30 | SQL inside Logs | done | Tab with an editor; "Open the SQL editor" for the rest |
 | 31 | Drop rules | done | Page for each, volume preview, order by dragging or arrow keys, number of the last 24 hours |
 | 32 | Metrics from logs | not | A product of its own (known) |
@@ -58,7 +58,7 @@ Branch `ux/logs`. **Nothing here was compiled, type-checked or tested**, neither
 | 50 | Find by name | done | Name of a span or id of a trace |
 | 51 | Only with errors | done | Button stays (better here), and a filter on the status |
 
-46 done, 4 partly (29, 36, 37, 44), 1 not (32).
+47 done, 3 partly (36, 37, 44), 1 not (32).
 
 ## Pages compared, and what still differs
 
@@ -72,8 +72,8 @@ Branch `ux/logs`. **Nothing here was compiled, type-checked or tested**, neither
 
 ## Wanted from others
 
-- `web` (alerts): a message when an alert ends, such as `"tell_when_resolved": true` in the settings of an alert, with a switch in `alert-fields.tsx`. The page `/alerts` should
-  link alerts with `config.logs` to `/project/$teamId/logs/alerts/$alertId`: changing the limits there leaves the form on our page behind.
+- `web` (alerts): nothing is left. The message at the end (`config.notify_on_end`) and the links from `/alerts` to our page are in `ux/web` (`be0f2cd3`), which must be merged for the
+  switch to have an effect.
 - `people`: tab "Logs" on the page of a person: `<EmbeddedLogs search={{ from: '-7d' }} scope={{ personId: distinctId }} />` from `@/features/logs/logs-viewer`, loaded lazily, in a
   `flex` column with a height.
 - `replay`: "View traces" in the menu of the player: `/project/$teamId/traces?session=<id>&from=<start>&to=<end>`.
@@ -90,12 +90,12 @@ All in `crates/logs`; `openapi.json` and `schema.d.ts` were not touched, `api.ts
 - `logs/patterns`: `compareDateRange`; answers have `trend`, `baseline_count` and `baseline_total_count`.
 - `logs/alert_query`: `periods`, `everyMinutes`, `operator`, `threshold`.
 - Drop rules have `dropped_24h`. Migration `0071_logs_rule_drops.sql` adds the table for it.
-- Alerts keep the form in `config.logs = {filter, trigger}`; the server of alerts needs no change.
+- Alerts keep the form in `config.logs = {filter, trigger}`, and `config.notify_on_end` of lane `web`. An alert saved without it shows the switch off, as it sends no such message. The server of alerts needs no change.
 
 ## Rows of `docs/differences.md`
 
 - Goes: traces have no saved views on their page.
-- Changes: patterns can be compared; alerts on logs can ask for "x of y checks" (there is still no message at the end, and none for each service by itself).
+- Changes: patterns can be compared; alerts on logs can ask for "x of y checks" and send a message at the end (still none for each service by itself).
 - New: an alert on logs makes an insight, which is deleted with it. A row of compared operations opens the operation.
 - `docs/logs.md` should say that sampling rules are now "Drop rules" below Configuration.
 

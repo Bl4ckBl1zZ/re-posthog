@@ -1,5 +1,7 @@
 import { expect, test } from 'vitest'
 
+import type { Alert } from '@/features/alerts/api'
+
 import type { Operation, SamplingRule, Span } from './api'
 import { moved, valueOf } from './columns'
 import { describeRule, NEW_RULE, ruleProblem, toRule, toRuleDraft } from './drop-rules'
@@ -118,6 +120,13 @@ test('an alert counts logs, or bad checks if there are several', () => {
   expect(problemOf({ ...draft, periods: '2', datapoints: '3' })).not.toBeNull()
   expect(problemOf({ ...draft, threshold: '' })).not.toBeNull()
   expect(toInput(draft, 1, null).calculation_interval).toBe('real_time')
+  // A new one also tells when it is over, unless somebody turns that off.
+  const saved = (tellEnd: boolean) => ({ ...toInput({ ...draft, tellEnd }, 1, null), subscribed_users: [] }) as unknown as Alert
+  expect(toInput(draft, 1, null).config).toMatchObject({ once: true, notify_on_end: true })
+  expect([true, false].map((tellEnd) => toDraft(saved(tellEnd), {}, 'me').tellEnd)).toEqual([true, false])
+  const old = saved(true)
+  delete old.config?.notify_on_end
+  expect(toDraft(old, {}, 'me').tellEnd).toBe(false)
   expect(describeTrigger({ operator: 'below', threshold: 5, windowMinutes: 60, datapoints: 2, periods: 3, everyMinutes: 15 })).toBe(
     'Fewer than 5 logs in 1 hour, in 2 of 3 checks',
   )
