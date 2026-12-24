@@ -5,21 +5,26 @@ import { type Data, expect, test } from "../fixtures.ts";
 
 async function newPrompt(page: Page, data: Data, name: string, text: string) {
   await page.goto(`/project/${data.team.id}/ai/prompts`);
-  await page.getByRole("button", { name: "New prompt" }).click();
-  const dialog = page.getByRole("dialog", { name: "New prompt" });
-  await dialog.getByLabel("Name", { exact: true }).fill(name);
-  await dialog.getByLabel("Prompt", { exact: true }).fill(text);
-  await dialog.getByRole("button", { name: "Create prompt" }).click();
+  await page.getByRole("link", { name: "New prompt" }).click();
+  await page.getByLabel("Name", { exact: true }).fill(name);
+  await editor(page).fill(text);
+  await page.getByRole("button", { name: "Create prompt" }).click();
   await expect(page.getByRole("heading", { level: 1, name })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Version 1", exact: true })).toBeVisible();
 }
 
 const editor = (page: Page) => page.getByRole("textbox", { name: "Prompt", exact: true });
+const text = (page: Page) => page.getByRole("region", { name: "Prompt", exact: true });
 
-async function publish(page: Page, text: string, version: number) {
-  await editor(page).fill(text);
+async function publish(page: Page, next: string, version: number) {
+  await editor(page).fill(next);
   await page.getByRole("button", { name: `Publish version ${version}` }).click();
+  const review = page.getByRole("dialog", { name: "Review changes" });
+  await expect(review.getByRole("region", { name: "Changes of the prompt" })).toContainText(next);
+  await review.getByRole("button", { name: "Publish", exact: true }).click();
 }
+
+const edit = (page: Page) => page.getByRole("button", { name: "New version" }).click();
 
 async function setLabel(page: Page, label: string, version: number) {
   await page.getByLabel(`Put a label on version ${version}`).fill(label);
@@ -29,9 +34,12 @@ async function setLabel(page: Page, label: string, version: number) {
 
 /** Like a program, with the address of the example on the page. */
 async function fetcher(page: Page, data: Data) {
+  await page.getByRole("tab", { name: "Code" }).click();
+  await page.getByRole("tab", { name: "curl" }).click();
   const example = await page.getByRole("region", { name: "Example" }).textContent();
   const address = example?.match(/'(http[^']+)'/)?.[1];
   if (!address) throw new Error(`no address in ${example}`);
+  await page.getByRole("tab", { name: "Overview" }).click();
   return async (more = ""): Promise<{ status: number; prompt?: unknown }> => {
     const answer = await fetch(address + more, { headers: { authorization: `Bearer ${data.accounts.apiKey}` } });
     return { status: answer.status, prompt: (await answer.json()).prompt };
@@ -42,6 +50,7 @@ test("a program gets the version of a prompt that has the label", async ({ page,
   await newPrompt(page, data, "greeting", "Say hello.");
   const get = await fetcher(page, data);
   await setLabel(page, "production", 1);
+  await edit(page);
   await publish(page, "Say hello, politely.", 2);
   await expect(page.getByRole("heading", { name: "Version 2", exact: true })).toBeVisible();
   await expect.poll(() => get()).toEqual({ status: 200, prompt: "Say hello, politely." });
@@ -49,13 +58,25 @@ test("a program gets the version of a prompt that has the label", async ({ page,
   await setLabel(page, "production", 2);
   await expect.poll(() => get("&label=production")).toEqual({ status: 200, prompt: "Say hello, politely." });
   await shot("prompt");
+
+  // Back to the first one, as a third.
+  await page.getByRole("button", { name: "Compare versions" }).click();
+  await expect(page.getByRole("region", { name: "Changes from version 1 to 2" })).toContainText("Say hello, politely.");
+  await page.getByRole("list", { name: "Versions" }).getByRole("link", { name: /^Version 1/ }).click();
+  await page.getByRole("button", { name: "New version from v1" }).click();
+  await expect(editor(page)).toHaveValue("Say hello.");
+  await page.getByRole("button", { name: "Publish version 3" }).click();
+  await page.getByRole("dialog", { name: "Review changes" }).getByRole("button", { name: "Publish", exact: true }).click();
+  await expect.poll(() => get()).toEqual({ status: 200, prompt: "Say hello." });
 });
 
 test("two people who edit one prompt do not overwrite each other", async ({ page, data, context }) => {
   await newPrompt(page, data, "greeting", "Say hello.");
   const other = await context.newPage();
   await other.goto(page.url());
-  await expect(editor(other)).toHaveValue("Say hello.");
+  await expect(text(other)).toContainText("Say hello.");
+  await edit(other);
+  await edit(page);
   await publish(page, "The first one.", 2);
   await expect(page.getByRole("heading", { name: "Version 2", exact: true })).toBeVisible();
   const refused = other.waitForResponse((answer) => answer.request().method() !== "GET" && answer.url().includes("/llm_prompts/"));
@@ -63,6 +84,7 @@ test("two people who edit one prompt do not overwrite each other", async ({ page
   expect((await refused).status()).toBe(409);
   await expect(other.getByText("Somebody else has published a newer version.")).toBeVisible();
   // What somebody has typed is not lost.
+  await other.getByRole("button", { name: "Back", exact: true }).click();
   await expect(editor(other)).toHaveValue("The second one.");
   const get = await fetcher(page, data);
   expect(await get()).toEqual({ status: 200, prompt: "The first one." });
@@ -72,21 +94,31 @@ test("a prompt contains another one, and is gone when it is archived", async ({ 
   await newPrompt(page, data, "tone", "Be kind.");
   const tone = page.url();
   await setLabel(page, "production", 1);
-  const text = "Answer. @@@prompt:name=tone|label=production@@@";
-  await newPrompt(page, data, "support", text);
-  await expect(editor(page)).toHaveValue(text);
+  const answer = "Answer. @@@prompt:name=tone|label=production@@@";
+  await newPrompt(page, data, "support", answer);
+  await expect(text(page)).toContainText(answer);
   const get = await fetcher(page, data);
   expect(await get()).toEqual({ status: 200, prompt: "Answer. Be kind." });
   await page.goto(tone);
   await page.getByRole("list", { name: "Contained in" }).getByRole("link", { name: "support" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "support" })).toBeVisible();
 
-  await page.getByRole("button", { name: "Archive" }).click();
+  await page.getByRole("button", { name: "More" }).click();
+  await page.getByRole("menuitem", { name: "Archive" }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Archive prompt" }).click();
   const list = page.getByRole("table", { name: "Prompts" });
   await expect(list.getByRole("link", { name: "tone" })).toBeVisible();
   await expect(list.getByRole("link", { name: "support" })).toHaveCount(0);
   await expect.poll(async () => (await get()).status).toBe(404);
+
+  // It can come back, and go again from the list.
+  await page.getByRole("switch", { name: "Show archived" }).click();
+  await page.getByRole("button", { name: "Restore support" }).click();
+  await expect.poll(() => get()).toEqual({ status: 200, prompt: "Answer. Be kind." });
+  await page.getByRole("switch", { name: "Show archived" }).click();
+  await list.getByRole("row", { name: /support/ }).getByRole("button", { name: "More" }).click();
+  await page.getByRole("menuitem", { name: "Archive" }).click();
+  await expect(list.getByRole("link", { name: "support" })).toHaveCount(0);
   await newPrompt(page, data, "support", "From the start.");
   await expect.poll(() => get()).toEqual({ status: 200, prompt: "From the start." });
 });

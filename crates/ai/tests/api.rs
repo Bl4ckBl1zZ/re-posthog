@@ -238,6 +238,12 @@ async fn traces() {
         (&json!("g1"), &json!("span"))
     );
     assert_eq!(events[0]["cost"], 0.25);
+    let time = |key: &str| {
+        let time = events[0][key].as_str().unwrap();
+        time.parse::<chrono::DateTime<Utc>>().unwrap()
+    };
+    let took = time("timestamp") - time("started_at");
+    assert_eq!(took.num_milliseconds(), 1500, "it is sent when it is over");
     let event = api.get(&format!("ai/events/{first}/")).await;
     assert_eq!(event["properties"]["$ai_input"][0]["content"], "Hi");
 

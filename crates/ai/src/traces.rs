@@ -234,6 +234,8 @@ struct TraceEvent {
     uuid: Uuid,
     event: String,
     timestamp: String,
+    /// SDKs send an event when a step is over, OpenTelemetry says when it began.
+    started_at: String,
     span_id: String,
     parent_id: String,
     name: String,
@@ -764,7 +766,7 @@ async fn trace(
     );
     let text = |key: &str| format!("JSONExtractString(p_dollar, '{key}')");
     let events = format!(
-        "SELECT uuid, event, {time} AS timestamp, \
+        "SELECT uuid, event, {time} AS timestamp, {started} AS started_at, \
              if({span} != '', {span}, {generation}) AS span_id, {parent} AS parent_id, \
              {NAME} AS name, distinct_id, ai_model AS model, ai_provider AS provider, \
              ai_cost AS cost, ai_input_tokens AS input_tokens, \
@@ -772,6 +774,11 @@ async fn trace(
              if(ai_is_error, substringUTF8({ERROR}, 1, 2000), '') AS error \
          FROM events FINAL WHERE {condition} ORDER BY events.timestamp, uuid LIMIT {more}",
         time = iso("events.timestamp"),
+        started = iso(&format!(
+            "if({source} = 'otel', events.timestamp, \
+                 events.timestamp - toIntervalMillisecond(round(ifNull(ai_latency, 0) * 1000)))",
+            source = text("$ai_ingestion_source"),
+        )),
         span = text("$ai_span_id"),
         generation = text("$ai_generation_id"),
         parent = "ifNull(p_ai_parent_id, '')",
