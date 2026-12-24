@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use crate::change::{self, SurveyChange, committed};
 use crate::record::{self, Survey, SurveyView, select};
-use crate::results::{self, Selection, Window};
+use crate::results::{self, AnswerFilter, Selection, Window};
 
 const TAG: &str = "surveys";
 /// As in PostHog.
@@ -37,6 +37,7 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(question_labels),
         routes!(all_activity),
         routes!(get, update, replace, delete),
+        routes!(restore),
         routes!(launch),
         routes!(stop),
         routes!(duplicate),
@@ -122,7 +123,7 @@ async fn list(
         ($start:literal, $end:literal) => {
             concat!(
                 $start,
-                "WHERE s.team_id = $1 AND ($2::text IS NULL ",
+                "WHERE s.team_id = $1 AND s.deleted_at IS NULL AND ($2::text IS NULL ",
                 "OR strpos(lower(s.name || ' ' || s.description), lower($2)) > 0) ",
                 "AND ($3::boolean IS NULL OR s.archived = $3) AND ($4::text IS NULL OR s.type = $4) ",
                 "AND ($5::text IS NULL OR $5 = CASE WHEN s.end_date IS NOT NULL THEN 'complete' ",
@@ -275,7 +276,7 @@ async fn replace(
     update(state, params, headers, input).await
 }
 
-/// Deletes a survey and its flags. The events stay.
+/// Deletes a survey and its flags. The events stay, and `restore` brings it back.
 #[utoipa::path(delete, path = "/api/projects/{team_id}/surveys/{id}",
     operation_id = "deleteSurvey", tag = TAG,
     params(("team_id" = i64, Path), ("id" = Uuid, Path)), responses((status = 204)))]
@@ -290,6 +291,25 @@ async fn delete(
     transaction.commit().await?;
     committed(&access.team).await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Brings back a deleted survey. It is a draft or stopped, and has another name if that is taken.
+#[utoipa::path(post, path = "/api/projects/{team_id}/surveys/{id}/restore",
+    operation_id = "restoreSurvey", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = Uuid, Path)),
+    responses((status = 200, body = SurveyView)))]
+async fn restore(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Json<SurveyView>, ApiError> {
+    let access = access(&context, &headers, team, true).await?;
+    let mut transaction = context.postgres.begin().await?;
+    let survey =
+        change::restore(&mut transaction, &context, &access.team, access.user_id, id).await?;
+    transaction.commit().await?;
+    committed(&access.team).await;
+    Ok(Json(survey.show()))
 }
 
 /// Starts a survey now. Changes nothing if it runs.
@@ -437,12 +457,13 @@ async fn duplicate(
 }
 
 /// The same name, or `name (copy)`, `name (copy 2)` and so on.
-async fn free_name(
+pub(crate) async fn free_name(
     connection: &mut sqlx::PgConnection,
     team: TeamId,
     name: &str,
 ) -> Result<String, ApiError> {
-    let taken: Vec<String> = sqlx::query_scalar("SELECT name FROM surveys WHERE team_id = $1")
+    let taken = "SELECT name FROM surveys WHERE team_id = $1 AND deleted_at IS NULL";
+    let taken: Vec<String> = sqlx::query_scalar(taken)
         .bind(team)
         .fetch_all(connection)
         .await?;
@@ -511,6 +532,31 @@ struct StatsQuery {
     include_per_question_stats: Option<bool>,
     /// Also counts the events of each day.
     include_days: Option<bool>,
+    /// Only for one survey. Property filters as in insights, as JSON: a list or a group.
+    properties: Option<String>,
+    /// Only for one survey. Filters on answers, as a JSON list of
+    /// `{"question_id": "…", "operator": "exact", "value": ["…"]}`. What is no answer still
+    /// counts.
+    answers: Option<String>,
+}
+
+/// Adds the filters of a request to a window.
+async fn filtered(
+    context: &Context,
+    team: TeamId,
+    survey: &Survey,
+    mut window: Window,
+    (properties, answers): (Option<&str>, Option<&str>),
+) -> Result<Window, ApiError> {
+    if let Some(answers) = answers.filter(|answers| !answers.is_empty()) {
+        window.answers = AnswerFilter::read(survey, answers)?;
+    }
+    let Some(properties) = properties.filter(|properties| !properties.is_empty()) else {
+        return Ok(window);
+    };
+    let properties = serde_json::from_str(properties)
+        .map_err(|error| ApiError::invalid("properties", error.to_string()))?;
+    window.with_properties(context, team, survey.id, properties).await
 }
 
 async fn archived(
@@ -577,11 +623,12 @@ async fn all_stats(
 ) -> Result<Json<GlobalStats>, ApiError> {
     let team = access(&context, &headers, team, false).await?.team;
     let window = Window::parse(&team, query.date_from.as_deref(), query.date_to.as_deref())?;
-    let surveys: Vec<Uuid> =
-        sqlx::query_scalar("SELECT id FROM surveys WHERE team_id = $1 AND NOT archived")
-            .bind(team.id)
-            .fetch_all(&context.postgres)
-            .await?;
+    let counted = "SELECT id FROM surveys WHERE team_id = $1 AND NOT archived \
+                   AND deleted_at IS NULL";
+    let surveys: Vec<Uuid> = sqlx::query_scalar(counted)
+        .bind(team.id)
+        .fetch_all(&context.postgres)
+        .await?;
     let (stats, rates) = results::stats(&context, team.id, &window, &surveys).await?;
     Ok(Json(GlobalStats { stats, rates }))
 }
@@ -618,6 +665,8 @@ async fn stats(
     if query.exclude_archived == Some(true) {
         window.archived = archived(&context, team.id, Some(id)).await?;
     }
+    let filters = (query.properties.as_deref(), query.answers.as_deref());
+    let window = filtered(&context, team.id, &survey, window, filters).await?;
     let questions = async {
         match query.include_per_question_stats {
             Some(true) => results::questions(&context, team.id, &window, &survey)
@@ -662,6 +711,11 @@ struct ResponsesQuery {
     score_lte: Option<f64>,
     score_gte: Option<f64>,
     exclude_archived: Option<bool>,
+    /// Property filters as in insights, as JSON: a list or a group.
+    properties: Option<String>,
+    /// Filters on answers, as a JSON list of
+    /// `{"question_id": "…", "operator": "exact", "value": ["…"]}`.
+    answers: Option<String>,
     /// 1 to 500, or 100.
     limit: Option<usize>,
     offset: Option<usize>,
@@ -711,6 +765,8 @@ async fn wanted_responses(
     if query.exclude_archived == Some(true) {
         window.archived.clone_from(&archived);
     }
+    let filters = (query.properties.as_deref(), query.answers.as_deref());
+    let window = filtered(context, team.id, &survey, window, filters).await?;
     let selection = Selection {
         question: query.question_id,
         score_lte: query.score_lte,
@@ -879,10 +935,13 @@ async fn question_labels(
 ) -> Result<Json<Value>, ApiError> {
     let team = access(&context, &headers, team, false).await?.team.id;
     let surveys: Vec<(Uuid, String, Option<Value>)> =
-        sqlx::query_as("SELECT id, name, questions FROM surveys WHERE team_id = $1 ORDER BY id")
-            .bind(team)
-            .fetch_all(&context.postgres)
-            .await?;
+        sqlx::query_as(
+            "SELECT id, name, questions FROM surveys \
+             WHERE team_id = $1 AND deleted_at IS NULL ORDER BY id",
+        )
+        .bind(team)
+        .fetch_all(&context.postgres)
+        .await?;
     let mut labels = Vec::new();
     for (survey, name, questions) in &surveys {
         let questions = questions.as_ref().and_then(Value::as_array);

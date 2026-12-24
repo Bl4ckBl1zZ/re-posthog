@@ -1,35 +1,52 @@
-import { ArrowDown, ArrowUp, Plus, Trash2, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ClipboardPaste, Copy, GripVertical, Plus, Trash2, X } from 'lucide-react'
+import { useState } from 'react'
 
 import { Button, IconButton } from '@/components/button'
+import { Dialog, DialogActions } from '@/components/dialog'
 import { Field, Input, TextArea, TextField } from '@/components/field'
+import { Menu, MenuItem } from '@/components/menu'
 import { Select } from '@/components/select'
 import { Switch } from '@/components/switch'
+import { toast } from '@/components/toast'
 import { cx } from '@/lib/cx'
+import { plural } from '@/lib/format'
 
+import { CountField } from './count-field'
 import {
   answersOf,
   type Branching,
+  canSkipSubmit,
   isChoice,
+  lengthOf,
   moveQuestion,
   newQuestion,
   type Question,
   QUESTION_TYPES,
+  readChoices,
   removeQuestion,
   type Target,
+  withLength,
+  withNewChoice,
 } from './model'
 
 interface QuestionsEditorProps {
   questions: Question[]
   onChange: (questions: Question[]) => void
-  /** The open question. */
-  selected: number
+  /** The open question. Null if something else is edited. */
+  selected: number | null
   onSelect: (index: number) => void
 }
 
 export function QuestionsEditor({ questions, onChange, selected, onSelect }: QuestionsEditorProps) {
+  /** By the grip: the row that moves, and the one below the pointer. */
+  const [drag, setDrag] = useState<{ from: number; over: number } | null>(null)
   const move = (from: number, to: number) => {
     onChange(moveQuestion(questions, from, to))
     onSelect(to)
+  }
+  const add = (type: Question['type']) => {
+    onChange([...questions, newQuestion(type)])
+    onSelect(questions.length)
   }
   return (
     <div className="flex flex-col gap-3">
@@ -38,8 +55,42 @@ export function QuestionsEditor({ questions, onChange, selected, onSelect }: Que
           const isOpen = index === selected
           const number = index + 1
           return (
-            <li key={index} className={cx('rounded-md border', isOpen ? 'border-accent' : 'border-line')}>
-              <div className="flex items-center gap-1 px-3 py-2">
+            <li
+              key={index}
+              onDragOver={(event) => {
+                if (!drag) return
+                event.preventDefault()
+                if (drag.over !== index) setDrag({ ...drag, over: index })
+              }}
+              onDrop={(event) => {
+                if (!drag) return
+                event.preventDefault()
+                if (drag.from !== index) move(drag.from, index)
+                setDrag(null)
+              }}
+              className={cx(
+                'rounded-md border',
+                isOpen ? 'border-accent' : 'border-line',
+                drag?.from === index && 'opacity-50',
+                drag && drag.over === index && drag.from !== index && 'outline-2 outline-accent',
+              )}
+            >
+              <div className="flex items-center gap-1 py-2 pr-3 pl-1.5">
+                {questions.length > 1 && (
+                  <span
+                    aria-hidden
+                    draggable
+                    title="Drag to move"
+                    onDragStart={(event) => {
+                      event.dataTransfer.effectAllowed = 'move'
+                      setDrag({ from: index, over: index })
+                    }}
+                    onDragEnd={() => setDrag(null)}
+                    className="flex h-7 cursor-grab items-center text-muted"
+                  >
+                    <GripVertical size={14} />
+                  </span>
+                )}
                 <button
                   type="button"
                   aria-expanded={isOpen}
@@ -61,6 +112,17 @@ export function QuestionsEditor({ questions, onChange, selected, onSelect }: Que
                   icon={<ArrowDown size={14} aria-hidden />}
                   disabled={index === questions.length - 1}
                   onClick={() => move(index, index + 1)}
+                />
+                <IconButton
+                  size="sm"
+                  label={`Duplicate question ${number}`}
+                  icon={<Copy size={14} aria-hidden />}
+                  onClick={() => {
+                    // Answers belong to the id, and branches to the place, so the copy has neither.
+                    const { id: _, branching: __, ...copy } = question
+                    onChange([...questions, copy])
+                    onSelect(questions.length)
+                  }}
                 />
                 <IconButton
                   size="sm"
@@ -87,15 +149,13 @@ export function QuestionsEditor({ questions, onChange, selected, onSelect }: Que
         })}
       </ol>
       <div>
-        <Button
-          icon={<Plus size={14} aria-hidden />}
-          onClick={() => {
-            onChange([...questions, newQuestion('open')])
-            onSelect(questions.length)
-          }}
-        >
-          Add question
-        </Button>
+        <Menu trigger={<Button icon={<Plus size={14} aria-hidden />}>Add question</Button>}>
+          {QUESTION_TYPES.map(({ value, label }) => (
+            <MenuItem key={value} onSelect={() => add(value)}>
+              {label}
+            </MenuItem>
+          ))}
+        </Menu>
       </div>
     </div>
   )
@@ -127,14 +187,14 @@ function QuestionFields({ questions, index, onChange }: QuestionFieldsProps) {
           />
         </Field>
         <TextField
-          label="Button"
+          label="Text of the button"
           placeholder="Submit"
           value={question.buttonText ?? ''}
           onValueChange={(buttonText) => edit({ buttonText })}
         />
       </div>
       <TextField label="Question" value={question.question} onValueChange={(text) => edit({ question: text })} />
-      <Field label="Description">
+      <Field label="Description" hint="Optional">
         <TextArea
           rows={2}
           value={question.description ?? ''}
@@ -148,6 +208,20 @@ function QuestionFields({ questions, index, onChange }: QuestionFieldsProps) {
           value={question.link ?? ''}
           onValueChange={(link) => edit({ link })}
         />
+      )}
+      {question.type === 'open' && (
+        <div className="grid gap-4 sm:grid-cols-2">
+          <CountField
+            label="Shortest answer, in characters"
+            value={lengthOf(question, 'min_length')}
+            onChange={(length) => onChange(withLength(question, 'min_length', length))}
+          />
+          <CountField
+            label="Longest answer, in characters"
+            value={lengthOf(question, 'max_length')}
+            onChange={(length) => onChange(withLength(question, 'max_length', length))}
+          />
+        </div>
       )}
       {question.type === 'rating' && (
         <>
@@ -194,6 +268,14 @@ function QuestionFields({ questions, index, onChange }: QuestionFieldsProps) {
         </>
       )}
       {isChoice(question) && <ChoicesEditor question={question} onChange={onChange} />}
+      {canSkipSubmit(question) && (
+        <Switch
+          label="Send as soon as an answer is chosen"
+          hint="There is no button then."
+          checked={question.skipSubmitButton ?? false}
+          onChange={(skipSubmitButton) => edit({ skipSubmitButton })}
+        />
+      )}
       <Switch label="Optional" checked={question.optional ?? false} onChange={(optional) => edit({ optional })} />
       <BranchingEditor questions={questions} index={index} onChange={(branching) => edit({ branching })} />
     </div>
@@ -201,6 +283,7 @@ function QuestionFields({ questions, index, onChange }: QuestionFieldsProps) {
 }
 
 function ChoicesEditor({ question, onChange }: { question: Question; onChange: (question: Question) => void }) {
+  const [pasting, setPasting] = useState(false)
   const choices = question.choices ?? []
   const translations = (change: (choices: string[]) => string[]) =>
     question.translations && {
@@ -250,20 +333,46 @@ function ChoicesEditor({ question, onChange }: { question: Question; onChange: (
           />
         </div>
       ))}
-      <div>
+      <div className="flex flex-wrap gap-1">
         <Button
           size="sm"
           variant="ghost"
           icon={<Plus size={14} aria-hidden />}
-          onClick={() => onChange({ ...question, choices: [...choices, ''], ...translations((all) => [...all, '']) })}
+          onClick={() => onChange(withNewChoice(question))}
         >
           Add choice
         </Button>
+        <Button size="sm" variant="ghost" icon={<ClipboardPaste size={14} aria-hidden />} onClick={() => setPasting(true)}>
+          Paste a list
+        </Button>
       </div>
+      <PasteDialog
+        open={pasting}
+        onClose={() => setPasting(false)}
+        onPaste={(text) => {
+          const filled = choices.filter((choice) => choice !== '')
+          // The last one stays last if people can write an own answer there.
+          const last = question.hasOpenChoice ? filled.slice(-1) : []
+          const first = filled.slice(0, filled.length - last.length)
+          const added = readChoices(text, filled)
+          // Their places change, and translations and branches go by the place.
+          const isSame = first.length + last.length === choices.length && last.length === 0
+          onChange({
+            ...question,
+            choices: [...first, ...added, ...last],
+            ...(isSame
+              ? translations((all) => [...all, ...added.map(() => '')])
+              : { ...translations(() => [...first, ...added, ...last].map(() => '')), ...(question.branching?.type === 'response_based' && { branching: null }) }),
+          })
+          setPasting(false)
+          toast.success(`${plural(added.length, 'choice')} added`)
+        }}
+      />
       <Switch
         label="People can write their own answer in the last choice"
         checked={question.hasOpenChoice ?? false}
-        onChange={(hasOpenChoice) => onChange({ ...question, hasOpenChoice })}
+        // Whoever writes an own answer needs the button.
+        onChange={(hasOpenChoice) => onChange({ ...question, hasOpenChoice, ...(hasOpenChoice && question.skipSubmitButton && { skipSubmitButton: false }) })}
       />
       <Switch
         label="Shuffle the choices"
@@ -271,6 +380,33 @@ function ChoicesEditor({ question, onChange }: { question: Question; onChange: (
         onChange={(shuffleOptions) => onChange({ ...question, shuffleOptions })}
       />
     </fieldset>
+  )
+}
+
+function PasteDialog({ open, onClose, onPaste }: { open: boolean; onClose: () => void; onPaste: (text: string) => void }) {
+  const [text, setText] = useState('')
+  const found = readChoices(text)
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()} title="Paste a list of choices" description="Each line becomes one choice. Bullets and numbers in front of them go away.">
+      <div className="flex flex-col gap-3">
+        <Field label="Choices" hint={found.length > 0 ? `${plural(found.length, 'choice')} found` : 'One for each line'}>
+          <TextArea rows={8} autoFocus value={text} onChange={(event) => setText(event.target.value)} />
+        </Field>
+        <DialogActions>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button
+            variant="primary"
+            disabled={found.length === 0}
+            onClick={() => {
+              onPaste(text)
+              setText('')
+            }}
+          >
+            Add choices
+          </Button>
+        </DialogActions>
+      </div>
+    </Dialog>
   )
 }
 

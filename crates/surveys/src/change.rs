@@ -199,6 +199,7 @@ pub async fn update(
     .await
 }
 
+/// It can be restored. A running one stops, so that it is not live again by that.
 pub async fn delete(
     connection: &mut PgConnection,
     context: &Context,
@@ -212,12 +213,58 @@ pub async fn delete(
         delete_flag(connection, context, team, user, flag).await?;
     }
     record::log(connection, team, user, &survey, "deleted", &[]).await?;
-    sqlx::query("DELETE FROM surveys WHERE team_id = $1 AND id = $2")
+    let delete = "UPDATE surveys SET deleted_at = now(), \
+                    end_date = CASE WHEN start_date IS NOT NULL THEN coalesce(end_date, now()) END \
+                  WHERE team_id = $1 AND id = $2";
+    sqlx::query(delete)
         .bind(team.id)
         .bind(id)
         .execute(connection)
         .await?;
     Ok(())
+}
+
+/// Brings back a deleted survey with its flags, under another name if that is taken now.
+/// It is a draft or stopped. The caller commits, and then calls [`committed`].
+pub async fn restore(
+    connection: &mut PgConnection,
+    context: &Context,
+    team: &Team,
+    user: Option<UserId>,
+    id: Uuid,
+) -> Result<Survey, ApiError> {
+    lock(connection, team).await?;
+    let find_deleted = "SELECT name, targeting_flag_id, internal_targeting_flag_id FROM surveys \
+                        WHERE team_id = $1 AND id = $2 AND deleted_at IS NOT NULL";
+    let deleted: Option<(String, Option<i64>, Option<i64>)> = sqlx::query_as(find_deleted)
+        .bind(team.id)
+        .bind(id)
+        .fetch_optional(&mut *connection)
+        .await?;
+    let Some((name, targeting, internal)) = deleted else {
+        // Nothing to do, or there is none at all.
+        return find(connection, team.id, id).await;
+    };
+    for flag in [targeting, internal].into_iter().flatten() {
+        let change = FlagChange {
+            deleted: Some(false),
+            active: Some(false),
+            ..FlagChange::default()
+        };
+        edit::update(connection, context, team, user, flag, change).await?;
+    }
+    let name = crate::api::free_name(connection, team.id, &name).await?;
+    let restore = "UPDATE surveys SET deleted_at = NULL, name = $3, updated_at = now() \
+                   WHERE team_id = $1 AND id = $2";
+    sqlx::query(restore)
+        .bind(team.id)
+        .bind(id)
+        .bind(name)
+        .execute(&mut *connection)
+        .await?;
+    let survey = find(connection, team.id, id).await?;
+    record::log(connection, team, user, &survey, "restored", &[]).await?;
+    Ok(survey)
 }
 
 /// Makes a change visible to SDKs.
@@ -566,7 +613,8 @@ async fn check_references(
     next: &mut Survey,
     before: Option<&Survey>,
 ) -> Result<(), ApiError> {
-    let taken = "SELECT EXISTS (SELECT FROM surveys WHERE team_id = $1 AND name = $2 AND id <> $3)";
+    let taken = "SELECT EXISTS (SELECT FROM surveys WHERE team_id = $1 AND name = $2 \
+                 AND id <> $3 AND deleted_at IS NULL)";
     let taken: bool = sqlx::query_scalar(taken)
         .bind(team.id)
         .bind(&next.name)

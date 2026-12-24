@@ -242,6 +242,19 @@ async fn find_in(
         .execute(&mut *transaction)
         .await?;
         if marked.rows_affected() == 1 {
+            sqlx::query(
+                "INSERT INTO error_spike_events \
+                     (id, team_id, issue_id, detected_at, baseline, current) \
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+            )
+            .bind(Uuid::now_v7())
+            .bind(team)
+            .bind(id)
+            .bind(now)
+            .bind(baseline)
+            .bind(current as i64)
+            .execute(&mut *transaction)
+            .await?;
             let change = Change::Spiking { baseline, current };
             messages::send(context, &mut transaction, team, id, change).await?;
             transaction.commit().await?;

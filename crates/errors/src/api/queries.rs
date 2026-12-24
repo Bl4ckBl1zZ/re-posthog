@@ -6,6 +6,7 @@ use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use app_core::ids::TeamId;
 use app_core::json::{Room, too_large};
+use app_core::patterns::Budget;
 use app_core::query::{Freshness, QueryRequest};
 use app_core::teams::Team;
 use app_query::dates::Clock;
@@ -20,12 +21,16 @@ use uuid::Uuid;
 
 use super::issues::{COLUMNS, Issue, IssueRow, Severity, Status, find};
 use super::{Body, READ, page, read_body};
+use crate::rules::Filter;
 
 /// More are not counted: the ones with the most events are.
 const MAX_ISSUES: usize = 10_000;
 const BUCKETS: i64 = 30;
 const MAX_BUCKETS: i64 = 200;
 const DEFAULT_FROM: &str = "-7d";
+const MAX_EXCLUDED: usize = 1000;
+/// Values of a property that are counted one by one.
+const MAX_VALUES: usize = 500;
 
 /// Dates are in PostHog's format, such as `-7d`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
@@ -62,8 +67,11 @@ pub struct ListQuery {
     assignee: Option<i64>,
     /// Part of the name or description.
     search: String,
-    /// Property filters, as in insights.
-    #[schema(value_type = Vec<Object>)]
+    /// These are left out, though they fit.
+    exclude: Vec<Uuid>,
+    /// Property filters, as in insights: a list, or a group such as
+    /// `{"type": "OR", "values": [...]}`.
+    #[schema(value_type = Object)]
     filters: Value,
     filter_test_accounts: bool,
     order_by: Order,
@@ -97,6 +105,8 @@ pub struct ListedIssue {
     library: Option<String>,
     /// File in which it happened.
     source: Option<String>,
+    /// And the function.
+    function: Option<String>,
     aggregations: Numbers,
 }
 
@@ -216,15 +226,18 @@ impl Exceptions<'_> {
         &self,
         issues: &[Uuid],
         width: i64,
+        search: &str,
     ) -> Result<HashMap<Uuid, HashMap<i64, u64>>, ApiError> {
-        let sql = "SELECT {issue} AS issue, \
-                 intDiv(dateDiff('second', toDateTime({from}), timestamp), {width}) AS bucket, \
+        let sql = format!(
+            "SELECT {{issue}} AS issue, \
+                 intDiv(dateDiff('second', toDateTime({{from}}), timestamp), {{width}}) AS bucket, \
                  count() FROM events \
-             WHERE event = '$exception' AND {filters} AND issue IN {ids} \
-             GROUP BY issue, bucket LIMIT 50000";
-        let rows = self
-            .run(sql, json!({"width": width, "ids": issues}))
-            .await?;
+             WHERE event = '$exception' AND {{filters}} AND issue IN {{ids}} AND {} \
+             GROUP BY issue, bucket LIMIT 50000",
+            searched(search)
+        );
+        let values = json!({"width": width, "ids": issues, "search": pattern(search)});
+        let rows = self.run(&sql, values).await?;
         let mut volumes: HashMap<Uuid, HashMap<i64, u64>> = HashMap::new();
         for row in rows {
             let [issue, bucket, count] = &row[..] else {
@@ -257,11 +270,39 @@ fn read_text(value: &Value) -> Option<String> {
     Some(text.to_owned())
 }
 
+/// For `LIKE`.
+fn escaped(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+/// A condition on events for a text that somebody looks for. `{search}` is its pattern.
+fn searched(search: &str) -> &'static str {
+    match search.trim() {
+        "" => "true",
+        _ => {
+            "(properties.$exception_types ILIKE {search} \
+                OR properties.$exception_values ILIKE {search} \
+                OR properties.$exception_sources ILIKE {search} \
+                OR properties.$exception_functions ILIKE {search} \
+                OR properties.$current_url ILIKE {search} \
+                OR distinct_id ILIKE {search} \
+                OR person.properties.email ILIKE {search})"
+        }
+    }
+}
+
+fn pattern(search: &str) -> String {
+    format!("%{}%", escaped(search.trim()))
+}
+
 /// What is asked for of the events of an issue.
 struct Counted {
     last_seen: DateTime<Utc>,
     library: Option<String>,
     source: Option<String>,
+    function: Option<String>,
     numbers: Numbers,
 }
 
@@ -282,6 +323,10 @@ pub async fn list(
     let query = read_body(body)?;
     super::check_text("search", &query.search, 400)?;
     super::check_text("tag", query.tag.as_deref().unwrap_or_default(), 400)?;
+    if query.exclude.len() > MAX_EXCLUDED {
+        let detail = format!("At most {MAX_EXCLUDED} issues.");
+        return Err(ApiError::invalid("exclude", detail));
+    }
     let span = Span::read(&team, &query.date_range)?;
     let exceptions = Exceptions {
         context: &context,
@@ -294,7 +339,8 @@ pub async fn list(
         "SELECT {{issue}} AS issue, count() AS occurrences, count(DISTINCT person_id), \
              uniqIf($session_id, $session_id != ''), max(timestamp), \
              argMax(properties.$lib, timestamp), \
-             argMax(JSONExtractString(properties.$exception_sources, -1), timestamp) \
+             argMax(JSONExtractString(properties.$exception_sources, -1), timestamp), \
+             argMax(JSONExtractString(properties.$exception_functions, -1), timestamp) \
          FROM events WHERE event = '$exception' AND {{filters}} \
              AND properties.$exception_issue_id IS NOT NULL \
          GROUP BY issue ORDER BY occurrences DESC LIMIT {MAX_ISSUES}"
@@ -302,7 +348,17 @@ pub async fn list(
     let rows = exceptions.run(&sql, json!({})).await?;
     let mut counted: HashMap<Uuid, Counted> = HashMap::new();
     for row in rows {
-        let [issue, occurrences, users, sessions, last, library, source] = &row[..] else {
+        let [
+            issue,
+            occurrences,
+            users,
+            sessions,
+            last,
+            library,
+            source,
+            function,
+        ] = &row[..]
+        else {
             continue;
         };
         if let (Some(issue), Some(last_seen)) = (read_id(issue), read_time(last)) {
@@ -310,6 +366,7 @@ pub async fn list(
                 last_seen,
                 library: read_text(library),
                 source: read_text(source),
+                function: read_text(function),
                 numbers: Numbers {
                     occurrences: read_count(occurrences),
                     users: read_count(users),
@@ -321,11 +378,7 @@ pub async fn list(
         }
     }
     let ids: Vec<Uuid> = counted.keys().copied().collect();
-    let search = query.search.trim();
-    let search = search
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_");
+    let search = escaped(query.search.trim());
     let sql = format!(
         "SELECT {COLUMNS} FROM error_issues i WHERE i.team_id = $1 AND i.id = ANY($2) \
              AND ($3::text IS NULL OR i.status = $3) \
@@ -334,7 +387,8 @@ pub async fn list(
                  OR i.description ILIKE '%' || $5 || '%') \
              AND ($6::text IS NULL OR i.severity = $6) \
              AND ($7::text IS NULL OR EXISTS (SELECT FROM error_issue_tags t \
-                 WHERE t.issue_id = i.id AND t.name = $7 AND NOT t.is_removed))"
+                 WHERE t.issue_id = i.id AND t.name = $7 AND NOT t.is_removed)) \
+             AND i.id <> ALL($8)"
     );
     let rows: Vec<IssueRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(team.id)
@@ -344,6 +398,7 @@ pub async fn list(
         .bind(search)
         .bind(query.severity.map(Severity::name))
         .bind(query.tag)
+        .bind(&query.exclude)
         .fetch_all(&context.postgres)
         .await?;
     let mut found: Vec<ListedIssue> = rows
@@ -355,6 +410,7 @@ pub async fn list(
                 last_seen: counted.last_seen,
                 library: counted.library,
                 source: counted.source,
+                function: counted.function,
                 aggregations: counted.numbers,
             })
         })
@@ -379,7 +435,7 @@ pub async fn list(
     if !results.is_empty() {
         let ids: Vec<Uuid> = results.iter().map(|one| one.issue.id).collect();
         let width = span.width(BUCKETS);
-        let volumes = exceptions.volumes(&ids, width).await?;
+        let volumes = exceptions.volumes(&ids, width, "").await?;
         let none = HashMap::new();
         for one in &mut results {
             let values = volumes.get(&one.issue.id).unwrap_or(&none);
@@ -393,9 +449,11 @@ pub async fn list(
 #[serde(default)]
 pub struct IssueQuery {
     date_range: Range,
-    #[schema(value_type = Vec<Object>)]
+    #[schema(value_type = Object)]
     filters: Value,
     filter_test_accounts: bool,
+    /// Text of the exception, the address, or the email address of the person.
+    search: String,
     /// Up to 200.
     buckets: Option<i64>,
 }
@@ -449,9 +507,13 @@ pub async fn numbers(
         without_tests: query.filter_test_accounts,
     };
     let width = span.width(query.buckets.unwrap_or(BUCKETS).clamp(1, MAX_BUCKETS));
-    let totals = "SELECT count(), count(DISTINCT person_id), \
+    super::check_text("search", &query.search, 400)?;
+    let totals = format!(
+        "SELECT count(), count(DISTINCT person_id), \
              uniqIf($session_id, $session_id != ''), max(timestamp) \
-         FROM events WHERE event = '$exception' AND {filters} AND {issue} = {id}";
+         FROM events WHERE event = '$exception' AND {{filters}} AND {{issue}} = {{id}} AND {}",
+        searched(&query.search)
+    );
     let shares = "SELECT part.1 AS name, part.2 AS value, count() AS found FROM ( \
              SELECT arrayJoin(arrayZip({names}, [ \
                  toString(properties.$browser), toString(properties.$os), \
@@ -460,9 +522,12 @@ pub async fn numbers(
              FROM events WHERE event = '$exception' AND {filters} AND {issue} = {id}) \
          WHERE isNotNull(value) GROUP BY name, value ORDER BY found DESC LIMIT 10 BY name";
     let ids = [issue];
-    let totals = exceptions.run(totals, json!({ "id": issue }));
+    let totals = exceptions.run(
+        &totals,
+        json!({"id": issue, "search": pattern(&query.search)}),
+    );
     let shares = exceptions.run(shares, json!({"id": issue, "names": BREAKDOWNS}));
-    let volumes = exceptions.volumes(&ids, width);
+    let volumes = exceptions.volumes(&ids, width, &query.search);
     let (totals, shares, volumes) = futures::try_join!(totals, shares, volumes)?;
     let mut numbers = Numbers::default();
     let mut last_seen = None;
@@ -498,9 +563,15 @@ pub async fn numbers(
 #[serde(default)]
 pub struct EventQuery {
     date_range: Range,
-    #[schema(value_type = Vec<Object>)]
+    #[schema(value_type = Object)]
     filters: Value,
     filter_test_accounts: bool,
+    /// Text of the exception, the address, or the email address of the person.
+    search: String,
+    /// Only this one.
+    uuid: Option<Uuid>,
+    /// Only those of a session that has a recording.
+    with_recording: bool,
     /// Up to 100.
     limit: Option<i64>,
     offset: Option<i64>,
@@ -551,14 +622,33 @@ pub async fn events(
         without_tests: query.filter_test_accounts,
     };
     let (limit, offset) = page(Some(query.limit.unwrap_or(20).min(100)), query.offset);
+    super::check_text("search", &query.search, 400)?;
+    let one = match query.uuid {
+        Some(_) => "uuid = {uuid}",
+        None => "true",
+    };
+    let recorded = match query.with_recording {
+        true => {
+            "$session_id IN (SELECT session_id FROM session_replay_events \
+                WHERE start_time >= toDateTime({from}) - INTERVAL 1 DAY)"
+        }
+        false => "true",
+    };
     let sql = format!(
         "SELECT uuid, timestamp, distinct_id, person_id, $session_id, properties FROM events \
          WHERE event = '$exception' AND {{filters}} AND {{issue}} = {{id}} \
+             AND {one} AND {recorded} AND {} \
          ORDER BY timestamp DESC, uuid LIMIT {} OFFSET {}",
+        searched(&query.search),
         limit + 1,
         offset.min(100_000)
     );
-    let mut rows = exceptions.run(&sql, json!({ "id": issue })).await?;
+    let mut rows = exceptions
+        .run(
+            &sql,
+            json!({"id": issue, "uuid": query.uuid, "search": pattern(&query.search)}),
+        )
+        .await?;
     let has_more = rows.len() > limit as usize;
     rows.truncate(limit as usize);
     let mut room = Room::default();
@@ -605,4 +695,148 @@ pub async fn events(
         }
     }
     Ok(Json(EventList { results, has_more }))
+}
+
+#[derive(Debug, Default, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct BreakdownQuery {
+    date_range: Range,
+    #[schema(value_type = Object)]
+    filters: Value,
+    filter_test_accounts: bool,
+    search: String,
+    /// Name of a property of the events.
+    property: String,
+    /// Up to 500.
+    limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct IssueValueCount {
+    /// None: events without the property.
+    value: Option<String>,
+    count: u64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct IssueBreakdown {
+    /// Of all values, also of those that are not in the list.
+    total: u64,
+    /// The most frequent first.
+    results: Vec<IssueValueCount>,
+}
+
+/// Counts the values that a property has in the events of an issue.
+#[utoipa::path(post, path = "/api/projects/{team_id}/error_tracking/issues/{id}/breakdown",
+    operation_id = "getErrorIssueBreakdown", tag = "error_tracking",
+    params(("team_id" = i64, Path), ("id" = Uuid, Path)), request_body = BreakdownQuery,
+    responses((status = 200, body = IssueBreakdown), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+pub async fn breakdown(
+    State(context): State<Context>,
+    Path((team, id)): Path<(TeamId, Uuid)>,
+    headers: HeaderMap,
+    body: Body<BreakdownQuery>,
+) -> Result<Json<IssueBreakdown>, ApiError> {
+    let team = context.auth.team(&headers, team, READ).await?.team;
+    let query = read_body(body)?;
+    super::check_text("property", &query.property, 400)?;
+    super::check_text("search", &query.search, 400)?;
+    // Braces would be read as a placeholder.
+    if query.property.is_empty() || query.property.contains(['{', '}']) {
+        return Err(ApiError::invalid("property", "Pick a property."));
+    }
+    let issue = find(&context, team.id, id).await?.id;
+    let exceptions = Exceptions {
+        context: &context,
+        team: team.id,
+        span: Span::read(&team, &query.date_range)?,
+        filters: &query.filters,
+        without_tests: query.filter_test_accounts,
+    };
+    let name = query.property.replace('\\', "\\\\").replace('`', "\\`");
+    let limit = query.limit.unwrap_or(100).clamp(1, MAX_VALUES as i64);
+    let events = format!(
+        "FROM events WHERE event = '$exception' AND {{filters}} AND {{issue}} = {{id}} AND {}",
+        searched(&query.search)
+    );
+    let values = json!({"id": issue, "search": pattern(&query.search)});
+    let all = format!("SELECT count() {events}");
+    let sql = format!(
+        "SELECT nullIf(toString(properties.`{name}`), '') AS value, count() AS found {events} \
+         GROUP BY value ORDER BY found DESC, value LIMIT {limit}"
+    );
+    let all = exceptions.run(&all, values.clone());
+    let (all, rows) = futures::try_join!(all, exceptions.run(&sql, values))?;
+    let total = all.first().and_then(|row| row.first());
+    let total = total.map_or(0, read_count);
+    let results = rows.iter().filter_map(|row| {
+        let [value, count] = &row[..] else {
+            return None;
+        };
+        Some(IssueValueCount {
+            value: read_text(value),
+            count: read_count(count),
+        })
+    });
+    Ok(Json(IssueBreakdown {
+        total,
+        results: results.collect(),
+    }))
+}
+
+#[derive(Debug, Default, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct RuleTest {
+    /// Dates such as `-7d`.
+    date_range: Range,
+    /// The property group of a rule.
+    #[schema(value_type = Object)]
+    filters: Value,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RuleTestResult {
+    exceptions: u64,
+    issues: u64,
+}
+
+/// Counts the stored exceptions that a rule with these filters would match.
+#[utoipa::path(post, path = "/api/projects/{team_id}/error_tracking/rules/{kind}/test",
+    operation_id = "testErrorRule", tag = "error_tracking",
+    params(("team_id" = i64, Path), ("kind" = inline(super::rules::Kind), Path)),
+    request_body = RuleTest,
+    responses((status = 200, body = RuleTestResult), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+pub async fn test_rule(
+    State(context): State<Context>,
+    Path((team, _)): Path<(TeamId, super::rules::Kind)>,
+    headers: HeaderMap,
+    body: Body<RuleTest>,
+) -> Result<Json<RuleTestResult>, ApiError> {
+    let team = context.auth.team(&headers, team, READ).await?.team;
+    let query = read_body(body)?;
+    // What cannot be saved cannot be tried either.
+    let checked = Filter::read(&query.filters, &mut Budget::default());
+    checked.map_err(|detail| ApiError::invalid("filters", detail))?;
+    let exceptions = Exceptions {
+        context: &context,
+        team: team.id,
+        span: Span::read(&team, &query.date_range)?,
+        filters: &query.filters,
+        without_tests: false,
+    };
+    let sql = "SELECT count(), count(DISTINCT {issue}) FROM events \
+         WHERE event = '$exception' AND {filters}";
+    let rows = exceptions.run(sql, json!({})).await?;
+    let count = |place: usize| {
+        let value = rows.first().and_then(|row| row.get(place));
+        value.map_or(0, read_count)
+    };
+    Ok(Json(RuleTestResult {
+        exceptions: count(0),
+        issues: count(1),
+    }))
 }

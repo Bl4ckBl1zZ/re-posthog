@@ -21,14 +21,14 @@ export function readExceptions(properties: Record<string, unknown>): Exception[]
 }
 
 /** The place of the error comes last from the SDKs, and first here. */
-const framesOf = ({ stacktrace }: Exception): Frame[] =>
+export const framesOf = ({ stacktrace }: Exception): Frame[] =>
   Array.isArray(stacktrace?.frames) ? stacktrace.frames.toReversed() : []
 
-const placeOf = ({ source, module, line, column }: Frame) =>
+export const placeOf = ({ source, module, line, column }: Frame) =>
   [source ?? module ?? 'unknown', line, line === undefined ? undefined : column]
     .filter((part) => part !== undefined)
     .join(':')
-const nameOf = (frame: Frame) => frame.resolved_name || frame.mangled_name || '<anonymous>'
+export const nameOf = (frame: Frame) => frame.resolved_name || frame.mangled_name || '<anonymous>'
 
 export function stackText(exceptions: readonly Exception[]): string {
   return exceptions
@@ -39,8 +39,26 @@ export function stackText(exceptions: readonly Exception[]): string {
     .join('\n')
 }
 
+const SHOW_ALL = 'errors.library-frames'
+
+function remembersAll(): boolean {
+  try {
+    return localStorage.getItem(SHOW_ALL) === 'true'
+  } catch {
+    return false
+  }
+}
+
 export function StackTrace({ exceptions }: { exceptions: readonly Exception[] }) {
-  const [showAll, setShowAll] = useState(false)
+  const [showAll, setAll] = useState(remembersAll)
+  const setShowAll = (next: boolean) => {
+    setAll(next)
+    try {
+      localStorage.setItem(SHOW_ALL, String(next))
+    } catch {
+      // It lasts until the page is closed.
+    }
+  }
   const all = exceptions.flatMap(framesOf)
   const ids = [...new Set(all.map(({ raw_id }) => raw_id).filter(Boolean))]
   const contexts = useQuery(framesQuery(useTeamId(), ids)).data

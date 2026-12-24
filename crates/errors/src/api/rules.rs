@@ -15,8 +15,8 @@ use sqlx::Row as _;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use super::issues::{Assignee, Severity, check_tag};
-use super::{Body, READ, WRITE, check_text, read_body, record};
+use super::issues::{Assignee, Severity, Success, check_tag};
+use super::{Body, ErrorItemIds, READ, WRITE, check_text, read_body, record};
 use crate::rules;
 
 const SCOPE: &str = "ErrorTrackingRule";
@@ -64,6 +64,7 @@ pub struct ErrorRule {
     tag: Option<String>,
     order_key: i32,
     created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -155,7 +156,7 @@ async fn find(
 ) -> Result<Vec<ErrorRule>, ApiError> {
     let rows = sqlx::query(
         "SELECT id, filters, description, assignee_id, sampling_rate, severity, tag, \
-             order_key, created_at \
+             order_key, created_at, updated_at \
          FROM error_rules WHERE team_id = $1 AND kind = $2 AND ($3::uuid IS NULL OR id = $3) \
          ORDER BY order_key, created_at, id",
     )
@@ -177,6 +178,7 @@ async fn find(
             tag: row.try_get("tag")?,
             order_key: row.try_get("order_key")?,
             created_at: row.try_get("created_at")?,
+            updated_at: row.try_get("updated_at")?,
         })
     });
     rules.collect()
@@ -336,6 +338,39 @@ pub async fn delete(
     record(&mut transaction, &access, item, "deleted", detail).await?;
     transaction.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Deletes several rules of a kind.
+#[utoipa::path(post, path = "/api/projects/{team_id}/error_tracking/rules/{kind}/bulk_delete",
+    operation_id = "bulkDeleteErrorRules", tag = "error_tracking",
+    params(("team_id" = i64, Path), ("kind" = inline(Kind), Path)), request_body = ErrorItemIds,
+    responses((status = 200, body = Success), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+pub async fn delete_many(
+    State(context): State<Context>,
+    Path((team, kind)): Path<(TeamId, Kind)>,
+    headers: HeaderMap,
+    body: Body<ErrorItemIds>,
+) -> Result<Json<Success>, ApiError> {
+    let access = context.auth.team(&headers, team, WRITE).await?;
+    let ids = ErrorItemIds::read(body)?;
+    let mut transaction = context.postgres.begin().await?;
+    let deleted: Vec<Uuid> = sqlx::query_scalar(
+        "DELETE FROM error_rules WHERE team_id = $1 AND kind = $2 AND id = ANY($3) RETURNING id",
+    )
+    .bind(access.team.id)
+    .bind(kind.name())
+    .bind(ids)
+    .fetch_all(&mut *transaction)
+    .await?;
+    for id in deleted {
+        let item = (SCOPE, &*id.to_string());
+        let detail = json!({ "kind": kind.name() });
+        record(&mut transaction, &access, item, "deleted", detail).await?;
+    }
+    transaction.commit().await?;
+    Ok(Json(Success { success: true }))
 }
 
 #[derive(Debug, Deserialize, ToSchema)]

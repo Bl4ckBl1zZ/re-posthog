@@ -1,6 +1,8 @@
+import type { QueryNode } from '@/api/query'
 import { fail, type MockFeature } from '@/testing/mock'
+import { answerQueries, type MockAnswer } from '@/testing/query'
 
-import type { CodeContext, Frame, IssueDetail, IssueEvent, ListedIssue, Numbers, Rule, SymbolSet } from './api'
+import type { CodeContext, Frame, IssueDetail, IssueEvent, IssueLink, ListedIssue, Numbers, Release, Rule, SpikeEvent, SymbolSet } from './api'
 
 const at = (minutes: number) => new Date(Date.UTC(2026, 11, 22, 13, 0) - minutes * 60_000).toISOString()
 
@@ -41,7 +43,10 @@ const eventOf = (issue: ListedIssue, index: number): IssueEvent => ({
   has_recording: index % 2 === 0,
   properties: {
     $browser: 'Chrome',
+    $lib: 'web',
     $current_url: 'https://shop.example.com/cart',
+    $exception_fingerprint: 'fingerprint-0',
+    plan: index % 3 === 0 ? 'pro' : 'free',
     $exception_list: [
       {
         type: issue.name,
@@ -60,7 +65,46 @@ const eventOf = (issue: ListedIssue, index: number): IssueEvent => ({
   },
 })
 
-export const mock: MockFeature = () => {
+/** Of one property: most have a value, and a few exceptions do not have it. */
+const VALUES: Record<string, [value: string | null, count: number][]> = {
+  $browser: [
+    ['Chrome', 90],
+    ['Firefox', 20],
+    [null, 10],
+  ],
+  $os: [['Windows', 120]],
+  $app_version: [
+    ['1.4.0', 100],
+    ['1.3.2', 20],
+  ],
+  $exception_fingerprint: [['fingerprint-0', 120]],
+}
+
+/** What happened in the session, and which issues are new. */
+function answer({ query, values }: QueryNode): MockAnswer | undefined {
+  const text = String(query)
+  if (text.includes('AS issues') && text.includes('min(timestamp) AS first')) {
+    return { columns: ['period', 'issues'], results: [['2026-12-21 00:00:00', 2]] }
+  }
+  if (!text.includes('event NOT IN {left_out}')) return undefined
+  const { at: time } = values as { at: string }
+  const before = (seconds: number) => new Date(Date.parse(time) - seconds * 1000).toISOString()
+  const row = (id: number, event: string, seconds: number, url: string | null) => [
+    `0195dddf-0000-7000-8000-${String(id).padStart(12, '0')}`,
+    event,
+    before(seconds),
+    url,
+    null,
+    null,
+    null,
+  ]
+  return {
+    results: [row(1, '$pageview', 90, 'https://shop.example.com/products'), row(2, 'added to cart', 30, null)],
+  }
+}
+
+export const mock: MockFeature = (world) => {
+  answerQueries(world, 'errors', { HogQLQuery: answer })
   let nextId = 100
   let issues: (ListedIssue & IssueDetail)[] = NAMES.map(([name, description, source], index) => ({
     id: `0195eeee-0000-7000-8000-${String(index + 1).padStart(12, '0')}`,
@@ -75,6 +119,8 @@ export const mock: MockFeature = () => {
     last_seen: at(index * 60),
     library: 'web',
     source,
+    function: ['total', 'pay', null][index] ?? null,
+    links: [],
     aggregations: numbers(index),
     fingerprints: [{ fingerprint: `fingerprint-${index}`, first_seen: at(9000) }],
   }))
@@ -95,6 +141,23 @@ export const mock: MockFeature = () => {
           severity: null,
           tag: null,
           order_key: 0,
+          created_at: at(9000),
+          updated_at: at(4000),
+        },
+        {
+          id: 'r2',
+          filters: {
+            type: 'OR',
+            values: [{ type: 'event', key: '$browser', operator: 'exact', value: ['Internet Explorer'] }],
+          },
+          description: '',
+          assignee: null,
+          sampling_rate: 1,
+          severity: null,
+          tag: null,
+          order_key: 1,
+          created_at: at(8000),
+          updated_at: at(8000),
         },
       ],
     ],
@@ -121,6 +184,37 @@ export const mock: MockFeature = () => {
       release_project: null,
     },
   ]
+  const releases: Release[] = [
+    {
+      id: 'v1',
+      hash_id: 'v1',
+      created_at: at(3000),
+      version: '1.4.0',
+      project: 'shop',
+      metadata: {
+        git: {
+          commit_id: '0123456789abcdef0123456789abcdef01234567',
+          branch: 'main',
+          repo_name: 'shop',
+          remote_url: 'git@github.com:example/shop.git',
+        },
+      },
+    },
+  ]
+  const spikeEvents: SpikeEvent[] = [
+    {
+      id: 'e1',
+      issue_id: issues[0]?.id ?? '',
+      issue_name: 'TypeError',
+      detected_at: at(600),
+      computed_baseline: 12,
+      current_bucket_value: 640,
+    },
+  ]
+  const eventsOf = (id: string | undefined, isRecorded: boolean) => {
+    const issue = find(id)
+    return Array.from({ length: 10 }, (_, n) => eventOf(issue, n)).filter((event) => !isRecorded || event.has_recording)
+  }
   const find = (id: string | undefined) => {
     const issue = issues.find((item) => item.id === id)
     if (!issue) throw fail(404, 'not_found', 'Not found.')
@@ -135,6 +229,7 @@ export const mock: MockFeature = () => {
           (body.severity === null || issue.severity === body.severity) &&
           (body.tag === null || issue.tags.includes(body.tag as string)) &&
           (body.assignee === null || issue.assignee?.id === body.assignee) &&
+          !((body.exclude ?? []) as string[]).includes(issue.id) &&
           `${issue.name} ${issue.description}`.toLowerCase().includes(search),
       )
       return { count: results.length, results }
@@ -195,9 +290,31 @@ export const mock: MockFeature = () => {
       }
     },
     'POST /api/projects/:team/error_tracking/issues/:id/events': ({ params, body }) => {
-      const issue = find(params.id)
+      const all = eventsOf(params.id, body.with_recording === true)
+      if (typeof body.uuid === 'string') return { results: all.filter(({ uuid }) => uuid === body.uuid), has_more: false }
+      const search = typeof body.search === 'string' ? body.search : ''
+      const found = search === '' || find(params.id).description.toLowerCase().includes(search.toLowerCase()) ? all : []
       const offset = Number(body.offset ?? 0)
-      return { results: Array.from({ length: 5 }, (_, n) => eventOf(issue, offset + n)), has_more: offset === 0 }
+      return { results: found.slice(offset, offset + 5), has_more: found.length > offset + 5 }
+    },
+    'POST /api/projects/:team/error_tracking/issues/:id/breakdown': ({ params, body }) => {
+      find(params.id)
+      const values = VALUES[String(body.property)] ?? [[null, 120] as [null, number]]
+      return {
+        total: values.reduce((sum, [, count]) => sum + count, 0),
+        results: values.slice(0, Number(body.limit)).map(([value, count]) => ({ value, count })),
+      }
+    },
+    'POST /api/projects/:team/error_tracking/issues/:id/links': ({ params, body }) => {
+      const issue = find(params.id)
+      const link: IssueLink = { id: `l${nextId++}`, url: String(body.url), created_at: at(0) }
+      issue.links = [...issue.links, link]
+      return issue
+    },
+    'DELETE /api/projects/:team/error_tracking/issues/:id/links/:link': ({ params }) => {
+      const issue = find(params.id)
+      issue.links = issue.links.filter(({ id }) => id !== params.link)
+      return issue
     },
     'POST /api/projects/:team/error_tracking/stack_frames/batch_get': ({ body }) => ({
       results: (body.raw_ids as string[]).map((raw_id) => ({
@@ -208,10 +325,31 @@ export const mock: MockFeature = () => {
     }),
     'GET /api/projects/:team/error_tracking/spike_detection_config': () => spikes,
     'PATCH /api/projects/:team/error_tracking/spike_detection_config': ({ body }) => Object.assign(spikes, body),
+    'GET /api/projects/:team/error_tracking/spike_events': () => ({ results: spikeEvents }),
+    'GET /api/projects/:team/error_tracking/releases': () => ({ count: releases.length, results: releases }),
+    'POST /api/projects/:team/error_tracking/rules/:kind/test': () => ({ exceptions: 40, issues: 2 }),
+    'POST /api/projects/:team/error_tracking/rules/:kind/bulk_delete': ({ params, body }) => {
+      const list = rules.get(params.kind ?? '') ?? []
+      rules.set(
+        params.kind ?? '',
+        list.filter(({ id }) => !(body.ids as string[]).includes(id)),
+      )
+      return { success: true }
+    },
     'GET /api/projects/:team/error_tracking/rules/:kind': ({ params }) => ({ results: rules.get(params.kind ?? '') ?? [] }),
     'POST /api/projects/:team/error_tracking/rules/:kind': ({ params, body }) => {
       const list = rules.get(params.kind ?? '') ?? []
-      const rule = { assignee: null, sampling_rate: 1, severity: null, tag: null, ...body, id: `r${nextId++}`, order_key: list.length } as Rule
+      const rule = {
+        assignee: null,
+        sampling_rate: 1,
+        severity: null,
+        tag: null,
+        created_at: at(0),
+        updated_at: at(0),
+        ...body,
+        id: `r${nextId++}`,
+        order_key: list.length,
+      } as Rule
       rules.set(params.kind ?? '', [...list, rule])
       return rule
     },
@@ -236,11 +374,19 @@ export const mock: MockFeature = () => {
       )
     },
     'GET /api/projects/:team/error_tracking/symbol_sets': ({ query }) => {
-      const results = sets.filter(({ ref }) => ref.includes(query.get('search') ?? ''))
+      const status = query.get('status')
+      const order = query.get('order_by') ?? '-created_at'
+      const key = order.replace('-', '') as 'created_at' | 'last_used'
+      const results = sets
+        .filter(({ ref }) => ref.includes(query.get('search') ?? ''))
+        .filter(({ has_uploaded_file }) => status === 'all' || status === null || has_uploaded_file === (status === 'valid'))
+        .toSorted((a, b) => a[key].localeCompare(b[key]) * (order.startsWith('-') ? -1 : 1))
       return { count: results.length, results }
     },
-    'DELETE /api/projects/:team/error_tracking/symbol_sets/:id': ({ params }) => {
-      sets = sets.filter(({ id }) => id !== params.id)
+    'POST /api/projects/:team/error_tracking/symbol_sets/bulk_delete': ({ body }) => {
+      sets = sets.filter(({ id }) => !(body.ids as string[]).includes(id))
+      return { success: true }
     },
+    'GET /api/projects/:team/error_tracking/symbol_sets/:id/download': () => ({ url: '/files/map' }),
   }
 }

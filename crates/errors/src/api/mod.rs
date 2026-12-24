@@ -29,20 +29,27 @@ pub fn routes() -> OpenApiRouter<Context> {
         .routes(routes!(queries::list))
         .routes(routes!(queries::numbers))
         .routes(routes!(queries::events))
+        .routes(routes!(queries::breakdown))
+        .routes(routes!(queries::test_rule))
         .routes(routes!(issues::get, issues::update))
         .routes(routes!(issues::assign))
         .routes(routes!(issues::merge))
         .routes(routes!(issues::split))
+        .routes(routes!(issues::add_link))
+        .routes(routes!(issues::remove_link))
         .routes(routes!(issues::bulk))
         .routes(routes!(issues::frames))
         .routes(routes!(issues::tags))
         .routes(routes!(rules::list, rules::create))
         .routes(routes!(rules::update, rules::delete))
         .routes(routes!(rules::reorder))
+        .routes(routes!(rules::delete_many))
         .routes(routes!(spikes::get, spikes::update))
+        .routes(routes!(spikes::events))
         .routes(routes!(releases::list, releases::create))
         .routes(routes!(releases::by_hash))
         .routes(routes!(symbols::list))
+        .routes(routes!(symbols::delete_many))
         .routes(routes!(symbols::get, symbols::delete))
         .routes(routes!(symbols::check))
         .routes(routes!(symbols::start))
@@ -61,6 +68,23 @@ fn read_body<T>(body: Body<T>) -> Result<T, ApiError> {
         attr: None,
     })?;
     Ok(body.0)
+}
+
+/// Things to delete together.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+pub struct ErrorItemIds {
+    /// Up to 1000. Those that are gone already do not matter.
+    ids: Vec<uuid::Uuid>,
+}
+
+impl ErrorItemIds {
+    fn read(body: Body<Self>) -> Result<Vec<uuid::Uuid>, ApiError> {
+        let ids = read_body(body)?.ids;
+        match ids.len() {
+            1..=1000 => Ok(ids),
+            _ => Err(ApiError::invalid("ids", "Pick 1 to 1000.")),
+        }
+    }
 }
 
 /// For lists in pages.

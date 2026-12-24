@@ -1533,6 +1533,17 @@ async fn spikes() {
     assert_eq!(message["properties"]["computed_baseline"], 1.0);
     // Not again for a while.
     assert!(find().await.is_empty());
+    let events = s.ask(Method::GET, "spike_events", Value::Null).await;
+    let events = events["results"].as_array().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["issue_id"], sudden["$exception_issue_id"]);
+    assert_eq!(events[0]["current_bucket_value"], 5);
+    assert_eq!(events[0]["computed_baseline"], 1.0);
+    let stranger = s.other.id.0.to_string();
+    let stranger = s
+        .request(Method::GET, "spike_events", &stranger, Value::Null)
+        .await;
+    assert_eq!(stranger.status, 404);
 }
 
 fn filters(key: &str, value: &str) -> Value {
@@ -1913,6 +1924,214 @@ async fn lists_with_counts() {
     assert_eq!(events[1]["session_id"], "session-1");
     assert_eq!(events[1]["has_recording"], false);
     assert_eq!(frame(&events[1]["properties"])["resolved_name"], "buy");
+}
+
+#[tokio::test]
+async fn parts_of_an_issue() {
+    let s = setup().await;
+    let now = Utc::now();
+    let mut ids = vec![];
+    for (n, browser) in ["Firefox", "Firefox", "it's `odd` \\", ""]
+        .into_iter()
+        .enumerate()
+    {
+        let mut event = python("buy");
+        event["$exception_fingerprint"] = "buy".into();
+        event["$session_id"] = format!("part-{n}").into();
+        if !browser.is_empty() {
+            event["$browser"] = browser.into();
+            event["odd ` name \\"] = "x".into();
+        }
+        let at = now - TimeDelta::hours(n as i64 + 1);
+        ids.push(s.capture(event, n as u128 + 1, at).await.unwrap());
+    }
+    let sell = s.capture(python("sell"), 1, now).await.unwrap();
+    let id = ids[0]["$exception_issue_id"].as_str().unwrap();
+    let ask = async |part: &str, body: Value| {
+        s.ask(Method::POST, &format!("issues/{id}/{part}"), body)
+            .await
+    };
+
+    // Every property, with those that do not have it.
+    let shares = ask("breakdown", json!({"property": "$browser"})).await;
+    let expected = json!({"total": 4, "results": [{"value": "Firefox", "count": 2},
+        {"value": "it's `odd` \\", "count": 1}, {"value": null, "count": 1}]});
+    assert_eq!(shares["total"], expected["total"]);
+    for one in expected["results"].as_array().unwrap() {
+        assert!(shares["results"].as_array().unwrap().contains(one), "{one}");
+    }
+    let odd = ask("breakdown", json!({"property": "odd ` name \\", "limit": 1})).await;
+    assert_eq!(odd, json!({"total": 4, "results": [{"value": "x", "count": 3}]}));
+    for wrong in ["", "a{b}"] {
+        let body = json!({ "property": wrong });
+        s.refused(&format!("issues/{id}/breakdown"), body).await;
+    }
+
+    // One of them, and those with some text.
+    let all = ask("events", json!({})).await["results"].clone();
+    assert_eq!(all.as_array().unwrap().len(), 4);
+    let one = ask("events", json!({ "uuid": all[2]["uuid"] })).await;
+    assert_eq!(one["results"].as_array().unwrap().len(), 1);
+    assert_eq!(one["results"][0]["uuid"], all[2]["uuid"]);
+    let count = async |search: &str| {
+        let events = ask("events", json!({ "search": search })).await;
+        let numbers = ask("numbers", json!({ "search": search })).await;
+        let events = events["results"].as_array().unwrap().len();
+        assert_eq!(numbers["occurrences"], events, "{search}");
+        events
+    };
+    assert_eq!(count("BUY").await, 4);
+    assert_eq!(count("d3").await, 1);
+    assert_eq!(count("100%").await, 0);
+    // None of these sessions has a recording.
+    let recorded = ask("events", json!({"with_recording": true})).await;
+    assert_eq!(recorded["results"], json!([]));
+
+    // One of two filters is enough.
+    let filter = |key: &str, value: &str| json!({"type": "event", "key": key, "value": [value], "operator": "exact"});
+    let pair = [filter("$browser", "Firefox"), filter("$session_id", "part-3")];
+    let any = json!({"type": "OR", "values": pair});
+    let any = ask("numbers", json!({ "filters": any })).await;
+    assert_eq!(any["occurrences"], 3);
+    let both = ask("numbers", json!({ "filters": pair })).await;
+    assert_eq!(both["occurrences"], 0);
+
+    let list = s.issues(json!({ "exclude": [id] })).await;
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["id"], sell["$exception_issue_id"]);
+    assert_eq!(list[0]["function"], "sell");
+    let many = vec![Uuid::nil(); 1001];
+    s.refused("issues/query", json!({ "exclude": many })).await;
+}
+
+#[tokio::test]
+async fn links_to_tickets() {
+    let s = setup().await;
+    let mut ids = vec![];
+    for name in ["a", "b"] {
+        let event = s.capture(python(name), 1, Utc::now()).await.unwrap();
+        ids.push(event["$exception_issue_id"].as_str().unwrap().to_owned());
+    }
+    let path = |n: usize| format!("issues/{}/links", ids[n]);
+    let ticket = json!({"url": " https://tickets.example/A-1 "});
+    s.ask(Method::POST, &path(0), ticket.clone()).await;
+    let twice = s.ask(Method::POST, &path(0), ticket.clone()).await;
+    assert_eq!(twice["links"].as_array().unwrap().len(), 1);
+    assert_eq!(twice["links"][0]["url"], "https://tickets.example/A-1");
+    for wrong in ["", "tickets", "javascript:alert(1)", "https://a:b@c.example/"] {
+        s.refused(&path(0), json!({ "url": wrong })).await;
+    }
+    // They come along when issues are merged.
+    s.ask(Method::POST, &path(1), ticket).await;
+    let other = json!({"url": "https://tickets.example/A-2"});
+    s.ask(Method::POST, &path(1), other).await;
+    let merge = format!("issues/{}/merge", ids[0]);
+    let merged = s
+        .ask(Method::POST, &merge, json!({ "ids": [ids[1]] }))
+        .await;
+    let links = merged["links"].as_array().unwrap();
+    assert_eq!(links.len(), 2);
+    let link = format!("{}/{}", path(0), links[0]["id"].as_str().unwrap());
+    let left = s.ask(Method::DELETE, &link, Value::Null).await;
+    assert_eq!(left["links"].as_array().unwrap().len(), 1);
+    let caller = s.team.id.0.to_string();
+    let again = s.request(Method::DELETE, &link, &caller, Value::Null).await;
+    assert_eq!(again.status, 404);
+    let reader = format!("{caller} readonly");
+    let body = json!({"url": "https://tickets.example/A-3"});
+    let answer = s.request(Method::POST, &path(0), &reader, body).await;
+    assert_eq!(answer.status, 403);
+}
+
+#[tokio::test]
+async fn trying_and_deleting_rules() {
+    let s = setup().await;
+    for (n, name) in ["a", "a", "b"].into_iter().enumerate() {
+        let at = Utc::now() - TimeDelta::days(n as i64 * 5);
+        s.capture(error(name, "x"), 1, at).await.unwrap();
+    }
+    let test = async |filters: Value, from: &str| {
+        let body = json!({"filters": filters, "date_range": {"date_from": from}});
+        s.ask(Method::POST, "rules/suppression_rules/test", body)
+            .await
+    };
+    let type_a = filters("$exception_types", "a");
+    let found = test(type_a.clone(), "-1d").await;
+    assert_eq!(found, json!({"exceptions": 1, "issues": 1}));
+    let found = test(type_a.clone(), "-30d").await;
+    assert_eq!(found, json!({"exceptions": 2, "issues": 1}));
+    let any = json!({"type": "OR", "values": [type_a.clone(), filters("$exception_types", "b")]});
+    let found = test(any, "-30d").await;
+    assert_eq!(found, json!({"exceptions": 3, "issues": 2}));
+    let none = json!({"type": "AND", "values": []});
+    s.refused("rules/tag_rules/test", json!({ "filters": none }))
+        .await;
+
+    let mut rules = vec![];
+    for _ in 0..3 {
+        let rule = json!({ "filters": type_a });
+        let rule = s.ask(Method::POST, "rules/suppression_rules", rule).await;
+        assert_eq!(rule["created_at"], rule["updated_at"]);
+        rules.push(rule["id"].clone());
+    }
+    let delete = json!({"ids": [rules[0], rules[2], Uuid::new_v4()]});
+    // They are of another kind.
+    s.ask(Method::POST, "rules/grouping_rules/bulk_delete", delete.clone())
+        .await;
+    let left = async || {
+        let left = s.ask(Method::GET, "rules/suppression_rules", Value::Null);
+        left.await["results"].as_array().unwrap().clone()
+    };
+    assert_eq!(left().await.len(), 3);
+    s.ask(Method::POST, "rules/suppression_rules/bulk_delete", delete)
+        .await;
+    let left = left().await;
+    assert_eq!((left.len(), &left[0]["id"]), (1, &rules[1]));
+    s.refused("rules/suppression_rules/bulk_delete", json!({"ids": []}))
+        .await;
+}
+
+#[tokio::test]
+async fn sorting_and_deleting_source_maps() {
+    let s = setup().await;
+    let git = json!({"git": {"commit_id": "ABCDEF123"}});
+    let release = json!({"version": "1.0", "project": "shop", "metadata": git});
+    let release = s.ask(Method::POST, "releases", release).await;
+    for chunk in ["one", "two", "three"] {
+        s.upload(chunk, b"x".to_vec(), chunk).await;
+    }
+    sqlx::query(
+        "UPDATE error_symbol_sets SET release_id = $2::uuid, last_used = now() + interval '1 day' \
+         WHERE team_id = $1 AND ref = 'one'",
+    )
+    .bind(s.team.id)
+    .bind(release["id"].as_str().unwrap())
+    .execute(&s.context.postgres)
+    .await
+    .unwrap();
+    let list = async |query: &str| {
+        let list = s.ask(Method::GET, &format!("symbol_sets?{query}"), Value::Null);
+        let list = list.await["results"].as_array().unwrap().clone();
+        let names = list.iter().map(|set| set["ref"].as_str().unwrap().to_owned());
+        (names.collect::<Vec<_>>(), list)
+    };
+    assert_eq!(list("").await.0, ["three", "two", "one"]);
+    assert_eq!(list("order_by=created_at").await.0, ["one", "two", "three"]);
+    assert_eq!(list("order_by=-last_used").await.0[0], "one");
+    assert_eq!(list("search=abcdef1").await.0, ["one"]);
+    let caller = s.team.id.0.to_string();
+    let wrong = "symbol_sets?order_by=size";
+    let wrong = s.request(Method::GET, wrong, &caller, Value::Null).await;
+    assert_eq!(wrong.status, 400);
+
+    let all = list("").await.1;
+    let ids = json!({"ids": [all[0]["id"], all[1]["id"]]});
+    let reader = format!("{caller} readonly");
+    let path = "symbol_sets/bulk_delete";
+    let answer = s.request(Method::POST, path, &reader, ids.clone()).await;
+    assert_eq!(answer.status, 403);
+    s.ask(Method::POST, path, ids).await;
+    assert_eq!(list("").await.0, ["one"]);
 }
 
 #[tokio::test]

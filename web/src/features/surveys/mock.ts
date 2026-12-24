@@ -1,8 +1,8 @@
 import { fail, type MockFeature, page } from '@/testing/mock'
 import { mockState } from '@/testing/state'
 
-import type { SurveyResponse, SurveyStats } from './api'
-import type { Survey } from './model'
+import type { AnswerFilter, SurveyResponse, SurveyStats } from './api'
+import { statusOf, type Survey } from './model'
 
 const base: Survey = {
   id: '0190aaaa-0000-7000-8000-000000000001',
@@ -62,6 +62,9 @@ const draft: Survey = {
 const response = (id: number, score: string, choices: string[], text?: string): SurveyResponse => ({
   uuid: `0190bbbb-0000-7000-8000-00000000000${id}`,
   distinct_id: `visitor-${id}`,
+  person_id: `0190cccc-0000-7000-8000-00000000000${id}`,
+  // Server SDKs send none.
+  session_id: id === 1 ? null : `0190dddd-0000-7000-8000-00000000000${id}`,
   submitted_at: `2026-12-0${id}T10:00:00Z`,
   completed: text !== undefined,
   archived: false,
@@ -73,10 +76,10 @@ const response = (id: number, score: string, choices: string[], text?: string): 
   extra: { browser: 'Chrome' },
 })
 
-const event = (total: number) => ({ total_count: total, unique_persons: total })
+const event = (total: number, people = total) => ({ total_count: total, unique_persons: people })
 const STATS: SurveyStats = {
-  stats: { 'survey shown': event(40), 'survey sent': event(12), 'survey dismissed': event(8) },
-  rates: { response_rate: 30, dismissal_rate: 20 },
+  stats: { 'survey shown': event(40, 25), 'survey sent': event(12, 10), 'survey dismissed': event(8, 5) },
+  rates: { response_rate: 30, dismissal_rate: 20, unique_users_response_rate: 40, unique_users_dismissal_rate: 20 },
   days: [
     { day: '2026-12-01', shown: 20, sent: 5, dismissed: 3 },
     { day: '2026-12-02', shown: 12, sent: 4, dismissed: 5 },
@@ -118,6 +121,7 @@ const STATS: SurveyStats = {
 
 export const surveys = mockState(() => ({
   items: [base, draft],
+  deleted: [] as Survey[],
   responses: [response(4, '10', ['Speed'], 'Great work'), response(2, '4', ['Price', 'A dark theme'], 'Too slow'), response(1, '9', [])],
 }))
 
@@ -151,7 +155,9 @@ export const mock: MockFeature = (world) => {
         state.items.filter(
           (item) =>
             String(item.archived) === (query.get('archived') ?? 'false') &&
-            item.name.toLowerCase().includes((query.get('search') ?? '').toLowerCase()),
+            item.name.toLowerCase().includes((query.get('search') ?? '').toLowerCase()) &&
+            [null, item.type].includes(query.get('type')) &&
+            [null, statusOf(item)].includes(query.get('status')),
         ),
       ),
     'POST /api/projects/:team/surveys/': ({ body }) => {
@@ -165,8 +171,15 @@ export const mock: MockFeature = (world) => {
       return change(params.id, body)
     },
     'DELETE /api/projects/:team/surveys/:id/': ({ params }) => {
-      find(params.id)
+      state.deleted.push(find(params.id))
       state.items = state.items.filter((item) => item.id !== params.id)
+    },
+    'POST /api/projects/:team/surveys/:id/restore/': ({ params }) => {
+      const back = state.deleted.find((item) => item.id === params.id)
+      if (!back) throw fail(404, 'not_found', 'Not found.')
+      state.deleted = state.deleted.filter((item) => item !== back)
+      state.items = [...state.items, back]
+      return back
     },
     'POST /api/projects/:team/surveys/:id/launch/': ({ params }) =>
       change(params.id, { start_date: '2026-12-23T09:00:00Z' }),
@@ -180,10 +193,22 @@ export const mock: MockFeature = (world) => {
     'GET /api/projects/:team/surveys/:id/stats/': ({ params }) =>
       params.id === base.id
         ? STATS
-        : { ...STATS, days: [], per_question_stats: [] },
+        : {
+            ...STATS,
+            stats: { 'survey shown': event(0), 'survey sent': event(0), 'survey dismissed': event(0) },
+            days: [],
+            per_question_stats: [],
+          },
     'GET /api/projects/:team/surveys/:id/responses/': ({ query }) => {
       const question = query.get('question_id')
-      const visible = state.responses.filter((item) => query.get('exclude_archived') !== 'true' || !item.archived)
+      // Enough for the tests: "is" with the answer itself.
+      const wanted = JSON.parse(query.get('answers') ?? '[]') as AnswerFilter[]
+      const fits = ({ answers }: SurveyResponse) =>
+        wanted.every(({ question_id: id, operator, value }) => {
+          const answer = [answers.find((one) => one.question_id === id)?.answer ?? []].flat()
+          return operator !== 'exact' || [value ?? []].flat().some((one) => answer.includes(String(one)))
+        })
+      const visible = state.responses.filter((item) => (query.get('exclude_archived') !== 'true' || !item.archived) && fits(item))
       const results = visible.flatMap((item) => {
         if (question === null) return [item]
         const answers = item.answers.filter((answer) => answer.question_id === question)
