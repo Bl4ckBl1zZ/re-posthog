@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { type QueryNode, type QueryRun, useQueryRun } from '@/api/query'
@@ -222,19 +222,35 @@ function LoadedAlert({ alert: given, ...props }: Omit<AlertDialogProps, 'alert' 
   const { team } = useCurrentProject()
   const insight = useQuery(watchedInsightQuery(team.id, given.insight.id))
   const { data: alert = given } = useQuery(alertQuery(team.id, given.id))
-  if (!insight.data) {
-    return (
-      <Dialog open onOpenChange={(next) => !next && props.onClose()} title="Edit alert" size="lg">
-        {insight.error ? <ErrorState error={insight.error} onRetry={() => void insight.refetch()} /> : <LoadingState />}
-      </Dialog>
-    )
-  }
-  return <EditAlert {...props} alert={alert} source={insight.data} />
+  const [guard, setGuard] = useState<Guard>({ sticky: false, closable: true })
+  return (
+    // One dialog for both. A second one would come in again when the insight is there.
+    <Dialog open {...guard} size="lg" onOpenChange={(next) => !next && props.onClose()} title="Edit alert">
+      {insight.data ? (
+        <EditAlert {...props} alert={alert} source={insight.data} onGuard={setGuard} />
+      ) : insight.error ? (
+        <ErrorState error={insight.error} onRetry={() => void insight.refetch()} />
+      ) : (
+        <LoadingState />
+      )}
+    </Dialog>
+  )
+}
+
+/** What the dialog must know of the form in it. */
+interface Guard {
+  sticky: boolean
+  closable: boolean
+}
+interface EditAlertProps extends Omit<AlertDialogProps, 'alert' | 'source' | 'onClose'> {
+  alert: Alert
+  source: Source & { short_id: string }
+  onGuard: (guard: Guard) => void
 }
 
 type EditTab = SummaryPart | 'history'
 
-function EditAlert({ alert, source, onClose, onSaved, onDeleted }: Omit<AlertDialogProps, 'alert' | 'source'> & { alert: Alert; source: Source & { short_id: string } }) {
+function EditAlert({ alert, source, onGuard, onSaved, onDeleted }: EditAlertProps) {
   const { team } = useCurrentProject()
   const me = useMe()
   const client = useQueryClient()
@@ -270,6 +286,8 @@ function EditAlert({ alert, source, onClose, onSaved, onDeleted }: Omit<AlertDia
     },
     onSuccess: onSaved,
   })
+  const isSaving = save.isPending
+  useEffect(() => onGuard({ sticky: isDirty, closable: !isSaving }), [onGuard, isDirty, isSaving])
   /** For what applies at once. */
   const change = useMutation({
     mutationFn: (body: Parameters<typeof updateAlert>[2]) => updateAlert(team.id, alert.id, body),
@@ -333,7 +351,7 @@ function EditAlert({ alert, source, onClose, onSaved, onDeleted }: Omit<AlertDia
     { value: 'history' as const, label: 'History', content: <AlertHistory id={alert.id} /> },
   ]
   return (
-    <Dialog open sticky={isDirty} size="lg" closable={!save.isPending} onOpenChange={(next) => !next && onClose()} title="Edit alert">
+    <>
       <Form<object>
         error={save.error}
         onSubmit={() => {
@@ -401,7 +419,7 @@ function EditAlert({ alert, source, onClose, onSaved, onDeleted }: Omit<AlertDia
       >
         Its history is lost as well. This cannot be undone.
       </ConfirmDialog>
-    </Dialog>
+    </>
   )
 }
 

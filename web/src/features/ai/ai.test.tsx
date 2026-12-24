@@ -127,7 +127,8 @@ test('old addresses lead to the page that has their place', () => {
 test('names a product that is missing, and the way instead', async () => {
   renderApp('/project/1/missing/heatmaps')
   expect(await screen.findByText('Heatmaps is not part of this app.')).toBeTruthy()
-  expect(screen.getByRole('link', { name: 'Session replay' }).getAttribute('href')).toBe('/project/1/replay')
+  const pages = within(screen.getByRole('list', { name: 'Pages for it' }))
+  expect(pages.getByRole('link', { name: 'Session replay' }).getAttribute('href')).toBe('/project/1/replay')
 })
 
 const drawer = (name: string) => screen.findByRole('dialog', { name })

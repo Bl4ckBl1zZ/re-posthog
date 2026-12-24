@@ -90,7 +90,9 @@ test('the address holds what the list shows', async () => {
 test('the way back from an issue has the filters of the list', async () => {
   const { user, router } = renderApp(`${LIST}?severity=high`)
   await user.click(await screen.findByRole('link', { name: 'TypeError' }))
-  await user.click(await screen.findByRole('link', { name: 'Issues' }))
+  // The list has a link with this name as well.
+  await screen.findByRole('list', { name: 'Exceptions' })
+  await user.click(screen.getByRole('link', { name: 'Issues' }))
   await waitFor(() => expect(router.state.location.pathname).toBe(LIST))
   expect(router.state.location.search).toMatchObject({ severity: 'high' })
 })
@@ -253,7 +255,8 @@ test('shows numbers, trends and releases', async () => {
   const trends = screen.getByRole('region', { name: 'Trends' })
   const link = within(trends).getByRole('link', { name: 'Open Exception volume as insight' })
   expect(link.getAttribute('href')).toMatch(/^\/project\/1\/insights\/new\?/)
-  expect(screen.getByRole('region', { name: 'Exceptions by release' })).toBeTruthy()
+  // The tile, and the table in it.
+  expect(screen.getAllByRole('region', { name: 'Exceptions by release' }).length).toBeGreaterThan(0)
 })
 
 test('chooses hours for a day and days for more', () => {

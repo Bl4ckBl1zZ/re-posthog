@@ -4,6 +4,7 @@ import { expect, test } from 'vitest'
 import { LEVELS } from '@/features/auth/api'
 import { INVITED } from '@/features/auth/mock'
 import { renderApp } from '@/testing/render'
+import { chooseInSubmenu } from '@/testing/submenu'
 import { sent, TEST_PASSWORD, type World } from '@/testing/world'
 
 const settings = (section: string) => `/project/1/settings/${section}`
@@ -21,7 +22,7 @@ async function openList(user: User, list: string) {
 
 async function pick(user: User, list: string, name: string) {
   await openList(user, list)
-  await user.click(await screen.findByRole('menuitem', { name }))
+  await chooseInSubmenu(name)
   return within(await screen.findByRole('dialog', { name }))
 }
 
@@ -72,6 +73,8 @@ test('how persons are stored and called', async () => {
   const names = await screen.findByLabelText('Properties for the name')
   const form = within(names.closest('form') ?? document.body)
   await user.type(names, 'customer{Enter} email ')
+  // What was typed counts when somebody goes on.
+  await user.tab()
   await user.click(form.getByRole('button', { name: 'Save' }))
   await screen.findByText('Project settings saved')
   expect(sent(world, 'PATCH', '/api/environments/1/')).toEqual([{ settings: { person_display_name_properties: ['customer', 'email'] } }])

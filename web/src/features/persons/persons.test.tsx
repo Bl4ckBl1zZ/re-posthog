@@ -5,6 +5,7 @@ import { groupColumns } from '@/features/events/kinds'
 import { makeView, savedViews } from '@/features/events/mock'
 import { fail } from '@/testing/mock'
 import { renderApp } from '@/testing/render'
+import { chooseInSubmenu } from '@/testing/submenu'
 import { sent } from '@/testing/world'
 
 import { personsExportUrl } from './api'
@@ -21,12 +22,13 @@ const row = async (table: string, name: string | RegExp) =>
 
 test('lists persons, loads more and searches', async () => {
   const { user, router, world } = renderApp('/project/1/persons')
-  const link = await screen.findByRole('link', { name: 'ada@example.com' })
+  // A link that opens a card first.
+  const link = await screen.findByRole('button', { name: 'ada@example.com' })
   expect(link.getAttribute('href')).toBe(`/project/1/persons/${ADA}`)
   expect(await screen.findByText('30 persons')).toBeTruthy()
-  expect(screen.queryByText('visitor-30')).toBeNull()
+  expect(screen.queryByText('user-30')).toBeNull()
   await user.click(screen.getByRole('button', { name: 'Load more' }))
-  expect((await screen.findAllByText('visitor-30')).length).toBeGreaterThan(0)
+  expect((await screen.findAllByText('user-30')).length).toBeGreaterThan(0)
   await user.type(screen.getByLabelText('Search persons'), 'grace')
   await waitFor(() => expect(screen.queryByText('ada@example.com')).toBeNull())
   await waitFor(() => expect(router.state.location.search).toMatchObject({ q: 'grace' }))
@@ -187,7 +189,7 @@ test('groups by type, with a page for each', async () => {
   await user.click(await screen.findByRole('link', { name: /globex/ }))
   expect(await screen.findByRole('heading', { name: 'globex/eu' })).toBeTruthy()
   const related = within(await screen.findByRole('table', { name: 'People of globex/eu' }))
-  expect((await related.findByRole('link', { name: 'ada@example.com' })).getAttribute('href')).toBe(`/project/1/persons/${ADA}`)
+  expect((await related.findByRole('button', { name: 'ada@example.com' })).getAttribute('href')).toBe(`/project/1/persons/${ADA}`)
   await user.click(screen.getByRole('tab', { name: 'Properties' }))
   await user.click(await screen.findByRole('button', { name: 'New property' }))
   const dialog = within(await screen.findByRole('dialog', { name: 'Add new property' }))
@@ -213,7 +215,7 @@ test('groups are sorted and filtered by properties, and have views', async () =>
   expect(screen.queryByRole('link', { name: /globex/ })).toBeNull()
   await user.click(screen.getByRole('button', { name: 'Views' }))
   await user.click(await screen.findByRole('menuitem', { name: /Large/ }))
-  await user.click(await screen.findByRole('menuitem', { name: 'Apply' }))
+  await chooseInSubmenu('Apply')
   await waitFor(() => expect(router.state.location.search).toMatchObject({ sort: 'properties.employees', view: 'g1' }))
   expect(await screen.findByRole('link', { name: /globex/ })).toBeTruthy()
   const last = world.requests.findLast(({ path }) => path === '/api/projects/1/groups/')
@@ -250,11 +252,11 @@ test('renames a group type', async () => {
 
 test('shows nobody twice who is in two pages', async () => {
   const { user, world } = renderApp('/project/1/persons')
-  expect((await screen.findAllByText('visitor-25')).length).toBeGreaterThan(0)
+  expect((await screen.findAllByText('user-25')).length).toBeGreaterThan(0)
   // Everybody moves one down, so the last one of this page is the first of the next one.
   people(world).persons.unshift(makePerson(99, 'new@example.com'))
   await user.click(screen.getByRole('button', { name: /more/i }))
-  await screen.findAllByText('visitor-30')
+  await screen.findAllByText('user-30')
   expect(screen.getAllByRole('checkbox', { name: 'Select visitor-25' })).toHaveLength(1)
 })
 

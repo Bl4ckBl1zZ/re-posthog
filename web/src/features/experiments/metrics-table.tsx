@@ -255,27 +255,28 @@ function Rows({ experiment, placed, order, reach, relative, isDragged, onDrag, o
   } else {
     const { baseline, variant_results: others } = result
     const row = (one: VariantResult, compared: ComparedVariant | undefined, isFirst: boolean) => (
-      <VariantRow
-        key={one.key}
-        experiment={experiment}
-        metric={metric}
-        baseline={baseline}
-        row={one}
-        compared={compared}
-        reach={reach}
-        relative={relative}
-        isOutdated={run.isOutdated}
-        head={isFirst && head}
-        details={
-          isFirst && (
-            <td rowSpan={height} className={cx(CELL, 'align-top')}>
-              <Button size="sm" aria-label={`Details of ${name}`} onClick={() => setDetails(true)}>
-                Details
-              </Button>
-            </td>
-          )
-        }
-      />
+      // The head stays the same element when the numbers arrive, or an open menu in it would close.
+      <tr key={one.key} className={cx('group/row', run.isOutdated && 'opacity-60')}>
+        {isFirst && head}
+        <VariantCells
+          experiment={experiment}
+          metric={metric}
+          baseline={baseline}
+          row={one}
+          compared={compared}
+          reach={reach}
+          relative={relative}
+          details={
+            isFirst && (
+              <td rowSpan={height} className={cx(CELL, 'align-top')}>
+                <Button size="sm" aria-label={`Details of ${name}`} onClick={() => setDetails(true)}>
+                  Details
+                </Button>
+              </td>
+            )
+          }
+        />
+      </tr>
     )
     rows = [row(baseline, undefined, true), ...others.map((one) => row(one, one, false))]
   }
@@ -340,7 +341,7 @@ function DetailsDialog({ experiment, metric, name, onClose }: { experiment: Expe
   )
 }
 
-interface VariantRowProps {
+interface VariantCellsProps {
   experiment: Experiment
   metric: Metric
   baseline: VariantResult
@@ -349,8 +350,6 @@ interface VariantRowProps {
   compared: ComparedVariant | undefined
   reach: number
   relative: boolean
-  isOutdated: boolean
-  head: ReactNode
   details: ReactNode
 }
 
@@ -361,7 +360,7 @@ function partsOf(metric: Metric, { sum, number_of_samples: people, denominator_s
   return `${formatCompact(sum)} / ${formatCompact(under)}`
 }
 
-function VariantRow({ experiment, metric, baseline, row, compared, reach, relative, isOutdated, head, details }: VariantRowProps) {
+function VariantCells({ experiment, metric, baseline, row, compared, reach, relative, details }: VariantCellsProps) {
   const teamId = useTeamId()
   const [change, interval] = compared ? [changeOf(compared), intervalOf(compared)] : []
   const found = compared ? verdict(metric, compared) : null
@@ -371,8 +370,7 @@ function VariantRow({ experiment, metric, baseline, row, compared, reach, relati
     compared?.p_value !== undefined ? formatP(compared.p_value) : chance === undefined ? null : formatChance(metric.goal === 'decrease' ? 1 - chance : chance)
   const reason = compared && (change === undefined || !interval) ? whyNot(baseline, compared) : null
   return (
-    <tr className={cx('group/row', isOutdated && 'opacity-60')}>
-      {head}
+    <>
       <th scope="row" className={cx(CELL, 'text-left font-normal')}>
         <span className="flex items-center gap-1">
           <span className="font-mono text-xs wrap-anywhere">{row.key}</span>
@@ -438,6 +436,6 @@ function VariantRow({ experiment, metric, baseline, row, compared, reach, relati
           )
         )}
       </td>
-    </tr>
+    </>
   )
 }

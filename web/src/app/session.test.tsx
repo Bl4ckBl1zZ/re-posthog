@@ -51,7 +51,7 @@ test('a live stream after the session has ended goes on after signing in', async
   await user.click(screen.getByRole('button', { name: 'Pause' }))
   await user.click(screen.getByRole('button', { name: 'Clear' }))
   world.signedIn = false
-  await user.click(screen.getByRole('button', { name: 'Resume' }))
+  await user.click(screen.getByRole('button', { name: 'Play' }))
   await signInAgain(user)
   await waitFor(() => expect(screen.getByText(/events since/).textContent).toMatch(/^4\d/))
 })

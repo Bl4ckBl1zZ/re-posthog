@@ -71,7 +71,7 @@ test('warns about an app that vouches for itself, and one that cannot be connect
 test('lists connected apps and ends one', async () => {
   const { user } = renderApp('/project/1/settings/connected-apps')
   const table = await screen.findByRole('table', { name: 'Connected apps' })
-  expect(within(table).getByText('1 project')).toBeTruthy()
+  expect(await within(table).findByText('1 project')).toBeTruthy()
   await user.click(await screen.findByRole('button', { name: 'Revoke Claude' }))
   const dialog = within(await screen.findByRole('alertdialog'))
   await user.click(dialog.getByRole('button', { name: 'Revoke access' }))

@@ -4,6 +4,7 @@ import { expect, test } from 'vitest'
 import { membership } from '@/features/settings/mock'
 import { shell } from '@/features/shell/mock'
 import { renderApp } from '@/testing/render'
+import { chooseInSubmenu } from '@/testing/submenu'
 import { sent, setLevel, type World } from '@/testing/world'
 
 // One in the sidebar and one in the bar of phones.
@@ -18,14 +19,14 @@ async function open(path: string, prepare?: (world: World) => void) {
 test('another project shows the same page', async () => {
   const { user, router } = await open('/project/1/cohorts')
   await user.click(screen.getByRole('menuitem', { name: 'Web shop' }))
-  await user.click(await screen.findByRole('menuitem', { name: 'Mobile app' }))
+  await chooseInSubmenu('Mobile app')
   await waitFor(() => expect(router.state.location.pathname).toBe('/project/2/cohorts'))
 })
 
 test('another environment keeps the insight open', async () => {
   const { user, router } = await open('/project/1/insights/abc123')
   await user.click(screen.getByRole('menuitem', { name: 'Production' }))
-  await user.click(await screen.findByRole('menuitem', { name: 'Staging' }))
+  await chooseInSubmenu('Staging')
   await waitFor(() => expect(router.state.location.pathname).toBe('/project/3/insights/abc123'))
 })
 
@@ -36,7 +37,7 @@ test('an invite is shown and accepted here', async () => {
     ]
   })
   await user.click(await screen.findByRole('menuitem', { name: /Northwind.*with an invite/ }))
-  await user.click(await screen.findByRole('menuitem', { name: 'Join Bakery' }))
+  await chooseInSubmenu('Join Bakery')
   await screen.findByText('You have joined Bakery')
   expect(sent(world, 'POST', '/api/users/@me/invites/i9/')).toHaveLength(1)
   await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/project\/50\//))
@@ -63,7 +64,7 @@ test('a new project and invites are dialogs over the page', async () => {
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   await user.click(screen.getAllByRole('button', { name: /Account\. Change project/ })[0]!)
   await user.click(await screen.findByRole('menuitem', { name: 'Web shop' }))
-  await user.click(await screen.findByRole('menuitem', { name: 'New project' }))
+  await chooseInSubmenu('New project')
   const dialog = within(await screen.findByRole('dialog', { name: 'Create a project within Northwind' }))
   expect(router.state.location.pathname).toBe('/project/1/cohorts')
   await user.type(dialog.getByLabelText('Name'), 'Docs{Enter}')

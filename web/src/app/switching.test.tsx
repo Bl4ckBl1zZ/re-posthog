@@ -4,6 +4,7 @@ import { expect, test } from 'vitest'
 import { LEVELS } from '@/features/auth/api'
 import { fail } from '@/testing/mock'
 import { renderApp } from '@/testing/render'
+import { chooseInSubmenu } from '@/testing/submenu'
 import { sent } from '@/testing/world'
 
 type App = ReturnType<typeof renderApp>
@@ -121,7 +122,7 @@ test('the project switcher finds projects by name', async () => {
   // One is in the bar for phones, which styles hide.
   await user.click((await screen.findAllByRole('button', { name: /Change project/ }))[0]!)
   await user.click(await screen.findByRole('menuitem', { name: 'Web shop' }))
-  await user.click(await screen.findByRole('menuitem', { name: 'All 62 projects' }))
+  await chooseInSubmenu('All 62 projects')
   await screen.findByRole('combobox', { name: 'Search projects' })
   await user.keyboard('number 142')
   await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1))

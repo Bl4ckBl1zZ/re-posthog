@@ -86,11 +86,11 @@ function TagsDialog({ insights, isSaving, error, onSave, onClose }: TagsDialogPr
     <Dialog open onOpenChange={(open) => !open && onClose()} size="sm" title={`Tags of ${plural(insights.length, 'insight')}`}>
       <Form error={error} onSubmit={() => onSave({ add, remove })}>
         <Field label="Add">
-          <MultiCombobox allowCustom aria-label="Tags to add" placeholder="Choose or type a tag" loading={known.isPending} options={optionsOf(known.data ?? [])} values={add} onChange={setAdd} />
+          <MultiCombobox allowCustom placeholder="Choose or type a tag" loading={known.isPending} options={optionsOf(known.data ?? [])} values={add} onChange={setAdd} />
         </Field>
         {used.length > 0 && (
           <Field label="Remove">
-            <MultiCombobox aria-label="Tags to remove" placeholder="Choose a tag" options={optionsOf(used)} values={remove} onChange={setRemove} />
+            <MultiCombobox placeholder="Choose a tag" options={optionsOf(used)} values={remove} onChange={setRemove} />
           </Field>
         )}
         <DialogActions>

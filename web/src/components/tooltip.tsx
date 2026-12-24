@@ -2,6 +2,7 @@ import { Tooltip as Base } from '@base-ui/react/tooltip'
 import type { ReactElement, ReactNode } from 'react'
 
 interface TooltipProps {
+  /** Without it there is no tooltip. */
   content: ReactNode
   /** One element that can have focus. */
   children: ReactElement
@@ -14,7 +15,7 @@ interface TooltipProps {
  */
 export function Tooltip({ content, children, side = 'top' }: TooltipProps) {
   return (
-    <Base.Root>
+    <Base.Root disabled={content === undefined}>
       <Base.Trigger render={children} />
       <Base.Portal>
         <Base.Positioner side={side} sideOffset={6} className="z-50">

@@ -49,7 +49,7 @@ export type Organization = OrganizationSummary &
 /** Stands above every page, for all members. */
 export interface MemberNotice {
   message: string
-  action: { label: string; url: string } | null
+  action?: { label: string; url: string } | null
 }
 
 /** Which mails a person gets. What is not set has its default. */

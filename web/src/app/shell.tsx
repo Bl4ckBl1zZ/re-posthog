@@ -1,9 +1,9 @@
 import { Dialog } from '@base-ui/react/dialog'
 import { Outlet, useRouterState } from '@tanstack/react-router'
-import { Menu as MenuIcon, Search, X } from 'lucide-react'
+import { Menu as MenuIcon, Search } from 'lucide-react'
 import { Suspense, useEffect, useRef, useState } from 'react'
 
-import { IconButton } from '@/components/button'
+import { CloseButton, IconButton } from '@/components/button'
 import { ConfirmEmailNotice, useMustConfirmEmail } from '@/features/auth/confirm-email'
 import { ProjectColors } from '@/features/insights/themes'
 import { MemberNoticeBar } from '@/features/settings/member-notice'
@@ -83,7 +83,7 @@ export function Shell() {
                 <Dialog.Title className="sr-only">Navigation</Dialog.Title>
                 <Sidebar hasClose />
                 <div className="absolute top-3 right-2">
-                  <Dialog.Close render={<IconButton label="Close navigation" icon={<X size={16} aria-hidden />} />} />
+                  <Dialog.Close render={<CloseButton label="Close navigation" />} />
                 </div>
               </Dialog.Popup>
             </Dialog.Portal>

@@ -33,7 +33,7 @@ test('filters events, and keeps that in the address', async () => {
   expect(screen.queryByRole('button', { name: 'Edit $pageview' })).toBeNull()
   await user.type(screen.getByLabelText('Search for events'), 'cart')
   await waitFor(() => expect(screen.queryByRole('link', { name: 'order placed' })).toBeNull())
-  expect(screen.getByRole('link', { name: 'added to cart' })).toBeTruthy()
+  expect(await screen.findByRole('link', { name: 'added to cart' })).toBeTruthy()
   expect(router.state.location.search).toEqual({ q: 'cart', only: 'event_custom' })
 })
 
@@ -57,7 +57,7 @@ test('creates an event before it was sent', async () => {
   await user.clear(dialog.getByLabelText('Event name'))
   await user.type(dialog.getByLabelText('Event name'), 'signed up')
   await user.click(dialog.getByRole('button', { name: 'Create event' }))
-  await waitFor(() => expect(router.state.location.pathname).toBe('/project/1/data-management/events/event-signed%20up'))
+  await waitFor(() => expect(router.state.location.pathname).toBe('/project/1/data-management/events/event-signed up'))
   expect(sent(world, 'POST', '/api/projects/1/event_definitions/')).toEqual([{ name: 'signed up', description: '', tags: [] }])
 })
 

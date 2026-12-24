@@ -8,9 +8,13 @@ export async function copyText(text: string): Promise<void> {
   const focused = document.activeElement
   const parent = focused?.closest('[role=dialog],[role=alertdialog]') ?? document.body
   parent.append(area)
-  area.select()
-  const done = document.execCommand('copy')
-  area.remove()
-  if (focused instanceof HTMLElement) focused.focus()
+  let done = false
+  try {
+    area.select()
+    done = document.execCommand('copy')
+  } finally {
+    area.remove()
+    if (focused instanceof HTMLElement) focused.focus()
+  }
   if (!done) throw new Error('The browser did not allow copying.')
 }

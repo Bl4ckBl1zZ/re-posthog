@@ -31,7 +31,7 @@ test('lists what there is and why one is off', async () => {
   expect(within(row).getByRole('link', { name: /41 failed/ }).getAttribute('href')).toContain('tab=metrics')
   await user.click(screen.getByRole('checkbox', { name: 'Show paused' }))
   await waitFor(() => expect(screen.queryByText('Orders to the shop')).toBeNull())
-  await user.type(screen.getByLabelText('Search'), 'nothing')
+  await user.type(screen.getByRole('searchbox', { name: 'Search' }), 'nothing')
   expect(await screen.findByText('Nothing matches these filters')).toBeTruthy()
   await user.click(screen.getByRole('button', { name: 'Clear filters' }))
   expect(await screen.findByText('Orders to the shop')).toBeTruthy()
@@ -223,7 +223,7 @@ test('writes older files with a backfill, and stops it', async () => {
 test('retries and cancels runs', async () => {
   const { user, state } = open('/project/1/batch_exports/e1?tab=runs')
   const table = await screen.findByRole('table', { name: 'Files' })
-  expect(within(table).getByText('The store refused it: SlowDown.')).toBeTruthy()
+  expect(await within(table).findByText('The store refused it: SlowDown.')).toBeTruthy()
   await user.click(within(table).getByRole('button', { name: 'Cancel run' }))
   await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Cancel run' }))
   await waitFor(() => expect(state().runs.find(({ id }) => id === 3)?.status).toBe('cancelled'))

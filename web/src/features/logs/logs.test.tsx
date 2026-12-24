@@ -17,6 +17,10 @@ beforeEach(() => {
   const element = document.createElement('div')
   vi.spyOn(owner(element, 'clientHeight'), 'clientHeight', 'get').mockReturnValue(2000)
   vi.spyOn(owner(element, 'clientWidth'), 'clientWidth', 'get').mockReturnValue(1000)
+  // Rows are measured. With no height, all of them would be in the same place.
+  vi.spyOn(owner(element, 'offsetHeight'), 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.dataset.index === undefined ? 2000 : 32
+  })
   // It would say that everything has the size 0.
   vi.spyOn(ResizeObserver.prototype, 'observe').mockImplementation(() => undefined)
   return () => vi.restoreAllMocks()
@@ -182,7 +186,7 @@ test('shows patterns, and compares them with another time', async () => {
   expect(await within(patterns).findByText('The cache is slow')).toBeTruthy()
   await user.click(screen.getByRole('switch', { name: 'Compare' }))
   await waitFor(() => expect(router.state.location.search).toMatchObject({ compare: 'previous' }))
-  expect(await screen.findByText('New')).toBeTruthy()
+  expect((await screen.findAllByText('New')).length).toBeGreaterThan(0)
 })
 
 test('columns are chosen, moved and remembered', async () => {
@@ -224,7 +228,8 @@ test('makes an alert in four steps', async () => {
 
 test('an alert from the viewer takes its filters', async () => {
   const { user } = renderApp('/project/1/logs?services=["payments"]&levels=["warn"]')
-  await table()
+  // No log fits, and that is no reason against an alert.
+  expect(await screen.findByText('No logs found')).toBeTruthy()
   await user.click(screen.getByRole('button', { name: 'New alert with these filters' }))
   const dialog = await screen.findByRole('dialog', { name: 'New alert' })
   expect(within(dialog).getByText('payments')).toBeTruthy()
@@ -290,7 +295,7 @@ test('lists single spans, and shows a trace over them', async () => {
   await user.click(within(drawer).getByRole('button', { name: 'Flame graph' }))
   expect(await within(drawer).findByRole('list', { name: 'Calls' })).toBeTruthy()
   await user.click(within(drawer).getByRole('button', { name: 'Close' }))
-  await waitFor(() => expect(router.state.location.search).toMatchObject({ trace: undefined }))
+  await waitFor(() => expect(router.state.location.search).not.toHaveProperty('trace'))
   expect(screen.getByRole('table', { name: 'Spans' })).toBeTruthy()
 })
 

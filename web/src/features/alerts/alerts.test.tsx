@@ -64,7 +64,7 @@ test('makes an alert in four steps, with a chat', async () => {
 test('simulates a detector on past data', async () => {
   const { user, world } = renderApp(`/project/1/alerts?alert=${FIRST}`)
   const dialog = within(await screen.findByRole('dialog', { name: 'Edit alert' }))
-  await user.click(await dialog.findByRole('radio', { name: /Anomaly detection/ }))
+  await user.click(await dialog.findByText('Anomaly detection'))
   await user.click(await dialog.findByRole('button', { name: 'Simulate' }))
   expect(await dialog.findByText('1 anomaly')).toBeTruthy()
   expect(dialog.getByText('Flagged: 2026-12-21')).toBeTruthy()
@@ -254,7 +254,7 @@ test('an alert on logs opens in the form of logs', async () => {
 test('an insight shows its alerts over the page', async () => {
   const { user, router } = renderApp('/project/1/insights')
   await user.click(await screen.findByRole('link', { name: /Visits per day/ }))
-  await user.click(await screen.findByRole('button', { name: /^Alerts and subscriptions/ }))
+  await user.click(await screen.findByRole('button', { name: /^Monitor/ }))
   await user.click(await screen.findByRole('menuitem', { name: 'Alerts (2)' }))
   const dialog = within(await screen.findByRole('dialog', { name: 'Manage alerts' }))
   expect(await dialog.findByText('2 alerts')).toBeTruthy()
@@ -265,7 +265,7 @@ test('an insight shows its alerts over the page', async () => {
 
 test('a dashboard has subscriptions and no alerts', async () => {
   const { user, world } = renderApp('/project/1/dashboard/1')
-  await user.click(await screen.findByRole('button', { name: 'Alerts and subscriptions' }))
+  await user.click(await screen.findByRole('button', { name: 'Subscribe' }))
   await user.click(await screen.findByRole('menuitem', { name: 'Subscriptions' }))
   expect(screen.queryByRole('menuitem', { name: /^Alerts/ })).toBeNull()
   await user.click(await screen.findByRole('button', { name: 'Create subscription' }))

@@ -120,7 +120,8 @@ const STATS: SurveyStats = {
 }
 
 export const surveys = mockState(() => ({
-  items: [base, draft],
+  // Copies, as tests change them.
+  items: structuredClone([base, draft]),
   deleted: [] as Survey[],
   responses: [response(4, '10', ['Speed'], 'Great work'), response(2, '4', ['Price', 'A dark theme'], 'Too slow'), response(1, '9', [])],
 }))

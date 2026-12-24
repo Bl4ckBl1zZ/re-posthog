@@ -176,7 +176,8 @@ export function InsightScene({ insight, isEditing, start: wanted, q, forDashboar
   const run = useQueryRun(teamId, spec && { query: spec, ...overrides })
   // Only of what is shown in the editor, which may be ahead.
   const isOfDraft = !run.isOutdated && isInsightQuery(source) && same(runnable(source), spec)
-  const drawnNode = drawnQuery(settledNode, overrides?.filtersOverride)
+  // Looks count at once. Two changes right after each other would else both begin with the look of before, and lose the first.
+  const drawnNode = drawnQuery(isOfDraft ? node : settledNode, overrides?.filtersOverride)
   const drawnSource = sourceOf(drawnNode)
   const drawn = isInsightQuery(drawnSource) ? drawnSource : null
   const answered = run.data?.results

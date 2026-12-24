@@ -223,13 +223,11 @@ export type Member = Omit<Schemas['Member'], 'user'> & {
 /** A project that somebody can open as soon as they join. */
 export interface InviteProject {
   id: number
-  is_admin: boolean
+  is_admin?: boolean
 }
 
 export type PendingInvite = Omit<Schemas['Invite'], 'created_by'> & {
-  name?: string
   created_by?: MemberUser | null
-  projects?: InviteProject[]
   /** Null if it went out by mail: who has that link has shown that the address is theirs. */
   invite_link?: string | null
 }

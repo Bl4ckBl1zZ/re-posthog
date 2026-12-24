@@ -3,6 +3,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 
 import { fail } from '@/testing/mock'
 import { renderApp } from '@/testing/render'
+import { chooseInSubmenu } from '@/testing/submenu'
 import { sent, type World } from '@/testing/world'
 
 import { actionOf } from './event-menu'
@@ -268,7 +269,7 @@ test('exports with the filters of the page', async () => {
   await waitFor(() => expect(rowCount()).toBe(41))
   await user.click(await button('Export'))
   await user.click(await screen.findByRole('menuitem', { name: 'Export current columns' }))
-  await user.click(await screen.findByRole('menuitem', { name: 'CSV' }))
+  await chooseInSubmenu('CSV')
   await waitFor(() => expect(saved).toHaveLength(1))
   const lines = (await saved[0]?.text())?.replace('\ufeff', '').split('\r\n') ?? []
   expect(lines[0]).toBe('Event,Person,URL / Screen,Library,Time')
@@ -277,7 +278,7 @@ test('exports with the filters of the page', async () => {
   expect(queries(world).at(-1)).toMatchObject({ event: 'order placed', limit: 10_000 })
   await user.click(await button('Export'))
   await user.click(await screen.findByRole('menuitem', { name: 'Export all columns' }))
-  await user.click(await screen.findByRole('menuitem', { name: 'JSON' }))
+  await chooseInSubmenu('JSON')
   await waitFor(() => expect(saved).toHaveLength(2))
   expect((JSON.parse((await saved[1]?.text()) ?? '') as unknown[])[0]).toMatchObject({ event: 'order placed', properties: { $os: 'Windows' }, person_properties: { plan: 'team' } })
 })

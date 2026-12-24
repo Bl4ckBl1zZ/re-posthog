@@ -1,12 +1,11 @@
 import { Dialog as Base } from '@base-ui/react/dialog'
-import { X } from 'lucide-react'
 import { type CSSProperties, type PointerEvent, type ReactNode, useRef } from 'react'
 
 import { cx } from '@/lib/cx'
 import { useStored } from '@/lib/stored'
 import { useIsPhone } from '@/lib/use-phone'
 
-import { IconButton } from './button'
+import { CloseButton } from './button'
 import { ErrorBoundary } from './error-boundary'
 
 interface SidePanelProps {
@@ -103,7 +102,7 @@ export function SidePanel({
               {description && <Base.Description className="text-muted">{description}</Base.Description>}
             </div>
             {actions}
-            <Base.Close render={<IconButton label="Close" icon={<X size={16} aria-hidden />} />} />
+            <Base.Close render={<CloseButton />} />
           </div>
           <div key={contentKey} className="min-h-0 flex-1 overflow-y-auto p-4">
             <ErrorBoundary>{children}</ErrorBoundary>

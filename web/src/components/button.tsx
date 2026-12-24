@@ -1,6 +1,6 @@
 import { Button as BaseButton } from '@base-ui/react/button'
 import { createLink } from '@tanstack/react-router'
-import { LoaderCircle } from 'lucide-react'
+import { LoaderCircle, X } from 'lucide-react'
 import type { ComponentProps, ReactNode } from 'react'
 
 import { cx } from '@/lib/cx'
@@ -36,17 +36,8 @@ interface ButtonProps extends Omit<ComponentProps<'button'>, 'className'> {
   disabledReason?: string | undefined
 }
 
-export function Button({
-  variant = 'secondary',
-  size = 'md',
-  icon,
-  loading = false,
-  disabled = false,
-  disabledReason,
-  type = 'button',
-  children,
-  ...props
-}: ButtonProps) {
+export function Button(all: ButtonProps) {
+  const { variant = 'secondary', size = 'md', icon, loading = false, disabled = false, disabledReason, type = 'button', children, ...props } = all
   const isOff = disabledReason !== undefined
   const button = (
     <BaseButton
@@ -61,7 +52,8 @@ export function Button({
       {children}
     </BaseButton>
   )
-  return isOff ? <Tooltip content={disabledReason}>{button}</Tooltip> : button
+  // The same element while the reason comes and goes. A new one would lose the focus, and a click that has begun.
+  return 'disabledReason' in all ? <Tooltip content={disabledReason}>{button}</Tooltip> : button
 }
 
 interface IconButtonProps extends Omit<ButtonProps, 'icon' | 'children'> {
@@ -95,6 +87,18 @@ export function IconButton({
         {loading ? <LoaderCircle size={14} className="animate-spin" aria-hidden /> : icon}
       </BaseButton>
     </Tooltip>
+  )
+}
+
+/**
+ * Closes a dialog. It has the focus when the dialog opens, so it has no tooltip: that would open with the dialog, and the
+ * first Escape would close only the tooltip.
+ */
+export function CloseButton({ label = 'Close', size = 'md', ...props }: Omit<ComponentProps<'button'>, 'className' | 'children'> & { label?: string; size?: ButtonSize }) {
+  return (
+    <BaseButton {...props} aria-label={label} className={buttonClass('ghost', size, true)}>
+      <X size={16} aria-hidden />
+    </BaseButton>
   )
 }
 

@@ -1,10 +1,10 @@
 import { Dialog as Base } from '@base-ui/react/dialog'
 import { useQuery } from '@tanstack/react-query'
-import { CirclePlay, X } from 'lucide-react'
+import { CirclePlay } from 'lucide-react'
 import { lazy, type ReactNode, Suspense, useState } from 'react'
 
 import { useTeamId } from '@/app/session'
-import { Button, IconButton } from '@/components/button'
+import { Button, CloseButton } from '@/components/button'
 import { ErrorBoundary } from '@/components/error-boundary'
 import { LoadingState } from '@/components/states'
 import { Tooltip } from '@/components/tooltip'
@@ -62,7 +62,7 @@ export function RecordingDialog({ recording, onClose, title, onNext }: Recording
         >
           <div className="flex items-center gap-2 border-b border-line py-1 pr-1 pl-3">
             <Base.Title className="min-w-0 flex-1 truncate font-medium">{title ?? 'Recording'}</Base.Title>
-            <Base.Close render={<IconButton label="Close" size="sm" icon={<X size={16} aria-hidden />} />} />
+            <Base.Close render={<CloseButton size="sm" />} />
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto">
             {recording && (

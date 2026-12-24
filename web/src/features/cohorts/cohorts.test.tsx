@@ -133,7 +133,8 @@ test('makes a static cohort of chosen persons, or of who matches now', async () 
 test('the persons of a cohort can have other columns, but not be deleted there', async () => {
   const { user } = renderApp('/project/1/cohorts/12', withPersons)
   const table = await screen.findByRole('table', { name: 'Persons' })
-  expect(await within(table).findByRole('link', { name: /ada@example.com/ })).toBeTruthy()
+  // A link that opens a card first.
+  expect(await within(table).findByRole('button', { name: 'ada@example.com' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: /^(Delete|Remove) ada@example.com/ })).toBeNull()
   await user.click(screen.getByRole('button', { name: 'Configure columns' }))
   expect(await screen.findByRole('dialog', { name: /columns/i })).toBeTruthy()

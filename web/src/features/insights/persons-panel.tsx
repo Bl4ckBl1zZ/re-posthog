@@ -1,13 +1,13 @@
 import { Dialog as Base } from '@base-ui/react/dialog'
 import { Link } from '@tanstack/react-router'
-import { ChevronDown, ChevronRight, CirclePlay, Copy, X } from 'lucide-react'
+import { ChevronDown, ChevronRight, CirclePlay, Copy } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { type QueryNode, type QuerySpec, useQueryRun } from '@/api/query'
 import { Badge } from '@/components/badge'
 import { Banner } from '@/components/banner'
-import { Button, IconButton, LinkButton } from '@/components/button'
+import { Button, CloseButton, IconButton, LinkButton } from '@/components/button'
 import { Input } from '@/components/field'
 import { QueryView } from '@/components/query-view'
 import { Select } from '@/components/select'
@@ -168,7 +168,7 @@ function People({ teamId, actors, overrides }: PartProps) {
     <>
       <header className="flex items-start gap-4 px-5 pt-4 pb-2">
         <Base.Title className="min-w-0 flex-1 text-lg font-semibold wrap-anywhere">{title}</Base.Title>
-        <Base.Close render={<IconButton label="Close" icon={<X size={16} aria-hidden />} />} />
+        <Base.Close render={<CloseButton />} />
       </header>
       <div className="flex flex-col gap-2 px-5 pb-2">
         {missing > 0 && kind === 'person' && (

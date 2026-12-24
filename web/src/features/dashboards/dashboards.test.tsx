@@ -3,6 +3,7 @@ import { beforeEach, expect, test, vi } from 'vitest'
 
 import { LOSS_TEXT } from '@/features/insights/loss'
 import { renderApp } from '@/testing/render'
+import { chooseInSubmenu } from '@/testing/submenu'
 import { sent, type World } from '@/testing/world'
 
 import { asNewTile, type Dashboard, tileFilters, withVariables } from './api'
@@ -49,7 +50,7 @@ const undo = async (user: User, text: string) => {
 /** Opens a menu beside a menu, and chooses there. */
 const pickInMenu = async (user: User, menu: string, role: 'menuitem' | 'menuitemradio', name: string) => {
   await user.click(await screen.findByRole('menuitem', { name: menu }))
-  await user.click(await screen.findByRole(role, { name }))
+  await chooseInSubmenu(name, role)
 }
 const share = (world: World, key: string, password?: string) => {
   const state = dashboards(world)
@@ -221,7 +222,7 @@ test('an insight that is opened from a dashboard has its numbers, until somebody
   const href = (await screen.findByRole('link', { name: 'Daily visitors' })).getAttribute('href')!
   cleanup()
   const { user, world, router } = renderApp(href.replace(/ins\d+/, 'insight1'))
-  const own = await screen.findByRole('button', { name: 'Show the insight as it is saved' })
+  const own = await screen.findByRole('button', { name: 'Discard overrides' })
   const asked = () => sent(world, 'POST', '/api/environments/1/query/').at(-1) as { filters_override?: { date_from?: string } }
   await waitFor(() => expect(asked().filters_override?.date_from).toBe('-3d'))
   await user.click(own)

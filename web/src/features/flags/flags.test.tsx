@@ -19,11 +19,11 @@ test('finds a flag and disables it after asking', async () => {
   const { user, world } = renderApp(LIST)
   await user.type(await screen.findByLabelText('Search flags'), 'checkout')
   await waitFor(() => expect(screen.queryByText('dark-mode')).toBeNull())
-  await user.click(await screen.findByRole('switch', { name: 'Enabled: new-checkout' }))
+  await user.click(await screen.findByRole('switch', { name: /^Enabled\s?: new-checkout$/ }))
   const dialog = await screen.findByRole('dialog', { name: 'Disable this flag?' })
   expect(sent(world, 'PATCH', `${API}21/`)).toEqual([])
   await user.click(within(dialog).getByRole('button', { name: 'Disable only' }))
-  expect(await screen.findByRole('switch', { name: 'Disabled: new-checkout' })).toBeTruthy()
+  expect(await screen.findByRole('switch', { name: /^Disabled\s?: new-checkout$/ })).toBeTruthy()
   expect(sent(world, 'PATCH', `${API}21/`)).toEqual([{ active: false }])
 })
 

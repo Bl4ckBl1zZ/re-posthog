@@ -61,7 +61,7 @@ export function PromptPage() {
   const archive = useMutation({
     mutationFn: () => archiveWithUndo(team.id, name),
     onSuccess: async (undo) => {
-      await navigate({ to: '/project/$teamId/ai/prompts', params: { teamId: team.id }, search: {} })
+      await navigate({ to: '/project/$teamId/ai/prompts', params: { teamId: team.id }, search: {}, ignoreBlocker: true })
       await refresh()
       toast.undo('Prompt archived', () => undo().finally(refresh))
     },

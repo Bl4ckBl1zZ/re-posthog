@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, within } from '@testing-library/react'
+import { createEvent, act, fireEvent, screen, within } from '@testing-library/react'
 import { useState } from 'react'
 import { expect, test, vi } from 'vitest'
 
@@ -115,8 +115,10 @@ test('rows are dragged to their new place', () => {
   const [first, second] = screen.getAllByRole('listitem')
   const dataTransfer = { setData: () => undefined, setDragImage: () => undefined }
   fireEvent.dragStart(within(first as HTMLElement).getByTitle('Drag to change the order'), { dataTransfer })
-  // Every box is empty here, so anything below 0 is past the middle.
-  fireEvent.dragOver(second as HTMLElement, { clientY: 10, dataTransfer })
+  // Every box is empty here, so anything below 0 is past the middle. happy-dom leaves out where the mouse is.
+  const over = createEvent.dragOver(second as HTMLElement, { dataTransfer })
+  Object.defineProperty(over, 'clientY', { value: 10 })
+  fireEvent(second as HTMLElement, over)
   expect(last.value.map((node) => (node as EventsNode).event)).toEqual(['order placed', '$pageview'])
 })
 

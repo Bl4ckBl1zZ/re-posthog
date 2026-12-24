@@ -1,8 +1,7 @@
 import { Dialog as Base } from '@base-ui/react/dialog'
-import { X } from 'lucide-react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 
-import { IconButton } from '@/components/button'
+import { CloseButton } from '@/components/button'
 import { ErrorBoundary } from '@/components/error-boundary'
 import { cx } from '@/lib/cx'
 import { useIsPhone } from '@/lib/use-phone'
@@ -87,7 +86,7 @@ export function Drawer({
                 {description && <Base.Description render={<div />}>{description}</Base.Description>}
               </div>
               {actions}
-              <Base.Close render={<IconButton label="Close" icon={<X size={16} aria-hidden />} />} />
+              <Base.Close render={<CloseButton />} />
             </div>
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4">
               <ErrorBoundary>{children}</ErrorBoundary>

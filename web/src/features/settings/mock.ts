@@ -57,6 +57,8 @@ export const mock: MockFeature = (world) => {
       created_at: ago(24 * 9),
       expires_at: ago(24 * 6),
       is_expired: true,
+      name: '',
+      projects: [],
     },
   ]
   let personalKeys: ApiKey[] = [

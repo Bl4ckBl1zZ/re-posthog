@@ -67,7 +67,7 @@ function NewMetric({ source }: { source: SharedMetric | undefined }) {
       {
         onSuccess: ({ id }) => {
           toast.success('Shared metric created')
-          void navigate({ to: '/project/$teamId/experiments/shared-metrics/$metricId', params: { teamId, metricId: String(id) } })
+          void navigate({ to: '/project/$teamId/experiments/shared-metrics/$metricId', params: { teamId, metricId: String(id) }, ignoreBlocker: true })
         },
       },
     )
@@ -201,7 +201,7 @@ function OneMetric({ metric: saved }: { metric: SharedMetric }) {
         <DeleteSharedMetric
           metric={saved}
           onClose={() => setDeleting(false)}
-          onDeleted={() => void navigate({ to: '/project/$teamId/experiments', params: { teamId }, search: { tab: 'shared-metrics' } })}
+          onDeleted={() => void navigate({ to: '/project/$teamId/experiments', params: { teamId }, search: { tab: 'shared-metrics' }, ignoreBlocker: true })}
         />
       )}
     </>

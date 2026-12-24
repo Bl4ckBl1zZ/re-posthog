@@ -1,7 +1,7 @@
 import { Dialog as Base } from '@base-ui/react/dialog'
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi, Navigate, useNavigate } from '@tanstack/react-router'
-import { CirclePlay, Copy, ListFilter, ListVideo, Pin, Plus, Trash2, X } from 'lucide-react'
+import { CirclePlay, Copy, ListFilter, ListVideo, Pin, Plus, Trash2 } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
@@ -9,7 +9,7 @@ import { FolderOf } from '@/app/folders'
 import { useTeamId } from '@/app/session'
 import { StarButton, useRecent } from '@/app/star'
 import { BackLink } from '@/components/back-link'
-import { Button, IconButton, LinkButton } from '@/components/button'
+import { Button, CloseButton, LinkButton } from '@/components/button'
 import { SceneHeader, ScenePanel, ScenePanelAction, ScenePanelSection } from '@/components/scene'
 import { EmptyState, ErrorState, LoadingState } from '@/components/states'
 import { toast } from '@/components/toast'
@@ -257,7 +257,7 @@ function AddDialog({ playlist, rows, open, onClose }: AddDialogProps) {
               <Base.Title className="text-lg font-semibold">Add recordings to {playlist.name || 'this collection'}</Base.Title>
               <Base.Description className="text-muted">Filter the list, tick the recordings you want, then add them.</Base.Description>
             </div>
-            <Base.Close render={<IconButton label="Close" icon={<X size={16} aria-hidden />} />} />
+            <Base.Close render={<CloseButton />} />
           </div>
           {open && <Adder playlist={playlist} rows={rows} onClose={onClose} />}
         </Base.Popup>

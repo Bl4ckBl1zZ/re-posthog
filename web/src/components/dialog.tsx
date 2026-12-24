@@ -1,13 +1,12 @@
 import { AlertDialog } from '@base-ui/react/alert-dialog'
 import { Dialog as Base } from '@base-ui/react/dialog'
 import { useBlocker } from '@tanstack/react-router'
-import { X } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 
 import { cx } from '@/lib/cx'
 
 import { Banner } from './banner'
-import { Button, IconButton } from './button'
+import { Button, CloseButton } from './button'
 import { TextField } from './field'
 
 const BACKDROP =
@@ -76,7 +75,7 @@ export function Dialog({
               <Base.Title className="text-lg font-semibold">{title}</Base.Title>
               {description && <Base.Description className="mt-1 text-muted">{description}</Base.Description>}
             </div>
-            {closable && <Base.Close render={<IconButton label="Close" icon={<X size={16} aria-hidden />} />} />}
+            {closable && <Base.Close render={<CloseButton />} />}
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4">{children}</div>
         </Base.Popup>

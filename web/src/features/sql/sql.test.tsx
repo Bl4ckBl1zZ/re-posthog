@@ -217,7 +217,8 @@ test('filters that the text does not use say so', async () => {
   const { user, world } = renderApp(at(DEMO.top))
   await user.click(await screen.findByRole('button', { name: /^Filters/ }))
   await user.click(await screen.findByRole('switch', { name: 'Filter out internal and test users' }))
-  expect(await screen.findByText(/These filters do nothing yet/)).toBeTruthy()
+  // Beside the filters, and below the bar.
+  expect((await screen.findAllByText(/These filters do nothing yet/)).length).toBeGreaterThan(0)
   expect(queries(world)).toEqual([])
 })
 
@@ -240,7 +241,7 @@ test('a new insight is shown with its result, and opened', async () => {
   await user.type(dialog.getByLabelText('Name'), 'Top events')
   await user.click(dialog.getByRole('button', { name: 'Save' }))
   await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/project\/1\/insights\//))
-  expect(sqlData(world).insights.at(-1)).toMatchObject({
+  expect(sqlData(world).insights.find(({ name }) => name === 'Top events')).toMatchObject({
     name: 'Top events',
     query: { kind: 'DataVisualizationNode', display: 'ActionsTable', source: { kind: 'HogQLQuery', query: DEMO.top } },
   })
@@ -262,7 +263,7 @@ test('changes of an insight are saved after a question, or thrown away', async (
   const { user, world } = renderApp('/project/1/sql?insight=abc', (world) => {
     sqlData(world).insights.push(makeInsight(50, 'Top', TOP, { short_id: 'abc' }))
   })
-  const stored = () => sqlData(world).insights.at(-1)?.query as unknown as typeof TOP
+  const stored = () => sqlData(world).insights.find(({ short_id }) => short_id === 'abc')?.query as unknown as typeof TOP
   const button = await screen.findByRole<HTMLButtonElement>('button', { name: 'Update insight' })
   expect(button.disabled).toBe(true)
   const editor = await screen.findByLabelText('SQL', { selector: '[contenteditable]' })
@@ -349,11 +350,12 @@ test('settings of the axes and goal lines are stored in the words of PostHog', a
   await user.keyboard('{Escape}')
   await user.click(screen.getByRole('button', { name: 'Update insight' }))
   await waitFor(() =>
-    expect(sqlData(world).insights.at(-1)?.query).toMatchObject({ chartSettings: { showTotalRow: false, showXAxisBorder: false, goalLines: [{ label: 'Q4 Goal', value: 2035, displayLabel: false }] } }),
+    expect(sqlData(world).insights.find(({ short_id }) => short_id === 'abc')?.query).toMatchObject({ chartSettings: { showTotalRow: false, showXAxisBorder: false, goalLines: [{ label: 'Q4 Goal', value: 2035, displayLabel: false }] } }),
   )
 })
 
 test('the rows are copied', async () => {
+  vi.stubGlobal('isSecureContext', true)
   const { user } = renderApp(at(DEMO.top))
   await run(user)
   await screen.findByText('3 rows, there are more')
@@ -488,6 +490,6 @@ test('the page of an insight draws the chart that was picked here', async () => 
     const [first] = insights(world).items
     if (first) Object.assign(first, { short_id: 'pages', query })
   })
-  expect(await screen.findByRole('button', { name: 'Download as PNG' })).toBeTruthy()
+  expect(await screen.findByRole('figure', { name: 'Visits per day' })).toBeTruthy()
   expect(screen.queryByRole('columnheader', { name: 'total' })).toBeNull()
 })

@@ -67,7 +67,7 @@ test('access of keys', () => {
   expect(sameScopes(['a', 'b'], ['b', 'a'])).toBe(true)
   expect(searchScopes(SCOPE_GROUPS, 'flags feature_flag').flatMap(({ objects }) => objects.map(({ object }) => object))).toEqual(['feature_flag'])
   // The same number as SCOPE_OBJECTS of the server.
-  expect(new Set(SCOPE_OBJECTS.map(({ object }) => object)).size).toBe(34)
+  expect(new Set(SCOPE_OBJECTS.map(({ object }) => object)).size).toBe(38)
   expect(PRESETS.filter(({ scopes }) => scopes.includes('*')).map(({ value }) => value)).toEqual(['all_access'])
 })
 

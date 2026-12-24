@@ -70,7 +70,7 @@ describe('a click on a value', () => {
     const value = await screen.findByRole('button', { name: 'www.google.com' })
     expect(value.getAttribute('aria-pressed')).toBe('true')
     await user.click(value)
-    await waitFor(() => expect(router.state.location.search).toMatchObject({ filters: undefined, sources: 'InitialReferringDomain' }))
+    await waitFor(() => expect(router.state.location.search).toEqual({ sources: 'InitialReferringDomain' }))
   })
 })
 
@@ -110,7 +110,7 @@ test('sorting is one for all tables and stands in the address', async () => {
     await waitFor(() => expect(seen).toContainEqual(expect.objectContaining({ breakdownBy, orderBy: ['BounceRate', 'DESC'] })))
   }
   await user.click(screen.getByRole('button', { name: 'Sorted by Bounce rate. Take it back' }))
-  await waitFor(() => expect(router.state.location.search).toMatchObject({ sort: undefined }))
+  await waitFor(() => expect(router.state.location.search).not.toHaveProperty('sort'))
 })
 
 test('a conversion goal from the address changes the numbers and the charts', async () => {
@@ -178,7 +178,8 @@ describe('filters', () => {
     await user.click(await screen.findByRole('button', { name: 'shop.example.com' }))
     await waitFor(() => expect(router.state.location.search).toMatchObject({ domain: 'shop.example.com' }))
     await user.click(screen.getByRole('button', { name: 'Filters' }))
-    await user.click(await screen.findByRole('button', { name: 'Desktop', pressed: false }))
+    // The table of devices has one as well.
+    await user.click(within(await screen.findByRole('region', { name: 'Device filters' })).getByRole('button', { name: 'Desktop' }))
     await waitFor(() => expect(router.state.location.search).toMatchObject({ device: 'Desktop' }))
   })
 })
@@ -212,7 +213,8 @@ test('a page report is about one page', async () => {
   await user.click(await screen.findByRole('option', { name: /^example\.com\/pricing/ }))
   await waitFor(() => expect(router.state.location.search).toMatchObject({ url: 'example.com/pricing' }))
   for (const name of ['Trends over time', 'Entry paths', 'Exit paths', 'UTM terms', 'Cities', 'Top events']) {
-    expect(await screen.findByRole('region', { name }), name).toBeTruthy()
+    // The tile, and the table in it.
+    expect((await screen.findAllByRole('region', { name })).length, name).toBeGreaterThan(0)
   }
   await waitFor(() => expect(seen.some(({ breakdownBy }) => breakdownBy === 'City')).toBe(true))
   expect(seen.at(-1)?.properties).toEqual([
@@ -293,9 +295,9 @@ test('lists sessions with the filters of the page', async () => {
   const sessions = await screen.findByRole('table', { name: 'Sessions' })
   const first = await within(sessions).findByRole('row', { name: /example\.com\/pricing.*Organic Search.*4.*No/ })
   expect(within(first).getAllByRole('link')[0]?.getAttribute('href')).toBe('/project/1/activity/sessions/0197c5a0-0000-7000-8000-000000000001')
-  expect((await within(first).findByRole('link', { name: 'ada@example.com' })).getAttribute('href')).toContain('/persons/00000001-')
+  expect((await within(first).findByRole('button', { name: 'ada@example.com' })).getAttribute('href')).toContain('/persons/00000001-')
   expect(within(first).getByRole('button', { name: /View recording/ })).toBeTruthy()
-  expect(within(sessions).getByRole('link', { name: 'visitor-2' })).toBeTruthy()
+  expect(within(sessions).getByRole('button', { name: 'visitor-2' })).toBeTruthy()
   const query = seen.find((one) => nameOf(one) === 'sessions')
   expect(query?.query).toContain('session_id IN (SELECT $session_id FROM events')
   expect(query?.filters).toMatchObject({ properties: filters, dateRange: { date_from: '-7d' } })

@@ -13,6 +13,14 @@ globalThis.fetch = (input) => {
   return Promise.reject(new TypeError(`No fake server answers ${url}. Did the test end, or miss startMock()?`))
 }
 
+// Browsers tell about a new selection a moment later, happy-dom at once, in the middle of an update of the SQL editor.
+const dispatch = document.dispatchEvent.bind(document)
+document.dispatchEvent = (event) => {
+  if (event.type !== 'selectionchange') return dispatch(event)
+  queueMicrotask(() => dispatch(event))
+  return true
+}
+
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()

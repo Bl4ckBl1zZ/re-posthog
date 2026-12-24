@@ -214,6 +214,7 @@ test('the guide goes from a template to a live survey', async () => {
   const { user, world } = renderApp('/project/1/surveys')
   await rowOf('Checkout feedback')
   await user.click(screen.getByRole('link', { name: 'New survey' }))
+  await user.click(await screen.findByRole('button', { name: /^More templates/ }))
   await user.click(await screen.findByRole('button', { name: /^Customer satisfaction/ }))
   const name = await screen.findByLabelText('Name')
   await user.clear(name)
@@ -235,6 +236,7 @@ test('the guide goes from a template to a live survey', async () => {
 
 test('a survey that is made from a flag is for its people', async () => {
   const { user, world } = renderApp('/project/1/surveys/new?flag=7&variant=test&editor=full')
+  await user.click(await screen.findByRole('button', { name: /^More templates/ }))
   await user.click(await screen.findByRole('button', { name: /^Customer satisfaction/ }))
   await user.click(await screen.findByRole('button', { name: 'Save as draft' }))
   await waitFor(() => expect(sent(world, 'POST', API)).toHaveLength(1))
@@ -330,7 +332,8 @@ test('leaves out a response, and shows it again', async () => {
 test('a response opens to its person and recording', async () => {
   const { user } = renderApp(`${ONE}?tab=responses`)
   const row = (await screen.findByText('Too slow')).closest('tr')!
-  expect(within(row).getByRole('link').getAttribute('href')).toContain('/persons/0190cccc-0000-7000-8000-000000000002')
+  // A link that opens a card first.
+  expect(within(row).getByRole('button', { name: 'visitor-2' }).getAttribute('href')).toContain('/persons/0190cccc-0000-7000-8000-000000000002')
   await user.click(within(row).getByRole('button', { name: 'Show details' }))
   expect(await screen.findByRole('button', { name: 'View recording' })).toBeTruthy()
   expect(screen.getAllByText('Chrome').length).toBeGreaterThan(0)

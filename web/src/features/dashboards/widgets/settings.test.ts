@@ -69,7 +69,7 @@ test('saved filters of recordings, ours and those of PostHog', () => {
     filter_group: inGroups([event, { type: 'actions', id: 4 }, { type: 'recording', key: 'snapshot_source', value: 'web' }], 'OR'),
     duration: [{ key: 'inactive_seconds', operator: 'gt', value: 1 }],
   })
-  expect(others.unknown.toSorted()).toEqual(['duration (inactive_seconds)', 'filter_group ($browser is Chrome or action 4 or recording snapshot_source)'])
+  expect(others.unknown.toSorted()).toEqual(['duration (inactive_seconds)', 'filter_group (Browser is Chrome or action 4 or recording snapshot_source)'])
   // Nothing of a choice is left, since the list would ask for that part always.
   expect(others.value.properties).toEqual([])
 })

@@ -25,7 +25,8 @@ test('a new project is set up step by step', async () => {
   await user.click(screen.getByRole('button', { name: 'Skip for now' }))
   await screen.findByRole('heading', { level: 1, name: 'Set up your configuration' })
   // The product to start with comes first.
-  expect(screen.getAllByRole('heading', { level: 2 }).map(({ textContent }) => textContent)).toEqual(['Session replay', 'Product analytics'])
+  const isNews = (heading: Element) => heading.closest('[aria-label=Notifications]') !== null
+  expect(screen.getAllByRole('heading', { level: 2 }).filter((heading) => !isNews(heading)).map(({ textContent }) => textContent)).toEqual(['Session replay', 'Product analytics'])
   await user.click(screen.getByRole('switch', { name: 'Record user sessions' }))
   await waitFor(() => expect(sent(world, 'PATCH', PROJECT).at(-1)).toEqual({ session_recording_opt_in: true }))
   await user.click(screen.getByRole('button', { name: 'Next' }))

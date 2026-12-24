@@ -111,7 +111,7 @@ const row = (index: number) => screen.getByRole('textbox', { name: `E-mail addre
 
 test('several people are invited at once, with one message', async () => {
   const { user, world } = renderApp(settings('members'))
-  await user.click(await screen.findByRole('button', { name: /^Invite/ }))
+  await user.click(await screen.findByRole('button', { name: 'Invite team member' }))
   await user.type(await screen.findByRole('textbox', { name: 'E-mail address 1' }), 'sam@example.com')
   await user.click(screen.getByRole('button', { name: 'Add' }))
   await user.type(row(2), 'lee@example.com')
@@ -133,7 +133,7 @@ test('several people are invited at once, with one message', async () => {
 
 test('an invite that the server refuses says why at its address', async () => {
   const { user } = renderApp(settings('members'))
-  await user.click(await screen.findByRole('button', { name: /^Invite/ }))
+  await user.click(await screen.findByRole('button', { name: 'Invite team member' }))
   await user.type(await screen.findByRole('textbox', { name: 'E-mail address 1' }), 'sam@example.com')
   await user.click(screen.getByRole('button', { name: 'Add' }))
   await user.type(row(2), 'broken@example.com{Enter}')
@@ -144,7 +144,7 @@ test('an invite that the server refuses says why at its address', async () => {
 
 test('an owner is only invited after a sentence', async () => {
   const { user } = renderApp(settings('members'))
-  await user.click(await screen.findByRole('button', { name: /^Invite/ }))
+  await user.click(await screen.findByRole('button', { name: 'Invite team member' }))
   await user.type(await screen.findByRole('textbox', { name: 'E-mail address 1' }), 'sam@example.com')
   await user.click(screen.getByRole('combobox', { name: 'Organisation level 1' }))
   await user.click(await screen.findByRole('option', { name: /Owner/ }))
@@ -158,7 +158,7 @@ test('without mail each invite has its link in the table', async () => {
   const { user } = renderApp(settings('members'), (world) => {
     world.preflight.email_service_available = false
   })
-  await user.click(await screen.findByRole('button', { name: /^Invite/ }))
+  await user.click(await screen.findByRole('button', { name: 'Invite team member' }))
   await user.type(await screen.findByRole('textbox', { name: 'E-mail address 1' }), 'sam@example.com{Enter}')
   await screen.findByRole('dialog', { name: 'Pass on this link' })
   await user.click(screen.getByRole('button', { name: 'Done' }))
@@ -183,7 +183,7 @@ test('members do not invite people by default', async () => {
 
 test('members invite members if the organisation allows it', async () => {
   const { user } = member(true)
-  await user.click(await screen.findByRole('button', { name: /^Invite/ }))
+  await user.click(await screen.findByRole('button', { name: 'Invite team member' }))
   await screen.findByRole('textbox', { name: 'E-mail address 1' })
   // There is no level to choose.
   expect(screen.queryByRole('combobox', { name: 'Organisation level 1' })).toBeNull()

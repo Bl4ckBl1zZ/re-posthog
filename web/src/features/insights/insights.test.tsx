@@ -1,6 +1,7 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { expect, onTestFinished, test, vi } from 'vitest'
 
+import { alerts } from '@/features/alerts/mock'
 import { fail } from '@/testing/mock'
 import { queryAnswers } from '@/testing/query'
 import { renderApp } from '@/testing/render'
@@ -74,6 +75,8 @@ test('insights that belong to an alert on logs are not in the list', async () =>
 test('the list has tabs, filters and an order in its address', async () => {
   const { world, user, router } = renderApp('/project/1/insights', (start) => {
     insights(start).items[3]!.created_by = { id: 9, first_name: 'Kim Sample', email: 'kim@example.com' }
+    const { subscriptions } = alerts(start)
+    subscriptions.push({ ...subscriptions[0]!, id: 77, title: 'Daily visits', resource_type: 'insight', dashboard: null, insight: 1, insight_short_id: 'insight1', resource_name: 'Visits per day' })
   })
   const table = await screen.findByRole('table', { name: 'Insights' })
   expect(await within(table).findByText('Ways through the shop')).toBeTruthy()
@@ -95,8 +98,8 @@ test('the list has tabs, filters and an order in its address', async () => {
   await user.click(screen.getByRole('tab', { name: 'Notifications' }))
   expect(await screen.findByRole('table', { name: 'Notifications' })).toBeTruthy()
   await user.click(screen.getByRole('tab', { name: 'Alerts' }))
-  const alerts = within(await screen.findByRole('table', { name: 'Alerts' }))
-  expect((await alerts.findAllByRole('link', { name: 'Visits per day' })).length).toBeGreaterThan(0)
+  const watched = within(await screen.findByRole('table', { name: 'Alerts' }))
+  expect((await watched.findAllByRole('link', { name: 'Visits per day' })).length).toBeGreaterThan(0)
   expect(router.state.location.search).toEqual({ tab: 'alerts' })
 })
 
@@ -134,7 +137,7 @@ test('several insights get tags, or are deleted, at once', async () => {
   expect(await screen.findByText('2 items selected')).toBeTruthy()
   await user.click(screen.getByRole('button', { name: 'Edit tags' }))
   const dialog = within(await screen.findByRole('dialog', { name: 'Tags of 2 insights' }))
-  await user.type(dialog.getByRole('combobox', { name: 'Tags to add' }), 'core')
+  await user.type(dialog.getByRole('combobox', { name: 'Add' }), 'core')
   await user.click(await screen.findByRole('option', { name: 'core' }))
   await user.click(dialog.getByRole('button', { name: 'Save' }))
   await waitFor(() => expect(insights(world).items.slice(0, 2).map(({ tags }) => tags)).toEqual([['marketing', 'core'], ['shop', 'core']]))
@@ -148,7 +151,7 @@ test('several insights get tags, or are deleted, at once', async () => {
 })
 
 test('a long list has pages', async () => {
-  const { user, router } = renderApp('/project/1/insights?order=name', (world) => {
+  const { user, router } = renderApp('/project/1/insights?order=name&search=Insight%20', (world) => {
     const { items } = insights(world)
     items.splice(0, items.length, ...Array.from({ length: 31 }, (_, index) => makeInsight(index + 1, `Insight ${String(index + 1).padStart(2, '0')}`, { kind: 'HogQLQuery', query: 'select 1' })))
   })
@@ -262,7 +265,8 @@ test('somebody who only looks changes nothing for others', async () => {
   await user.click(await screen.findByRole('button', { name: 'Last 14 days' }))
   await waitFor(() => expect(lastQuery(world)).toMatchObject({ dateRange: { date_from: '-14d' } }))
   await user.click(await screen.findByRole('button', { name: 'Reset' }))
-  await waitFor(() => expect(lastQuery(world)).toMatchObject({ dateRange: { date_from: '-7d' } }))
+  // The numbers of before are still known, so nothing is asked again.
+  expect(await screen.findByRole('button', { name: 'Date range: Last 7 days' })).toBeTruthy()
   expect(sent(world, 'PATCH', '/api/projects/1/insights/insight1/')).toEqual([])
 })
 

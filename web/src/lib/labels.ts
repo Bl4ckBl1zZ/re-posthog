@@ -171,7 +171,9 @@ const LATEST =
  * `kind` is that of the filter or the picker: `event`, `person`, `group`, `session`, `event_metadata`, `element`,
  * `recording` or `log_entry`. Without it, it is a property of an event.
  */
-export function propertyLabel(name: string, kind = 'event'): string {
+export function propertyLabel(name: string | undefined, kind = 'event'): string {
+  // Filters without a key exist in old insights. PostHog ignores them.
+  if (name === undefined) return 'No property'
   switch (kind) {
     case 'person':
     case 'person_properties':

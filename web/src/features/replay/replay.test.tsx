@@ -54,7 +54,7 @@ test('filters of an address are chips, and each can be taken away', async () => 
 
 test('the old names of the list are not taken for recordings', async () => {
   const { router } = renderApp('/project/1/replay/recent?errors=true')
-  await row('visitor-1001')
+  await row('visitor-1004')
   expect(router.state.location).toMatchObject({ pathname: '/project/1/replay', search: { errors: true } })
 })
 
@@ -255,7 +255,7 @@ test('collections are found, pinned, deleted and brought back', async () => {
   await waitFor(() => expect(replay(world).playlists.find(({ short_id }) => short_id === 'pl-errors')?.pinned).toBe(false))
   await user.click(within(table).getByRole('button', { name: /^(More|Actions)/ }))
   await user.click(await screen.findByRole('menuitem', { name: 'Delete collection' }))
-  await waitFor(() => expect(within(table).queryByText('Broken checkouts')).toBeNull())
+  await waitFor(() => expect(screen.queryByRole('link', { name: 'Broken checkouts' })).toBeNull())
   await user.click(await screen.findByRole('button', { name: 'Undo' }))
   await screen.findByRole('link', { name: 'Broken checkouts' })
   await user.type(screen.getByRole('searchbox', { name: 'Search for collections' }), 'zzz')

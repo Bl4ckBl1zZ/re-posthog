@@ -36,7 +36,7 @@ export function NewPromptPage() {
     onSuccess: async ({ name }) => {
       toast.success('Prompt created')
       await client.invalidateQueries({ queryKey: ['ai-prompts', teamId] })
-      await navigate({ to: '/project/$teamId/ai/prompts/$name', params: { teamId, name } })
+      await navigate({ to: '/project/$teamId/ai/prompts/$name', params: { teamId, name }, ignoreBlocker: true })
     },
   })
   return (
