@@ -113,6 +113,11 @@ jobs:
         run: bash deploy/test/log-real.sh analytics:old analytics:new
   dokploy:
     if: inputs.test == 'dokploy'
+    strategy:
+      fail-fast: false
+      matrix:
+        # With HTTPS, and without it as behind a Cloudflare Tunnel.
+        part: ['', tunnel]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:
@@ -130,7 +135,9 @@ jobs:
             docker load -i "$RUNNER_TEMP/$name/image.tar.gz"
             docker tag analytics:test "analytics:$name"
           done
-      - run: THROW_AWAY=1 bash deploy/test/dokploy.sh analytics:new
+      - env:
+          PART: ${{ matrix.part }}
+        run: THROW_AWAY=1 bash deploy/test/dokploy.sh analytics:new
   disks:
     if: inputs.test == 'disks'
     runs-on: ubuntu-24.04-arm

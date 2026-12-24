@@ -70,6 +70,7 @@ that header itself stands further left and is ignored.
 |---|---|
 | One proxy on this server | `1`, the default |
 | A CDN such as Cloudflare in front of that proxy | `2`, and let the proxy accept connections only from the CDN |
+| A Cloudflare Tunnel to one proxy on this server, such as Traefik in Dokploy | `1`, and `CLIENT_IP_HEADER`: [Behind a Cloudflare Tunnel](#behind-a-cloudflare-tunnel) |
 | No proxy, port open to others | `0`, which `install --bind 0.0.0.0:8000` sets |
 
 The number is only safe if nobody can go around the proxies. So `install --gate` refuses an address that is not
@@ -149,6 +150,9 @@ Let's Encrypt. Both are needed. The domain gets the certificate, and brings the 
 requests go the way of `TRAEFIK_HOST`, which holds them while the app is replaced. With only the domain, each update
 and restart loses events.
 
+*If your domains in Dokploy have no HTTPS, since a Cloudflare Tunnel brings all requests,* this one gets none either, and two
+more lines belong in the settings: [Behind a Cloudflare Tunnel](#behind-a-cloudflare-tunnel).
+
 **6.** Press *Deploy*. The app is ready when `https://<domain>/_ready` says so. Then create the first account at once: it
 manages the server.
 
@@ -161,6 +165,23 @@ Port 8000 of the server is taken on 127.0.0.1. If something else has it, set
 A container there can reach it without the proxy and invent any client address, so run
 only software there that you trust, or turn on *Isolated Deployment*.
 
+### Behind a Cloudflare Tunnel
+With a tunnel, visitors reach Cloudflare over HTTPS, and `cloudflared` on this server brings the requests to Traefik over plain
+HTTP, to its entrypoint `web`. Domains in Dokploy then have *HTTPS* off. Add to the settings of step 4:
+
+    TRAEFIK_HTTP_ENTRYPOINT=web
+    CLIENT_IP_HEADER=CF-Connecting-IP
+
+and keep `PUBLIC_URL` with `https://`, since that is what people open. In step 5, leave HTTPS off. A name in Cloudflare must lead to
+the tunnel, as for your other domains there.
+
+- Without the first line, `TRAEFIK_HOST` does nothing here: updates lose events, and an address that another product has does not
+  move. **Do not use it for a domain with HTTPS**: its pages would then also come without HTTPS, and not be redirected.
+- Without the second line, all visitors have the address of `cloudflared`: no countries, and one limit for all of them together. **Read first
+  [who can invent an address](operations.md#behind-a-cloudflare-tunnel)**, and close ports 80 and 443 of the server if only the tunnel needs them.
+
+**Not tried yet,** neither in a Dokploy nor with a real tunnel.
+
 ### An address that another product has
 So that the address of a PostHog in the same Dokploy goes to this app without a pause. Both run, and this app has a domain
 of its own, as above.
@@ -169,7 +190,7 @@ of its own, as above.
    everything there as it is, also its domain. Press *Deploy*. From then on, this app gets all requests for the address, with
    the certificate that Traefik already has.
 2. To go back, set both to the old values and deploy again. The other product answers again. Nothing was changed there.
-3. Before the certificate ends (Let's Encrypt gives 90 days), and when you do not want to go back: delete the domain at the
+3. *Not behind a tunnel,* where Cloudflare has the certificate. Before the certificate ends (Let's Encrypt gives 90 days), and when you do not want to go back: delete the domain at the
    other product, deploy it, then add the domain to the service `app` here, and deploy.
 
 Tried in a real Dokploy, there and back twice, with 20 requests per second: none of 1,481 failed. With a

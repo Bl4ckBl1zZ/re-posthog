@@ -53,7 +53,7 @@ So the proxy in front should hold requests until the app is back, and must not a
 
 | Proxy | What to do |
 |---|---|
-| Traefik in Dokploy | Set `TRAEFIK_HOST` to the domain, see [install.md](install.md#dokploy) |
+| Traefik in Dokploy | Set `TRAEFIK_HOST` to the domain, see [install.md](install.md#dokploy). For a domain without HTTPS also `TRAEFIK_HTTP_ENTRYPOINT=web` |
 | Caddy | The lines in [install.md](install.md#2-reverse-proxy) |
 | nginx, others | They cannot wait. Turn on the gate, below |
 
@@ -103,6 +103,26 @@ that proxy: in Dokploy, under *Traefik File System*, in `traefik.yml`, below `we
 
 and start Traefik again. Then set `TRAEFIK_DEPTH=1` and `TRUSTED_PROXIES=2` in the environment of this service, and
 the address of the visitor counts (not tried yet with a real Cloudflare). Without the first step, `TRAEFIK_DEPTH=1` puts all visitors together.
+
+### Behind a Cloudflare Tunnel
+Here the proxy is `cloudflared`, a container or a service on this server. Traefik does not trust it, and puts its address in the place
+of the visitor's. The lines above would change that for all your sites. `CLIENT_IP_HEADER=CF-Connecting-IP` leaves Traefik
+as it is: Cloudflare writes the address of the visitor into this header, and Traefik passes it on. `TRUSTED_PROXIES` stays at `1` and
+`TRAEFIK_DEPTH` empty. The 500 requests then count for each visitor too.
+
+**Anybody can write this header.** Cloudflare replaces it, but who gets around Cloudflare could be anybody they like: false countries,
+and no limit for guesses of passwords from one address (the limit for each account stays). So the app reads it only if the request came to Traefik from a private address, as `cloudflared` has.
+A stranger who sends to port 80 of the server has a public one, and that one counts. What this does not stop:
+- **Other containers in the network of Dokploy, and machines in your own network.** They have private addresses.
+- **Strangers, if Docker hides their address:** over IPv6, when the network of Traefik has none, they all seem to come from the gateway of Docker.
+- The 500 of one address in Traefik, which does not look who sent the header. The 4,000 for all stay.
+
+So close ports 80 and 443 for the internet, in the firewall of the provider: a tunnel needs no open port. Do not set `CLIENT_IP_HEADER` if
+requests also come on another way that you need.
+
+Also for a domain with the orange cloud but without a tunnel it does nothing, since Cloudflare then has public addresses: use `trustedIPs` as above.
+
+**Not tried yet** with a real tunnel. To see that it works, send an event through the address and look at its property `$ip`: it has to be yours.
 
 **This does not limit Traefik itself.** Many large and slow uploads take its memory for any site it
 serves, with this stack or without: 2,000 connections with 1 MB each took 780 MB without `TRAEFIK_HOST`, and less with it.
@@ -229,8 +249,7 @@ This lasts until the container is made anew, as by `install` or `update`. The ot
 `./analytics install`, or in Dokploy in the *Environment*, and *Deploy*. That way was not tried yet in this state.
 
 **2. The last resort: put the log aside.** **This loses all events, recordings, logs and traces that were accepted and not stored yet**, and
-the 48 hours that a restored backup could catch up with. The app then starts with an empty log. **These commands were not tried
-yet on a whole installation**, only the move of the folder on a container for tests:
+the 48 hours that a restored backup could catch up with. The app then starts with an empty log:
 
     docker compose stop app
     docker run --rm --user 65532:65532 --volumes-from $app --entrypoint mv \
@@ -241,6 +260,8 @@ yet on a whole installation**, only the move of the folder on a container for te
 
 Between the last commands the app says `THE LOG IS MISSING`, see [below](#when-the-log-is-missing-or-another-one). Keep the folder `log-stuck`: what was
 lost is only in there. No command brings it back, and it takes room on the disk.
+
+Tried on 2026-12-24 with an app that was stuck by one upload: the four blocks of commands of this section, as they are here.
 
 **If somebody does this on purpose, neither lasts,** since the next upload does it again. Then
 - update, if there is a version that fixes it, or

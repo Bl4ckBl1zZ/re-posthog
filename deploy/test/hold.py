@@ -7,7 +7,9 @@ if sys.argv[1] == "server":
     class App(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         def answer(self):
-            if self.path.startswith("/count/"):
+            if self.path == "/head":
+                body = json.dumps({name.lower(): value for name, value in self.headers.items()}).encode()
+            elif self.path.startswith("/count/"):
                 body = str(seen[self.path[7:]]).encode()
             elif self.headers.get("upgrade") == "websocket":
                 key = self.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -36,9 +38,14 @@ if sys.argv[1] == "server":
 
 host, port, command, address = sys.argv[2], int(sys.argv[3]), sys.argv[4], os.environ.get("ADDRESS", "127.0.0.1")
 context = ssl.create_default_context(cafile=os.environ["CA"]) if os.environ.get("CA") else ssl._create_unverified_context()
-def connect(timeout=30): return context.wrap_socket(socket.create_connection((address, port), timeout), server_hostname=host)
+# As behind a tunnel: without TLS.
+plain = bool(os.environ.get("PLAIN"))
+tls = {} if plain else {"ssl": context, "server_hostname": host}
+def connect(timeout=30):
+    connection = socket.create_connection((address, port), timeout)
+    return connection if plain else context.wrap_socket(connection, server_hostname=host)
 def call(method, path, body=b"", headers={}, timeout=30):
-    connection = http.client.HTTPSConnection(host, port, timeout=timeout, context=context)
+    connection = http.client.HTTPConnection(host, port, timeout=timeout) if plain else http.client.HTTPSConnection(host, port, timeout=timeout, context=context)
     connection._create_connection = lambda *_: socket.create_connection((address, port), timeout)
     try:
         connection.request(method, path, body, headers)
@@ -72,6 +79,19 @@ if command == "kinds":
     for text in (b"abc", b"hello"):
         it.sendall(text); must(it.recv(100) == text[::-1], "the websocket gives something else")
     print("  small, gzip and 30 MB bodies arrive unchanged; a websocket works in both directions")
+if command == "head":
+    head = json.loads(call("GET", "/head", headers={"cf-connecting-ip": "198.51.100.7", "x-forwarded-for": "6.6.6.6"})[1])
+    must(head.get("cf-connecting-ip") == "198.51.100.7", f"the header of the tunnel did not arrive: {head}")
+    must(head.get("x-forwarded-for", "6.6.6.6").count(",") == 0 and "6.6.6.6" not in head["x-forwarded-for"], f"Traefik passes on what strangers say: {head}")
+    print(f"  the app sees the header of the tunnel, and {head['x-forwarded-for']} as the end of it")
+if command == "each":
+    # For a limit of one request for each visitor: one that does not end is in the way of its own visitor only.
+    held = connect()
+    held.sendall(f"POST /slow HTTP/1.1\r\nHost: {host}\r\nCF-Connecting-IP: 198.51.100.7\r\nContent-Length: 100000\r\n\r\nx".encode())
+    time.sleep(1)
+    same, other = (call("GET", "/warm", headers={"cf-connecting-ip": visitor})[0] for visitor in ("198.51.100.7", "198.51.100.8"))
+    held.close()
+    must((same, other) == (503, 200), f"the same visitor got {same}, another one {other}")
 if command == "certificate":
     print(hashlib.sha256(connect().getpeercert(True)).hexdigest())
 if command == "slow":
@@ -82,7 +102,7 @@ if command == "slow":
             while time.time() < end:
                 writer = None
                 try:
-                    reader, writer = await asyncio.wait_for(asyncio.open_connection(address, port, ssl=context, server_hostname=host), 15)
+                    reader, writer = await asyncio.wait_for(asyncio.open_connection(address, port, **tls), 15)
                     writer.write(f"POST /slow HTTP/1.1\r\nHost: {host}\r\nContent-Length: 100000\r\n\r\n".encode())
                     held[0] += 1; held[1] = max(held)
                     try:
@@ -120,7 +140,7 @@ if command == "burst":
         async def post():
             writer = None
             try:
-                reader, writer = await asyncio.wait_for(asyncio.open_connection(address, port, ssl=context, server_hostname=host), 10)
+                reader, writer = await asyncio.wait_for(asyncio.open_connection(address, port, **tls), 10)
                 writer.write(f"POST /burst HTTP/1.1\r\nHost: {host}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}".encode())
                 return (await asyncio.wait_for(reader.readline(), 20)).split(b" ")[1].decode()
             except (OSError, TimeoutError, IndexError) as error: return type(error).__name__

@@ -23,7 +23,7 @@ decision 2.** From there every event of your apps and every flag comes from the 
 | 10 Keep both | two weeks | Gets a copy of every event |
 
 **State of this page:** all its commands were run as they stand here on a test server, from the first to the last,
-with a few made-up events beside a stand-in for PostHog. The switch of the address was tested apart from them, in a
+with a few made-up events beside a stand-in for PostHog. Later came what is said about a Cloudflare Tunnel and about countries: **not run yet**. The switch of the address was tested apart from them, in a
 Dokploy. Not yet run: the page beside a whole, real PostHog.
 
 Replace these names everywhere on this page:
@@ -32,13 +32,23 @@ Replace these names everywhere on this page:
 |---|---|
 | `analytics.example.com` | The address that your apps send to today, and later too |
 | `old.example.com` | A second address for PostHog, which stays with it |
-| `new.example.com` | A temporary address for the new instance |
+| `new.example.com` | An address of its own for the new instance. Its domain in Dokploy stays, also after the move |
 | `posthog-abc123` | The *App Name* of PostHog in Dokploy |
 | `analytics-def456` | The *App Name* of the new service in Dokploy |
 
 ## 1. Prepare
 
 **Do not update PostHog until the move is over.**
+
+**First look at the domain of PostHog in Dokploy.** Is its *HTTPS* on? Then follow this page as it is. **If it is off, a tunnel such as that
+of Cloudflare brings the requests.** Then these differ, and later steps say it again:
+
+- In step 1 below, make no address (A or AAAA record) that leads to the server. Give both names the same way into the tunnel as
+  `analytics.example.com` has: the same kind of record, or a *public hostname* of the tunnel with the same service behind it.
+- Leave *HTTPS* off for each domain that you add in Dokploy. With HTTPS on, the page redirects to itself for ever.
+- You still open all addresses with `https://`.
+- Write down the record of `analytics.example.com` in Cloudflare now: type, target, and whether the cloud is orange. See
+  [below](#the-record-in-cloudflare).
 
 1. In DNS, point `old.example.com` and `new.example.com` to the server.
 2. In Dokploy, give PostHog the second domain `old.example.com`, for the same service and port as its
@@ -100,6 +110,13 @@ Follow [install.md, Dokploy](install.md#dokploy), with these differences:
   **Not the address of today.** `TRAEFIK_HOST` comes before every domain in Dokploy, so the new instance would
   take over at once.
 - Under *Domains*, add only `new.example.com` now.
+- **Behind a tunnel** (step 1), add the two lines of [install.md](install.md#behind-a-cloudflare-tunnel) too, and leave HTTPS off
+  for `new.example.com`:
+
+      TRAEFIK_HTTP_ENTRYPOINT=web
+      CLIENT_IP_HEADER=CF-Connecting-IP
+
+  Without the first one, step 6b changes nothing: PostHog goes on answering.
 - Set `SMTP_URL` and `EMAIL_FROM` ([configuration.md](configuration.md)) if you can. Without mail, everybody without a
   password needs a link from you, and alerts by mail do not arrive.
 - **Do not sign up.** The new instance must be empty. Your users come with the copy.
@@ -267,7 +284,7 @@ nothing here yet**, and leave alerts and destinations off.
 *You need:*
 
 - all of these copies, and `verify`, without an open blocker,
-- the file for countries (step 2), or new events have none,
+- behind a tunnel, `CLIENT_IP_HEADER` (step 2), or new events have no country,
 - backups: [install.md](install.md#backups). From here on there is data that you made here,
 - the list of people without a password (6c), and a time at which you can reach them.
 
@@ -308,6 +325,15 @@ Then look at these, in this order:
   where 22, 80 and 443 are open. Not tried: a provider that maps the public address to a private one, such as AWS, and
   Cloudflare in front of `old.example.com`.
 
+**Behind a tunnel, also look which address the event has:**
+
+```bash
+docker exec "$NEW-clickhouse-1" clickhouse-client -d analytics -q "SELECT JSONExtractString(properties, '\$ip') FROM events WHERE event = 'move_test'"
+```
+
+It must be the public address of this server, since the event came from here. **If it is a private one** (`10.`, `172.16.` to `172.31.`,
+`192.168.`), `CLIENT_IP_HEADER` is missing or wrong, and no event would have a country: do not switch yet.
+
 **6b. Switch the address.** Both instances run all the time, and PostHog is not touched. Tested in a
 Dokploy with 20 requests a second, there and back several times, in two runs: none of 2,964 failed, and the slowest took a second.
 The old product was a small stand-in there and not a PostHog. More about it:
@@ -318,7 +344,8 @@ The old product was a small stand-in there and not a PostHog. More about it:
        TRAEFIK_HOST=analytics.example.com
        PUBLIC_URL=https://analytics.example.com
 
-   PostHog keeps its domain in Dokploy, but the new instance comes first, with the same certificate.
+   PostHog keeps its domain in Dokploy, but the new instance comes first, with the same certificate. **Do not delete that
+   domain**: the way back needs it, and maybe the [record in Cloudflare](#the-record-in-cloudflare).
 2. Look who answers:
 
 ```bash
@@ -327,7 +354,8 @@ curl -sS https://analytics.example.com/_ready; echo
 curl -sS -o /dev/null -w '%{http_code}\n' https://old.example.com/_health
 ```
 
-The first one must say that the new instance is ready, the second one `200`. People log in again, once.
+The first one must say that the new instance is ready, the second one `200`. If PostHog still answers the first one, compare
+`TRAEFIK_HOST` with its domain, and behind a tunnel look for `TRAEFIK_HTTP_ENTRYPOINT=web`. People log in again, once.
 If PostHog is on another server, change DNS too. Then some apps go on sending to the old
 instance for hours. Nothing is lost by that: the next copies bring it.
 
@@ -439,7 +467,9 @@ SQL
    point means: [migration.md](migration.md#do-these-things-by-hand-after-the-move).
    `./analytics migrate log` shows the list again, as long as no other command has run.
 
-2. The certificate: before it ends (90 days at most), the domain must belong to the new service. In Dokploy, remove
+2. *Behind a Cloudflare Tunnel, leave this out:* the certificate is at Cloudflare, and the domain stays at PostHog.
+   **Then never delete `new.example.com` in Dokploy:** this domain connects the new instance to Traefik. Without it, nothing answers any more.
+   The certificate: before it ends (90 days at most), the domain must belong to the new service. In Dokploy, remove
    `analytics.example.com` from PostHog, leave `old.example.com`, and deploy PostHog. Then add
    `analytics.example.com` to the new service for `app`, port 8000, with HTTPS, and deploy that.
 
@@ -468,7 +498,21 @@ rm "/etc/dokploy/compose/$NEW/migrate.env"
 ```
 
 4. Delete the personal API key of step 1 in the new instance too: it was copied. Stop PostHog in
-   Dokploy. Delete it with its volumes when you are sure: **after that there is no way back.**
+   Dokploy. Delete it with its volumes when you are sure: **after that there is no way back.** If Dokploy made the record in
+   Cloudflare, read this first:
+
+### The record in Cloudflare
+
+If Dokploy made the DNS record of `analytics.example.com` when the domain was added to PostHog, it may also delete it with that domain,
+or with the whole PostHog service. **Then nobody finds your analytics any more, although the new instance runs**, and events of that time are lost.
+In the public files of Dokploy 0.31 nothing does that, but we do not know what your version does: it was not tried. So:
+
+- Leave the domain at PostHog as long as you can. A stopped PostHog does no harm: `TRAEFIK_HOST` leads to the new instance without it.
+- To free the disk, it is enough to stop PostHog and to delete its volumes. The service and its domain can stay.
+- If you do delete the domain or the service, do it at a quiet time, with the page of Cloudflare open and what you wrote down in step 2. Look
+  at the record at once. If it is gone, add it again with the same values, and see that `https://analytics.example.com/_ready` answers.
+- **Never delete `new.example.com` in Dokploy.** `TRAEFIK_HOST` alone does not connect the new instance to Traefik, its domain does.
+- Do not add `analytics.example.com` to the new service while PostHog has it: Dokploy could then change or replace the record.
 
 ## What people notice
 
@@ -501,7 +545,8 @@ The numbers and pages that differ are in [differences.md](differences.md), in th
 | Flags that switch themselves off, such as after many errors | They stay on. Only older versions of PostHog do that. `check` counts them |
 | Destinations without a template here, such as CRMs and ads | Off or missing: step 9 |
 | Alerts, reports, webhooks | Come from the new instance after the cutover. Reports have tables and no pictures |
-| Countries and cities of new events | Missing without a file, or without regions: step 2 |
+| Countries and cities of new events | Without regions if you use the free file: step 2 |
+| Countries, addresses and numbers of visitors without cookies, if PostHog did not know the addresses | More countries than before, from the switch on. [Why](#why-there-can-be-more-countries-than-before) |
 | Heatmaps, toolbar, notebooks, data warehouse, workflows, the assistant | Not there |
 | Roles, and rights for single dashboards or flags | Not there. `check` blocks if somebody could see more than before |
 
@@ -516,6 +561,19 @@ The numbers and pages that differ are in [differences.md](differences.md), in th
 | `system.*` and tables of a data warehouse in SQL | An error |
 | `posthog-cli` | Works with a key in its settings, not with `login` |
 | Receivers of webhooks | The same address and content of your template, from the new instance after the cutover |
+
+### Why there can be more countries than before
+
+PostHog has a proxy of its own, a Caddy, which trusts no other proxy in front. In Dokploy it then takes Traefik for the visitor:
+its events have an address like `172.18.0.5` in `$ip`, and no country. This shows the most frequent addresses of the last day:
+
+```bash
+docker exec "$OLD-clickhouse-1" clickhouse-client -d posthog -q "SELECT JSONExtractString(properties, '\$ip') AS ip, count() FROM events WHERE timestamp > now() - INTERVAL 1 DAY GROUP BY ip ORDER BY 2 DESC LIMIT 5"
+```
+
+If nearly all have one private address (`10.`, `172.16.` to `172.31.`, `192.168.`), it was so. The copy keeps old events as they are, so
+countries begin with the switch. The new instance also tells PostHog the address in each copy of an event, so they begin there too. This was read
+in the public files of PostHog of December 2026. Yours can be others.
 
 ## Going back
 

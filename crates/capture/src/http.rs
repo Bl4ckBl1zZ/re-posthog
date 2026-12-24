@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::net::{IpAddr, SocketAddr};
 
+use app_core::client::behind_tunnel;
 use app_core::config::Config;
 use app_core::log::LogError;
 use axum::extract::ConnectInfo;
@@ -38,9 +39,11 @@ pub const V0_METHODS: [Method; 3] = [Method::GET, Method::POST, Method::OPTIONS]
 pub const V1_METHODS: [Method; 2] = [Method::POST, Method::OPTIONS];
 
 /// Address of the client. The last entries of `X-Forwarded-For` come from our own
-/// proxies, and only those can be trusted.
+/// proxies, and only those can be trusted. Behind a tunnel see [`behind_tunnel`].
 pub fn client_ip(config: &Config, request: &Parts) -> Option<IpAddr> {
+    let header = config.client_ip_header.as_ref();
     let forwarded = forwarded_for(&request.headers, config.trusted_proxies);
+    let forwarded = forwarded.map(|sender| behind_tunnel(header, &request.headers, sender));
     let ip = forwarded.or_else(|| {
         let connection = request.extensions.get::<ConnectInfo<SocketAddr>>();
         connection.map(|ConnectInfo(address)| address.ip())

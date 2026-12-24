@@ -5,6 +5,8 @@ use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
 
+use axum::http::HeaderName;
+
 use crate::clickhouse;
 use crate::network::{Network, PrivateHosts};
 
@@ -38,6 +40,9 @@ pub struct Config {
     /// `TRUSTED_PROXIES`: how many proxies stand in front of the server. The client
     /// address is that many places from the end of `X-Forwarded-For`.
     pub trusted_proxies: usize,
+    /// `CLIENT_IP_HEADER`: where a tunnel writes the address of the client. See
+    /// [`behind_tunnel`](crate::client::behind_tunnel).
+    pub client_ip_header: Option<HeaderName>,
     /// `GEOIP_DATABASE`: a file in MaxMind's format.
     pub geoip_database: Option<PathBuf>,
     /// `CACHE_BYTES`: limit for all in-process caches together.
@@ -143,6 +148,10 @@ impl Config {
                 from: need("EMAIL_FROM")?,
             })
         });
+        let client_ip_header = get("CLIENT_IP_HEADER").map(|name| {
+            let name = name.parse::<HeaderName>();
+            name.map_err(|_| ConfigError::Invalid("CLIENT_IP_HEADER"))
+        });
         let s3 = get("S3_BUCKET").map(|bucket| {
             Ok(S3 {
                 bucket,
@@ -161,6 +170,7 @@ impl Config {
             clickhouse,
             clickhouse_read,
             trusted_proxies: parse("TRUSTED_PROXIES", get("TRUSTED_PROXIES"), 0)?,
+            client_ip_header: client_ip_header.transpose()?,
             geoip_database: get("GEOIP_DATABASE").map(PathBuf::from),
             cache_bytes: parse("CACHE_BYTES", get("CACHE_BYTES"), 64 << 20)?,
             log_name: or("LOG_NAME", "main"),
@@ -227,6 +237,7 @@ mod tests {
         assert_eq!(config.public_url, "https://a.example");
         assert_eq!(config.cache_bytes, 64 << 20);
         assert!(config.email.is_none() && config.mirror.is_none() && config.s3.is_none());
+        assert!(config.client_ip_header.is_none());
         assert!(config.clickhouse_read.read_only && !config.clickhouse.read_only);
         assert_eq!(config.clickhouse_read.password, config.clickhouse.password);
     }
@@ -249,6 +260,10 @@ mod tests {
         assert_eq!(
             error(&[("ALLOWED_PRIVATE_HOSTS", "a.lan:80")]),
             ConfigError::Invalid("ALLOWED_PRIVATE_HOSTS")
+        );
+        assert_eq!(
+            error(&[("CLIENT_IP_HEADER", "CF-Connecting-IP: 1")]),
+            ConfigError::Invalid("CLIENT_IP_HEADER")
         );
         let mirror = error(&[("MIRROR_URL", "https://old.example")]);
         assert_eq!(mirror, ConfigError::Missing("MIRROR_MARKER"));

@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 
 use app_core::auth::{Scope, TeamAccess};
+use app_core::client::behind_tunnel;
+use app_core::config::Config;
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use app_core::ids::TeamId;
@@ -135,9 +137,21 @@ async fn team_of(
 struct Client(Option<IpAddr>);
 
 impl Client {
-    fn find(headers: &HeaderMap, peer: Option<SocketAddr>, trusted_proxies: usize) -> Self {
+    fn find(headers: &HeaderMap, peer: Option<SocketAddr>, config: &Config) -> Self {
+        let sender = Self::sender(headers, peer, config.trusted_proxies);
+        // Without trusted proxies, the sender is the connection, which says nothing about the header.
+        let header = config.client_ip_header.as_ref();
+        let header = header.filter(|_| config.trusted_proxies > 0);
+        Self(sender.map(|sender| behind_tunnel(header, headers, sender)))
+    }
+
+    fn sender(
+        headers: &HeaderMap,
+        peer: Option<SocketAddr>,
+        trusted_proxies: usize,
+    ) -> Option<IpAddr> {
         if trusted_proxies == 0 {
-            return Self(peer.map(|peer| peer.ip()));
+            return peer.map(|peer| peer.ip());
         }
         let forwarded = headers.get_all("x-forwarded-for").iter();
         let forwarded = forwarded.filter_map(|value| value.to_str().ok());
@@ -146,11 +160,10 @@ impl Client {
             .len()
             .checked_sub(trusted_proxies)
             .map(|index| hops[index].trim());
-        let address = client.and_then(|client| {
+        client.and_then(|client| {
             let with_port = client.parse::<SocketAddr>().map(|address| address.ip());
             client.parse().or(with_port).ok()
-        });
-        Self(address)
+        })
     }
 }
 
@@ -227,7 +240,7 @@ async fn evaluate_flags(
     let mut subject = request.subject()?;
     if request.wants_geoip() {
         let peer = peer.map(|Extension(ConnectInfo(peer))| peer);
-        let client = Client::find(&headers, peer, context.config.trusted_proxies);
+        let client = Client::find(&headers, peer, &context.config);
         let places = client.0.map(|ip| context.geoip.properties(ip));
         for (key, value) in places.into_iter().flatten() {
             let given = subject.person_properties.entry(key).or_insert(Value::Null);
@@ -704,13 +717,32 @@ mod tests {
         let find = |header: &str, proxies| {
             let headers = [("x-forwarded-for".parse().unwrap(), header.parse().unwrap())];
             let peer = Some("10.0.0.1:80".parse().unwrap());
-            let client = Client::find(&headers.into_iter().collect(), peer, proxies);
-            client.0.map(|ip| ip.to_string())
+            let client = Client::sender(&headers.into_iter().collect(), peer, proxies);
+            client.map(|ip| ip.to_string())
         };
         assert_eq!(find("1.1.1.1, 2.2.2.2", 0).as_deref(), Some("10.0.0.1"));
         assert_eq!(find("1.1.1.1, 2.2.2.2", 1).as_deref(), Some("2.2.2.2"));
         assert_eq!(find("1.1.1.1, 2.2.2.2", 2).as_deref(), Some("1.1.1.1"));
         assert_eq!(find("1.1.1.1, 2.2.2.2", 3), None);
         assert_eq!(find("[::1]:5", 1).as_deref(), Some("::1"));
+    }
+
+    #[tokio::test]
+    async fn client_address_behind_a_tunnel() {
+        let mut config = (*app_core::testing::context().config).clone();
+        config.trusted_proxies = 1;
+        let find = |config: &Config, sender: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert("x-forwarded-for", sender.parse().unwrap());
+            headers.insert("cf-connecting-ip", "198.51.100.7".parse().unwrap());
+            let peer = Some("10.0.0.1:80".parse().unwrap());
+            Client::find(&headers, peer, config).0.unwrap().to_string()
+        };
+        assert_eq!(find(&config, "10.0.1.5"), "10.0.1.5", "off by default");
+        config.client_ip_header = Some("CF-Connecting-IP".parse().unwrap());
+        assert_eq!(find(&config, "10.0.1.5"), "198.51.100.7");
+        assert_eq!(find(&config, "203.0.113.9"), "203.0.113.9");
+        config.trusted_proxies = 0;
+        assert_eq!(find(&config, "10.0.1.5"), "10.0.0.1", "nobody says who");
     }
 }

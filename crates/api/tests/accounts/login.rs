@@ -274,6 +274,36 @@ async fn requests_are_limited_per_address() {
     assert_eq!(attempt("192.0.2.1").await, 400);
 }
 
+/// All come from the end of the tunnel, and each counts for itself all the same. Who gets around
+/// the tunnel cannot take the address of others.
+#[tokio::test]
+async fn requests_are_limited_per_address_behind_a_tunnel() {
+    let mut context = app_core::testing::context();
+    let mut config = (*context.config).clone();
+    config.trusted_proxies = 1;
+    config.client_ip_header = Some("CF-Connecting-IP".parse().unwrap());
+    context.config = config.into();
+    let server = Server::with(context, false).await;
+    let attempt = async |sender: &str, told: &str| {
+        let request = Request::post("/api/reset/complete/")
+            .header("x-forwarded-for", sender)
+            .header("cf-connecting-ip", told)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(json!({ "token": "x", "password": NEW }).to_string().into());
+        server.send(request.unwrap()).await.status.as_u16()
+    };
+    for _ in 0..20 {
+        assert_eq!(attempt("10.0.1.5", "192.0.2.1").await, 400);
+    }
+    assert_eq!(attempt("10.0.1.5", "192.0.2.1").await, 429);
+    assert_eq!(attempt("10.0.1.5", "192.0.2.2").await, 400);
+    for n in 0..20 {
+        let told = format!("192.0.2.{}", 100 + n);
+        assert_eq!(attempt("203.0.113.9", &told).await, 400);
+    }
+    assert_eq!(attempt("203.0.113.9", "192.0.2.200").await, 429);
+}
+
 #[tokio::test]
 async fn bodies_must_be_json() {
     let server = Server::new(false).await;

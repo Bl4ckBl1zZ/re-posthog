@@ -14,7 +14,7 @@ class Again(Exception):
 
 def call(method, path, body=None, headers={}):
     data = None if body is None else json.dumps(body).encode()
-    headers = {"content-type": "application/json", "origin": url, **headers}
+    headers = {"content-type": "application/json", "origin": os.environ.get("ORIGIN", url), **headers}
     request = urllib.request.Request(url + path, data, headers, method=method)
     try:
         with urllib.request.urlopen(request, timeout=30) as answer:

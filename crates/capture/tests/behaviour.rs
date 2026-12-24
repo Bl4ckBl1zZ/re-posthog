@@ -414,6 +414,54 @@ async fn bombs_are_refused() {
 }
 
 #[tokio::test]
+async fn events_have_the_address_that_a_tunnel_tells() {
+    let log = Arc::new(TestLog::default());
+    let mut context = common::context(log.clone(), 1);
+    let mut config = (*context.config).clone();
+    config.client_ip_header = Some("CF-Connecting-IP".parse().unwrap());
+    context.config = Arc::new(config);
+    let server = common::router(&context, Settings::default());
+    // A number of proxies that is wrong leaves only the connection, which is that of our own proxy.
+    // Then the header can be from anybody.
+    for proxies in [0, 2] {
+        let log = Arc::new(TestLog::default());
+        let mut config = (*context.config).clone();
+        config.trusted_proxies = proxies;
+        let mut context = common::context(log.clone(), proxies);
+        context.config = Arc::new(config);
+        let mut request = post("/e", event("a"));
+        let headers = request.headers_mut();
+        headers.insert("x-forwarded-for", "203.0.113.9".parse().unwrap());
+        headers.insert("cf-connecting-ip", "198.51.100.7".parse().unwrap());
+        let server = common::router(&context, Settings::default());
+        assert_eq!(send(&server, request).await.status(), 200);
+        let ip = events(&*log).await[0].ip.unwrap();
+        assert_eq!(ip.to_string(), "127.0.0.1", "{proxies} proxies");
+    }
+    // Who sends, what the header says, and what counts.
+    let cases = [
+        ("10.0.1.5", "198.51.100.7", "198.51.100.7"),
+        ("10.0.1.5", "2001:db8::7", "2001:db8::7"),
+        ("10.0.1.5", "nobody", "10.0.1.5"),
+        ("203.0.113.9", "198.51.100.7", "203.0.113.9"),
+        // The client wrote the first one.
+        ("10.0.1.5, 203.0.113.9", "198.51.100.7", "203.0.113.9"),
+    ];
+    for (chain, told, _) in cases {
+        for mut request in [post("/e", event("a")), post_v1(batch_v1(&["a"]))] {
+            let headers = request.headers_mut();
+            headers.insert("x-forwarded-for", chain.parse().unwrap());
+            headers.insert("cf-connecting-ip", told.parse().unwrap());
+            assert_eq!(send(&server, request).await.status(), 200, "{chain}");
+        }
+    }
+    let stored = events(&*log).await;
+    let ips: Vec<_> = stored.iter().map(|e| e.ip.unwrap().to_string()).collect();
+    let expected: Vec<_> = cases.iter().flat_map(|(_, _, ip)| [*ip, *ip]).collect();
+    assert_eq!(ips, expected);
+}
+
+#[tokio::test]
 async fn a_strange_forwarded_address_is_not_an_error() {
     let log = Arc::new(TestLog::default());
     let server = common::router(&common::context(log.clone(), 1), Settings::default());

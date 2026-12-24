@@ -14,6 +14,7 @@ All settings are environment variables, read once at startup by
 | `LISTEN` | `0.0.0.0:8000` | |
 | `DATA_DIR` | `/data` | Disk log in `log`, recordings and other files in `blobs` |
 | `TRUSTED_PROXIES` | `0` | How many proxies in front add to `X-Forwarded-For`. `compose.yml` sets `1` |
+| `CLIENT_IP_HEADER` | none | Only behind a tunnel: the header with the address of the visitor, such as `CF-Connecting-IP`. It counts only with the right `TRUSTED_PROXIES`, not `0`, and if the request comes from a private network, as the end of a tunnel does. **Whoever reaches the app from there without the tunnel can invent it.** See [operations](operations.md#behind-a-cloudflare-tunnel) |
 | `GEOIP_DATABASE` | built in | Another file with the places of addresses, in MaxMind's format. See [install.md](install.md#3-countries-and-cities) |
 | `CACHE_BYTES` | 64 MiB | Limit for all in-process caches together |
 | `LOG_MAX_BYTES` | 20 GiB | Size at which the disk log refuses data: two fifths for events, two for recordings, one for logs and traces. See [operations](operations.md) |

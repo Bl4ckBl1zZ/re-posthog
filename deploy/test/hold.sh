@@ -6,7 +6,7 @@
 set -Eeuo pipefail
 trap 'echo "failed: line $LINENO: $BASH_COMMAND" >&2' ERR
 cd "$(dirname "$0")/../.."
-name=pack-hold work=$(mktemp -d) port=22495
+name=pack-hold work=$(mktemp -d) port=22495 plain_port=22494
 own=(--label job=rewrite --label lane=pack)
 end() { local code=$?; trap - EXIT; docker ps -aq --filter "name=^$name" | xargs -r docker rm -fv > /dev/null; docker network rm "$name" > /dev/null 2>&1 || true; rm -rf "$work"; exit $code; }
 trap end EXIT
@@ -14,13 +14,16 @@ check() { echo "ok: hold: $1"; }
 fail() { echo "not ok: hold: $1" >&2; docker logs --tail 5 "$name-traefik" >&2 || true; exit 1; }
 docker network create "${own[@]}" "$name" > /dev/null
 # The labels as Compose makes them.
-labels() { # TRAEFIK_HOST
-  TRAEFIK_HOST=$1 ANALYTICS_IMAGE=x PUBLIC_URL=x SECRET_KEY=x POSTGRES_PASSWORD=x CLICKHOUSE_PASSWORD=x CLICKHOUSE_READ_PASSWORD=x \
+labels() { # TRAEFIK_HOST [setting=value...]
+  env "${@:2}" TRAEFIK_HOST="$1" ANALYTICS_IMAGE=x PUBLIC_URL=x SECRET_KEY=x POSTGRES_PASSWORD=x CLICKHOUSE_PASSWORD=x CLICKHOUSE_READ_PASSWORD=x \
     COMPOSE_PROJECT_NAME=$name docker compose -f deploy/compose.yml config --format json |
     python3 -c 'import json, sys; [print(f"{key}={value}") for key, value in json.load(sys.stdin)["services"]["postgres"]["labels"].items()]' > "$work/labels"
 }
-holder() { # TRAEFIK_HOST: the container with the labels, in no network of Traefik
-  labels "$1"
+holder() { # TRAEFIK_HOST [setting=value...]: the container with the labels, in no network of Traefik
+  labels "$@"
+  start_holder
+}
+start_holder() {
   docker rm -f "$name-postgres-1" > /dev/null 2>&1 || true
   docker run -d "${own[@]}" --label-file "$work/labels" --memory 20m --network none --name "$name-postgres-1" mirror.gcr.io/library/busybox:1.37 sleep 9999 > /dev/null
 }
@@ -35,15 +38,20 @@ docker run -d "${own[@]}" --memory 100m --name "$name-ca" --network "$name" --ne
 docker cp "$name-ca:/test/certs/pebble.minica.pem" "$work/ca.pem" > /dev/null
 chmod a+rX "$work" "$work/ca.pem"
 # As Dokploy sets it up.
-docker run -d "${own[@]}" --memory 1g --name "$name-traefik" --network "$name" -p "127.0.0.1:$port:443" -v /var/run/docker.sock:/var/run/docker.sock:ro \
+docker run -d "${own[@]}" --memory 1g --name "$name-traefik" --network "$name" -p "127.0.0.1:$port:443" -p "127.0.0.1:$plain_port:80" -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -v "$work/ca.pem:/ca.pem:ro" -e LEGO_CA_CERTIFICATES=/ca.pem mirror.gcr.io/library/traefik:v3.8.0 --providers.docker.exposedbydefault=false \
-  --entrypoints.websecure.address=:443 --certificatesresolvers.letsencrypt.acme.caserver=https://pebble:14000/dir --certificatesresolvers.letsencrypt.acme.email=a@example.com \
+  --entrypoints.web.address=:80 --entrypoints.websecure.address=:443 --certificatesresolvers.letsencrypt.acme.caserver=https://pebble:14000/dir --certificatesresolvers.letsencrypt.acme.email=a@example.com \
   --certificatesresolvers.letsencrypt.acme.storage=/acme.json --certificatesresolvers.letsencrypt.acme.tlschallenge=true > /dev/null
 # The other product, with the domain as Dokploy writes it.
 # shellcheck disable=SC2016
 python "$name-old" --label traefik.enable=true --label 'traefik.http.routers.old.rule=Host(`old.test`)' --label traefik.http.routers.old.entrypoints=websecure \
   --label traefik.http.routers.old.tls.certresolver=letsencrypt --label traefik.http.services.old.loadbalancer.server.port=8000
+# One without HTTPS in Dokploy, as behind a Cloudflare Tunnel.
+# shellcheck disable=SC2016
+python "$name-plain" --label traefik.enable=true --label 'traefik.http.routers.plain-web.rule=Host(`plain.test`)' --label traefik.http.routers.plain-web.entrypoints=web \
+  --label traefik.http.services.plain-web.loadbalancer.server.port=8000 --label traefik.http.routers.plain-web.service=plain-web
 python "$name-app-1"
+plain() { PLAIN=1 python3 deploy/test/hold.py client plain.test "$plain_port" "$@"; }
 client() { python3 deploy/test/hold.py client old.test "$port" "$@"; }
 orders() { docker logs "$name-ca" 2>&1 | grep -c 'Issued certificate serial' || true; }
 for _ in {1..60}; do if [[ $(orders) == 1 ]]; then break; fi; sleep 0.5; done
@@ -82,6 +90,41 @@ sleep 5
 [[ $(client certificate) == "$certificate" ]] || fail 'another certificate, some time after Traefik was started again'
 [[ $(orders) == 1 ]] || fail "$(orders) certificates were ordered"
 check 'the address moves with its certificate, and none is ordered, also when the other product is gone and Traefik starts again'
+
+# TRAEFIK_HTTP_ENTRYPOINT and CLIENT_IP_HEADER.
+moved() { # who has to get three requests at plain.test
+  local before
+  before=$(asks "$1")
+  plain kinds
+  [[ $(asks "$1") == $((before + 3)) ]] || fail "plain.test is not at $1"
+}
+moved plain
+holder plain.test
+sleep 3
+moved plain
+tunnel=(TRAEFIK_HTTP_ENTRYPOINT=web CLIENT_IP_HEADER=CF-Connecting-IP)
+holder plain.test "${tunnel[@]}"
+sleep 3
+moved app-1
+plain head
+(ulimit -n 20000; plain burst) & sender=$!
+sleep 3
+docker stop -t 0 "$name-app-1" > /dev/null
+sleep 2
+docker start "$name-app-1" > /dev/null
+wait "$sender" || fail 'without TLS, requests are lost while the app is away'
+sed -i 's/\(hold-each.inflightreq.amount\)=500/\1=1/' "$work/labels"
+grep -q 'hold-each.inflightreq.amount=1$' "$work/labels" || fail 'the limit for each visitor has another name'
+start_holder
+sleep 3
+plain each
+docker rm -f "$name-postgres-1" > /dev/null
+sleep 3
+moved plain
+[[ $(orders) == 1 ]] || fail "$(orders) certificates were ordered"
+check 'an address without HTTPS moves with TRAEFIK_HTTP_ENTRYPOINT and back, without a redirect, is held too, and each visitor of a tunnel has a limit'
+holder old.test
+sleep 3
 
 client once
 check 'nothing is sent to the app twice'

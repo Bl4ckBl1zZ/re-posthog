@@ -31,6 +31,8 @@ services:
       SECRET_KEY: ${SECRET_KEY:?run ./analytics install}
       # Correct for one proxy and a port that only this host can reach.
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-1}
+      # Only behind a tunnel, such as that of Cloudflare: CF-Connecting-IP. See docs/operations.md.
+      CLIENT_IP_HEADER: ${CLIENT_IP_HEADER:-}
       DATABASE_URL: postgres://analytics:${POSTGRES_PASSWORD}@analytics-postgres:5432/analytics
       CLICKHOUSE_URL: http://analytics-clickhouse:8123
       CLICKHOUSE_DATABASE: analytics
@@ -112,8 +114,10 @@ services:
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-hold.rule=Host(`${TRAEFIK_HOST:-}`)
       # Before every domain in Dokploy, also one of another stack for the same address.
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-hold.priority=1000
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-hold.entrypoints=websecure
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-hold.tls=true
+      # For a domain without HTTPS in Dokploy, as behind a tunnel, TRAEFIK_HTTP_ENTRYPOINT is `web`. Traefik
+      # takes every value of `tls` but `true` for no TLS, so one setting is enough and nobody sets half of it.
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-hold.entrypoints=${TRAEFIK_HTTP_ENTRYPOINT:-websecure}
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-hold.tls=${TRAEFIK_HTTP_ENTRYPOINT:-true}
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-hold.service=${COMPOSE_PROJECT_NAME}-hold
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-hold.middlewares=${COMPOSE_PROJECT_NAME}-hold-503,${COMPOSE_PROJECT_NAME}-hold-each,${COMPOSE_PROJECT_NAME}-hold-limit,${COMPOSE_PROJECT_NAME}-hold
       # Traefik also serves other sites, so what it holds has a limit: 4000 requests for 10 s,
@@ -125,7 +129,8 @@ services:
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-limit.inflightreq.amount=4000
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-limit.inflightreq.sourcecriterion.requesthost=true
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-each.inflightreq.amount=500
-      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-each.inflightreq.sourcecriterion.ipstrategy.depth=${TRAEFIK_DEPTH:-0}
+      # Behind a tunnel, everybody has the address of its end: then by the header.
+      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-each.inflightreq.sourcecriterion.${CLIENT_IP_HEADER:+requestheadername=}${CLIENT_IP_HEADER:-ipstrategy.depth=${TRAEFIK_DEPTH:-0}}
       # The rest gets 503, which SDKs try again. posthog-js drops events after a 429.
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-503.errors.status=429
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-hold-503.errors.statusrewrites.429=503

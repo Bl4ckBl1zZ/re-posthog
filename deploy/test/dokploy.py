@@ -5,6 +5,8 @@
 import http.cookiejar, json, os, sys, time, urllib.error, urllib.request
 
 BASE, STATE = "http://127.0.0.1:3000", os.environ["STATE"]
+# Behind a tunnel, the domains have none.
+HTTPS = os.environ.get("HTTPS") != "no"
 state = json.load(open(STATE)) if os.path.exists(STATE) else {}
 
 
@@ -55,7 +57,7 @@ match sys.argv[1:]:
         do("compose.update", composeId=stack["composeId"], sourceType="git", customGitUrl=url, customGitBranch=tag,
            composePath=f"deploy/{os.environ.get('FORM', 'compose')}.yml", env=open(env).read())
         do("domain.create", composeId=stack["composeId"], domainType="compose", serviceName="gate" if "gate" in os.environ.get("FORM", "") else "app", host=host, port=8000,
-           https=True, certificateType="none", path="/")
+           https=HTTPS, certificateType="none", path="/")
         print(stack["appName"])
     case ["deploy", name, *change]:
         if change:
@@ -66,9 +68,9 @@ match sys.argv[1:]:
             do("domain.delete", domainId=domain["domainId"])
         if host != "none":
             service, port = to or ["app", 8000]
-            do("domain.create", composeId=state[name], domainType="compose", serviceName=service, host=host, port=int(port), https=True, certificateType="none", path="/")
+            do("domain.create", composeId=state[name], domainType="compose", serviceName=service, host=host, port=int(port), https=HTTPS, certificateType="none", path="/")
     case ["second", name, host, service, port]: # One more, next to the others.
-        do("domain.create", composeId=state[name], domainType="compose", serviceName=service, host=host, port=int(port), https=True, certificateType="none", path="/")
+        do("domain.create", composeId=state[name], domainType="compose", serviceName=service, host=host, port=int(port), https=HTTPS, certificateType="none", path="/")
     case ["old", host]:
         # What answers in place of PostHog: 200 and its own header, to everything.
         config = 'server { listen 8000; location / { add_header x-who old; return 200 "{}"; } }'
@@ -77,7 +79,7 @@ match sys.argv[1:]:
         stack = do("compose.create", name="old", description="", appName="old", environmentId=state["environment"], composeType="docker-compose", composeFile=file, sourceType="raw")
         state["old"] = stack["composeId"]
         do("compose.update", composeId=stack["composeId"], sourceType="raw", composeFile=file)
-        do("domain.create", composeId=stack["composeId"], domainType="compose", serviceName="web", host=host, port=8000, https=True, certificateType="none", path="/")
+        do("domain.create", composeId=stack["composeId"], domainType="compose", serviceName="web", host=host, port=8000, https=HTTPS, certificateType="none", path="/")
         deploy(stack["composeId"])
     case ["foreign"]:
         # Another product, whose databases have the usual names in the shared network.

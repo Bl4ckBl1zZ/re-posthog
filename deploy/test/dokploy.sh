@@ -4,6 +4,7 @@
 # Installs Dokploy on this machine, so only on a VM that is thrown away. As root.
 # Usage: [FORM=compose.gate] dokploy.sh <image>, with it with the optional gate.
 # PART=move: only the change of a domain from another product to this one, and back.
+# PART=tunnel: only an address without HTTPS, as behind a Cloudflare Tunnel, that goes from another product to this one and back.
 # PART=pages: only what is lost of pages that people leave, and why.
 set -Eeuo pipefail
 trap 'echo "failed: line $LINENO: $BASH_COMMAND" >&2' ERR
@@ -85,7 +86,9 @@ CLICKHOUSE_READ_PASSWORD=$password
 BACKUP_DIR=/var/backups/analytics
 TRAEFIK_HOST=$([[ ${FORM:-} == *gate ]] || echo analytics.test)
 END
+  if [[ ${PART:-} == tunnel ]]; then printf '%s\n' TRAEFIK_HTTP_ENTRYPOINT=web CLIENT_IP_HEADER=CF-Connecting-IP >> "$work/env"; fi
 }
+if [[ ${PART:-} == tunnel ]]; then export HTTPS=no; fi
 key=$(head -c 32 /dev/urandom | base64 -w 0) password=$(openssl rand -hex 32)
 env_file "$image"
 app=$(client create analytics "http://$address:9419/repository" v1 "$work/env" analytics.test)
@@ -95,6 +98,7 @@ if grep -i 'warning' "$log"; then echo '(warnings of the deployment)'; fi
 
 # Through Traefik, with its own certificate, as for a domain without Let's Encrypt.
 export URL=https://analytics.test
+if [[ ${PART:-} == tunnel ]]; then URL=http://analytics.test; fi
 site() { curl -ks --resolve analytics.test:443:127.0.0.1 --resolve analytics.test:80:127.0.0.1 "$@"; }
 ready() {
   for _ in {1..120}; do if [[ $(site -o /dev/null -w '%{http_code}' "$URL/_ready") == 200 ]]; then return; fi; sleep 2; done
@@ -103,6 +107,9 @@ ready() {
   fail 'not ready at its domain'
 }
 ready
+# What Traefik made of the labels.
+traefik() { docker exec dokploy-traefik wget -qO- "http://127.0.0.1:8080/api/http/$1?per_page=100"; }
+if [[ ${PART:-} == tunnel ]]; then source "$ROOT/deploy/test/dokploy-tunnel.sh"; exit; fi
 for _ in {1..20}; do if [[ $(site -o /dev/null -w '%{http_code}' http://analytics.test/_health) == 30? ]]; then break; fi; sleep 0.5; done
 [[ $(site -o /dev/null -w '%{http_code}' http://analytics.test/_health) =~ ^30[1278]$ ]] || fail 'HTTP is not redirected to HTTPS'
 check 'deployed, with a domain and TLS, next to a stack with the same names'
@@ -126,8 +133,7 @@ for service in postgres:5432 clickhouse:8123 clickhouse:9000; do
   done
 done
 check 'nothing in the network of Dokploy reaches the databases'
-# What Traefik made of the labels: the only way of this stack is to port 8000 of the app.
-traefik() { docker exec dokploy-traefik wget -qO- "http://127.0.0.1:8080/api/http/$1?per_page=100"; }
+# The only way of this stack is to port 8000 of the app.
 routes() { # host
   python3 - "$1" 3< <(traefik routers) 4< <(traefik services) <<'P'
 import json, os, sys

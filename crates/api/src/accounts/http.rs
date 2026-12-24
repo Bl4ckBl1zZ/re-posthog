@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use app_capture::{Arriving, Counted};
-use app_core::client::ClientAddress;
+use app_core::client::{ClientAddress, behind_tunnel};
 use app_core::error::{ApiError, ErrorBody};
 use app_core::http::{Held, check_room};
 use axum::Json;
@@ -365,7 +365,10 @@ impl Accounts {
     /// Without `peer` the one from `remember_peer` counts.
     pub fn address_of(&self, headers: &HeaderMap, peer: Option<IpAddr>) -> IpAddr {
         let known = || peer.or_else(|| PEER.try_with(|peer| *peer).ok().flatten());
-        let address = forwarded_for(headers, self.trusted_proxies).or_else(known);
+        let header = self.client_ip_header.as_ref();
+        let forwarded = forwarded_for(headers, self.trusted_proxies);
+        let forwarded = forwarded.map(|sender| behind_tunnel(header, headers, sender));
+        let address = forwarded.or_else(known);
         if address.is_none() {
             tracing::warn!("the address of a client is not known; limits count for all together");
         }

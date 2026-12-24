@@ -16,7 +16,7 @@ use app_core::jobs::{JobError, JobHandler};
 use app_core::secrets::Secrets;
 use app_core::teams::{Team, TeamDirectory};
 use async_trait::async_trait;
-use axum::http::{HeaderValue, header};
+use axum::http::{HeaderName, HeaderValue, header};
 use axum::middleware::map_response;
 use axum::response::Response;
 use moka::future::Cache;
@@ -61,6 +61,7 @@ pub struct Accounts {
     /// Address in the browser, as it stands in `Origin`.
     site: String,
     trusted_proxies: usize,
+    client_ip_header: Option<HeaderName>,
     signup_enabled: bool,
     clock: Arc<dyn Clock>,
     /// Without one, links are shown to an admin.
@@ -97,6 +98,7 @@ impl Accounts {
             directory: teams::Directory::new(pool.clone(), config.cache_bytes / 8),
             site: origin(&config.public_url).ok_or(SetupError::PublicUrl)?,
             trusted_proxies: config.trusted_proxies,
+            client_ip_header: config.client_ip_header.clone(),
             signup_enabled: config.signup_enabled,
             hasher: Hasher::new(cpus.div_ceil(2).min(4)),
             key_hasher: Hasher::new(cpus.div_ceil(4).min(2)),

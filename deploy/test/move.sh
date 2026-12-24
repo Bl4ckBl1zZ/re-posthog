@@ -366,6 +366,9 @@ step mirror
 follow 'move_test'
 [[ $(tail -1 "$work/out") == 1 ]] || { ch "SELECT event, team_id, timestamp FROM $database.sharded_events ORDER BY inserted_at DESC LIMIT 5"; curl -sS "http://127.0.0.1:$port/metrics" | grep -i mirror | head -30; } || true
 [[ $(tail -1 "$work/out") == 1 ]] || fail 'the event did not reach the old instance'
+follow '-d analytics -q "SELECT JSONExtractString'
+[[ $(wc -l < "$work/out") -ge 1 ]] || fail 'the event of the page is not here'
+follow 'GROUP BY ip'
 follow 'grep -i mirror' '0 1'
 deploy "PUBLIC_URL=http://127.0.0.1:$port/" "MIRROR_URL=http://$address:18080" MIRROR_MARKER=move-2026 "$geoip"
 step switch
