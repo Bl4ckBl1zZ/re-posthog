@@ -1,7 +1,7 @@
 # Report on v0.1.0
 
-**v0.1.0 is commit `6515b2ad`, built and tested on 24 December 2026. It is for trial installations only.** Two suites have no result on it, a load above what the
-server can take and the requests that it sends to others, and **the move from PostHog waits for v0.1.1**.
+**v0.1.0 is commit `6515b2ad`, built and tested on 24 December 2026. It is for trial installations only.** The next version is [v0.1.1](release-v0.1.1.md). The requests that the server sends to
+others have no result on v0.1.0, and **the move from PostHog is not for this version**.
 
 This page says what the program does, what was tested, and what is not known. It is for somebody who wants to decide whether to use it. All data in the tests was
 made up. **OPEN** marks what is still missing.
@@ -45,6 +45,8 @@ those of earlier builds. "As reported" means that the log was not seen for this 
 | Real SDKs, also for AI, and the move of surveys | Passed |
 | Kills, power cuts, full and dying disks, databases away: 32 disturbances | **The suite says FAILED**, most likely for a fault in its own check: it counted seconds after the end of the load as seconds in which too few events were accepted. All data was there: 498,300 of 498,300 events, none doubled, all visible after 21 s, and the 250 recordings that were played were whole. The check is corrected since (`4563f3cc`), and was not run again |
 | Bursts | Passed, 64,800 of 64,800 events, none doubled, at most 259 MB for the whole stack |
+| Overload for 3 minutes | Passed, 2,343,063 of 2,343,063 events, none doubled. All visible after 463 s. 1.1 % of the requests for flags got a 503. It ran after the other suites |
+| The move runbook, all commands | Passed, with a few made-up events beside a stand-in for PostHog |
 | Idle | Passed, 156 MB for the whole stack, 14 MB of it the app |
 | Changes of persons under load, with 1 million persons and 1 million events | **Failed.** Three changes took 2.3, 3.1 and 7.2 s, where 2 s is the limit, see [Limits](#known-limits). Two of its checks also had a fault, corrected since and not run again. No event was refused. Of 99,600 events 68 were not there at the end. By their ids all belong to persons that were deleted after these events were sent, so none counts as lost |
 | Three checks that the test tools find planted faults | As wanted. The other cases did not run |
@@ -67,9 +69,8 @@ together right after the start.
 
 | Test | Last result |
 |---|---|
-| Overload | **Not run on the final build**, passed on `1107cf16` |
-| Requests that the server sends to others | **No result on the final build**: stopped to free the machine. Passed on `7b5c74ca`. The code of the destinations changed after that |
-| Attacks with flags of large patterns, rules with many patterns, and large answers | Not run. Passed on `7b5c74ca` |
+| Requests that the server sends to others | **No result on the final build**: stopped to free the machine. Passed on `7b5c74ca` and on v0.1.1 |
+| Attacks with flags of large patterns, rules with many patterns, and large answers | Not run. Passed on `7b5c74ca` and on v0.1.1 |
 | Slow connections, proxies, and SDKs that catch up during an attack | No run is known. On `1107cf16` the proxies passed. Slow connections **failed in 2 cases** with 4 CPUs. The SDKs passed with 8 CPUs and **failed twice with 4** |
 | The load of a month, and the budget with 15 million events | Not run. Passed on `1107cf16` |
 | Power cuts and dying disks in the moment a recording is stored | Not run. Passed on `1107cf16`, and that code is the same |
@@ -81,9 +82,6 @@ together right after the start.
 | Dokploy, full disks, data that does not fit together | Not run. Passed on `1107cf16` |
 | Three ways for a [stuck app](operations.md#the-app-restarts-again-and-again-killed-for-lack-of-memory): `APP_MEMORY=3g` with `./analytics install`, the same in Dokploy, and blocking the addresses at the proxy | Never tried. The four blocks of commands there were, and worked |
 | Restore on ARM | **Not proven.** Passed only on `83b45b01`, under emulation |
-
-After `6515b2ad`, `master` got corrected tests and documentation, and with `34a9ad0b` the first change for v0.1.1, for a Cloudflare Tunnel. That one is not in v0.1.0, and not
-compiled or tested yet.
 
 ### The files
 
@@ -203,7 +201,7 @@ Known gaps:
 
 - Only members can cause it: long lists of insights, templates, experiments, surveys, actions, alerts and variables, and dashboards with 300 tiles.
 - The clicked elements in one very large AI event can take 100 to 200 MB, by calculation.
-- During a move, one AI event of up to 25 MB can need 2.2 GB. The copy then stops, and can go on with more memory. A fix for v0.1.1 is written, not tested yet.
+- During a move, one AI event of up to 25 MB can need 2.2 GB. The copy then stops, and can go on with more memory. v0.1.1 needs far less.
 - **Not looked at:** memory inside libraries, ClickHouse and Postgres, and the web app.
 - **Not measured:** slow senders, a move of full size, and how long ordinary large requests get a 503 while there is no room.
 
@@ -393,9 +391,8 @@ More in [operations.md](operations.md#memory-and-cpu).
   their answer, larger events of others waited up to 13.5 s. The app did not end. What helps: [Large and slow
   requests](operations.md#large-and-slow-requests).
 - **A large join in SQL** by somebody who is signed in is stopped after 60 s, with an error. Other queries go on.
-- **Many events that each set a long property on one person** hold up the events of all others: for one minute after one such upload, and four and a half after four at once. Nothing is lost. For v0.1.1 this is changed on `master` (`f542c19f`): as reported,
-  others then waited 3 to 9 s. The price is that some events of very large persons show only a part of the person's properties, see [differences.md](differences.md).
-- How v0.1.0 behaves under a load above what it can take was not tested. On `1107cf16` nothing was lost.
+- **Many events that each set a long property on one person** hold up the events of all others: for one minute after one such upload, and four and a half after four at once. Nothing is lost. In v0.1.1
+  others wait 3 to 9 s. The price is that some events of very large persons show only a part of the person's properties, see [differences.md](differences.md).
 
 **Speed with much data**, with 2 CPUs and 2 GB for ClickHouse and 90 million events in 180 days. The first four rows are from `1107cf16`. The dashboards were
 measured twice, all else once. The machines lost CPU time to others, so the times are rough. After that,
@@ -454,7 +451,7 @@ v0.1.0 has a faster version (`ecdc3914`, `7aa2a68f`), which should also no longe
 new events a second: setting a property took up to 2.3 s, deleting one person up to 3.1 s, and deleting 1,000 at once up to 7.2 s. The first two were tried 8 times each, with a median
 under 0.1 s, the last one twice. They may wait while a batch of new events
 reads its persons from the disk, or the machine was slow: others took 30 % of its CPU time. Neither is proven. In this test no event was lost or refused. Reading the code found
-no slow part, and v0.1.1 changes nothing here so far.
+no slow part, and v0.1.1 changes nothing here.
 
 **An exception without its issue.** In one server test, 2 of 2 times on one machine, an exception was stored but belonged to no issue.
 It passed 13 of 13 times on another machine. The cause is not found.
@@ -462,7 +459,7 @@ It passed 13 of 13 times on another machine. The cause is not found.
 **ARM:** on a real ARM server only install and start were tried. Restore, update and load were not. [This page](first-look.md) tries a backup and a restore there.
 
 **Behind a Cloudflare Tunnel**, which gives Traefik plain HTTP, the setting `TRAEFIK_HOST` has no effect, and the address of every visitor is that of the tunnel. So countries and cities
-are wrong, and so is all that counts by address. The fix is on `master` for v0.1.1 (`34a9ad0b`), not tested yet, and needed before a move behind such a tunnel. **The settings
+are wrong, and so is all that counts by address. v0.1.1 has the settings for it. **The settings
 `TRAEFIK_HTTP_ENTRYPOINT` and `CLIENT_IP_HEADER`, which the install page on `master` names, do nothing in v0.1.0.**
 
 **Not covered by any test:** a real broken disk or a real power cut, file systems other than ext4, and outages of more than 10
@@ -505,15 +502,6 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 
 ## Still open
 
-**Before a move, so for v0.1.1:**
+What is still open before a move is in the [report on v0.1.1](release-v0.1.1.md#still-open). Around it:
 
-- [ ] **OPEN** The overload test, and the requests that the server sends to others, on the build that is used
-- [ ] **OPEN** The way behind a Cloudflare Tunnel
-- [ ] **OPEN** Restore, update and load on a real ARM server. The [first look](first-look.md) and the [early check](move-early-check.md) give a part of it
-- [ ] **OPEN** The run of the move again, since its code changed, also with [little memory](migration.md)
-- [ ] **OPEN** A run of the test of persons under load that passes
-
-**Around it:**
-
-  the development machine
 - [ ] **OPEN** Clean-up of worktrees and branches. Volumes without a label of this project have an unknown owner and must stay

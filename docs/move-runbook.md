@@ -215,7 +215,7 @@ nano "/etc/dokploy/compose/$NEW/migrate.env"
 An older PostHog stored recordings in a container named `minio`. If that is still there, add it as
 `MIGRATE_SOURCE_STORE_2_…` with the same five settings.
 
-The next two parts are only for those who need them. **Neither was run yet.**
+The next two parts are only for those who need them. Both were run with a few made-up events, never with a large copy. They need v0.1.1.
 
 ### Only with 5 to 9 GB: small mode
 

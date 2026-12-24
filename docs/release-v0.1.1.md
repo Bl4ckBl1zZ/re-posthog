@@ -1,0 +1,123 @@
+# Report on v0.1.1
+
+**v0.1.1 is commit `f542c19f`, built and tested on 24 December 2026.** This page says what is new since v0.1.0, what was tested on it, and what is not known. What the program does, its
+differences from PostHog, and older tests are in the [report on v0.1.0](release-v0.1.0.md). All data in the tests was made up. **OPEN** marks what is still missing.
+
+## In short
+
+- In the tests that stopped programs, cut the power, filled disks or sent too much, no accepted event was lost or stored twice.
+- **Four suites did not pass:** the crash run and the changes of persons were too slow at some moments, one request was lost behind Traefik when the app was away for 4 seconds, and 2 of
+  1,841 server tests failed. A check of code style is red too. [Details](#what-failed).
+- A stranger can no longer hold up the events of others for minutes with many long properties. The price is that [some events of very large persons](#the-price) show less of the person.
+- The move was followed from the first command to the last, also with little memory, but **only with about 50 made-up events beside a stand-in for PostHog**. A move of real size was not tried.
+- **Not proven: restore on ARM, and a real Cloudflare Tunnel.**
+
+## What is new
+
+| Change | Tried |
+|---|---|
+| Many events that each set a long property on one person no longer hold up the events of others for minutes (`4f3b3421`, `f542c19f`) | Yes, on the real app |
+| [Small mode](move-runbook.md#only-with-5-to-9-gb-small-mode) for a move with 5 to 9 GB of memory. Large AI events no longer need 2.2 GB (`54f52ae9`) | With made-up data. The copy never had to pause for memory, so that was not seen |
+| Events can be [left out of the move by name](move-runbook.md#only-if-you-want-to-leave-events-out) (`da5408e1`) | With made-up data |
+| Domains without HTTPS in Dokploy, and the address of a visitor [behind a Cloudflare Tunnel](install.md#behind-a-cloudflare-tunnel) (`34a9ad0b`) | In a real Dokploy, with nginx in the place of Cloudflare's program. Not with a real tunnel |
+
+The migrations of the databases are the same as in v0.1.0.
+
+### The price
+
+Large persons, with more than 8 KB of properties, get at most 32 MB for the copies that are stored with their events, in one round of storing. After that, the events of the round show only the smallest
+properties of such a person, and what the event itself sets. So filters of destinations, exports, and questions that use the person as it was then can miss properties. **A filter such as "is not" can
+let an event through that it should stop.** The persons themselves are complete, and no event is missing. The app counts such events as `ingest_events_shortened_total`. More in
+[differences.md](differences.md). That the events show the right part is only covered by the server tests.
+
+## What failed
+
+| Suite | What happened |
+|---|---|
+| Kills, power cuts, full and dying disks, databases away: 30 disturbances | **Failed on time.** While ClickHouse was away, 15 requests with events or recordings took over 1 s, the longest 1.3 s. The disk of the test machine was busy; the cause is not proven. The data was complete: 498,300 of 498,300 events, none doubled, no differences, and the 250 recordings that were played were whole. All was visible after 74 s. In v0.1.0 it was 21 s; why is not known |
+| Changes of persons under load, with 1 million persons and 1 million events | **Failed on time**, see [Limits](#known-limits). No event was refused. Of 81,900 accepted events 59 are not there. By their ids all belong to persons that were deleted after these events were sent, so none counts as lost |
+| Requests that Traefik holds while the app is away | **Failed: a real loss.** One address sent 500 requests a second while the app was away for 4 s. After 4 tries each, 1 of 5,000 was lost. With 1 s away none was. The cause is the limit of 500 for one address in the settings for Traefik. It is not new, and a change is planned for v0.1.2 |
+| Server tests | **1,841 ran, 1,839 passed.** `random::queries`: an empty filter in a saved insight was moved without a note. Reported as harmless, since our queries skip it. `a_day_later_nothing_is_left_of_a_project_and_all_of_the_one_beside_it`: very likely a fault of the test, by reading. A changed form of it passed. The 132 tests of `ingest` ran with a corrected test file (`79f3936d`), since the one of this commit did not compile |
+| Check of code style (clippy) | **Red**, for one line in the program for the move. It says nothing about how it works |
+| The check of the scripts for install | Could not run, a tool was missing on the machine. **OPEN:** the repeat |
+
+The fixes for the empty filter, the style and the test of the deleted project are written and not in v0.1.1.
+
+## What passed
+
+| Suite | Result |
+|---|---|
+| Browser tests | 106 of 106 |
+| Real SDKs, also for AI, and the move of surveys | Passed |
+| Bursts | 64,800 of 64,800 events, none doubled |
+| Overload for 3 minutes | 1,829,895 of 1,829,895 events, none doubled. All visible after 353 s. 1.1 % of the requests for flags got a 503. For the speed see [below](#is-it-slower) |
+| Idle | 160 MB for the whole stack, 15 MB of it the app |
+| 14 of the long server tests that the normal run leaves out | Passed. 7 of them ran on `ac60d098`, where the program differs only in the move |
+| Attack: many long properties on one person, 1, 2 and 4 uploads at once | Events of others were stored after **3, 5 and 9 s**. In v0.1.0 it was 59, 152 and 270 s. At most 215 MB of 768 |
+| Attack: 40 other small uploads that grow in memory | None ended the app, at most 331 MB |
+| Attacks: requests that the server sends to others, flags and rules with many patterns, large answers | Passed. They had no result on v0.1.0 |
+| Attack: very small values | The 12 measurements that v0.1.0 lacked passed, at most 99 MB. The other 86 ran only there |
+| A server that an earlier build left stuck gets v0.1.1, with 768 MB | Passed: all was stored after 23 s and 8 s, nothing lost or doubled, never killed again. The [four blocks of commands](operations.md#the-app-restarts-again-and-again-killed-for-lack-of-memory) for a stuck app worked |
+| Install, sign-up, backup during load, both ways of restore, a new server from the backup | 6 of 6, on x86 |
+| Update from v0.1.0 under load, and back | 20 and 28 s on a slow machine, with 888 and 1,824 events, none lost or doubled |
+| A real Dokploy with HTTPS: deployment, restarts, a crash, backup, restore, another version and back | 14 of 14, SDKs lost nothing |
+| A real Dokploy without HTTPS, as behind a tunnel | 3 of 3. Who goes around the tunnel could not make up an address |
+| The move runbook, all commands | Passed in the usual way, and in small mode without the early check and the way back. With about 50 made-up events, one of them a large AI event, beside a stand-in for PostHog |
+| The images | As reported: both start and pass their self-test, ARM only under emulation |
+
+The test machines lost up to 43 % of their CPU time to others, so times are not comparable with those of other builds.
+
+### Is it slower?
+
+In the overload test it took in 22 % fewer events than v0.1.0, on a slower machine. So it was compared with `1107cf16` in turns on one machine. For 1,000 events the app needed 121 and 110 ms of CPU,
+and `1107cf16` needed 139 and 161 ms. **So there is no sign that it is slower.** It is no proof that it is faster either, since the machine was calmer in its turns. A few percent more for each event are possible.
+
+## Without a result on v0.1.1
+
+| Test | Last result |
+|---|---|
+| **Restore, update and load on ARM** | Never on a real ARM server. v0.1.0 was installed and started on one. A restore passed under emulation, on `83b45b01` |
+| A real Cloudflare Tunnel | Never |
+| The move beside a real PostHog | Passed on `1107cf16`. The program for the move changed after that |
+| A long copy, and a copy that pauses for lack of memory in small mode | Never |
+| Attacks: rights of others, bad input to all routes, many requests at once, strangers | On v0.1.0: passed. For 14 routes it is not proven that they refuse others |
+| Slow connections, and SDKs that catch up during an attack | On `1107cf16`: **failed with 4 CPUs**, the SDKs passed with 8 |
+| 6 hours without a break | [Cut short](release-v0.1.0.md#the-6-hour-run), on `96e1db1b` |
+| The load of a month | On `1107cf16`: passed |
+| Long tests of the log on disk and of recordings, deletion in S3 | On `1107cf16`: passed |
+| The checks that the test tools find planted faults | On v0.1.0: 3 of 3 |
+| [Try a backup and a restore](first-look.md), word for word | On v0.1.0: passed on x86 |
+| Full disks during backup and restore, and Dokploy with the gate | On `1107cf16` and `51783009`: passed |
+| An update with a migration that fails | On `1107cf16`: passed. This version has no new migration |
+| For a stuck app: `APP_MEMORY=3g` with `./analytics install` and in Dokploy, and blocking addresses at the proxy | Never |
+
+## Known limits
+
+Those of [v0.1.0](release-v0.1.0.md#known-limits) stay, apart from the delay by long properties, which is much shorter now, and the settings for a tunnel. In addition:
+
+**Changes to persons can be slow while many events come in.** In a project with a million persons and 500 events a second, single changes to persons took about 3 s in two of the four kinds
+tried, one call of eight each: setting a property and splitting. The others took 7 to 40 ms. Deleting 1,000 at once took 2.8 and 4.0 s. Most likely they wait for a batch of
+events that reads its persons from the disk; the logs fit this, but do not prove it. Projects whose persons fit into the memory of Postgres should not see it, which was not measured.
+
+**A sender with very many requests can lose some during a long restart.** See [What failed](#what-failed): 500 requests a second from one address, and an app that is away for 4 s. An ordinary restart takes about
+a second, and lost nothing in the same test.
+
+**A session can miss events after a hard kill of ClickHouse,** as in [v0.1.0](release-v0.1.0.md#known-limits).
+
+**An empty filter in a saved insight** is moved as it is, and `check` does not name it.
+
+## The files
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `analytics-amd64.tar.gz` | 109,847,833 bytes | `9997de9da7fe9e05f2105df7038af6334c74d9e82c1106185dac647f35707144` |
+| `analytics-arm64.tar.gz` | 107,637,150 bytes | `411771e6c0672f807f6d336fcc11bb1df3d8a325839820ca8b590e3af3603d49` |
+
+The source is the branch `release-v0.1.1`. There is no tag. Install as in [install.md](install.md), with these files and this branch in the place of those of v0.1.0.
+
+## Still open
+
+- [ ] **OPEN** Restore on a real ARM server. [This page](first-look.md) tries it
+- [ ] **OPEN** A real tunnel: send one event through it and look at its address, as in [operations.md](operations.md#behind-a-cloudflare-tunnel), before any address is switched
+- [ ] **OPEN** The repeats: requests that Traefik holds, the check of the scripts, and one part of the server tests with the fixes
+- [ ] **OPEN** The final number of hours of rented test machines
