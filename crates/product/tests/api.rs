@@ -204,7 +204,7 @@ async fn insights_are_saved_found_and_changed() {
     let renamed = &history["results"][2]["detail"]["changes"];
     assert_eq!(
         renamed[0],
-        json!({"field": "name", "before": "Views", "after": "New"})
+        json!({"field": "name", "before": "Sign-ups", "after": "New"})
     );
 
     api.ok(

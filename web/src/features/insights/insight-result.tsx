@@ -104,7 +104,7 @@ export interface InsightResultProps {
   /** Which series are hidden, if something else on the page shows that as well. */
   series?: HiddenSeries | undefined
   /** Draws the mark of notes below a period, also of one without any, to make them there. */
-  noteSlot?: ((place: AnnotationPlace) => ReactNode) | undefined
+  annotationSlot?: ((place: AnnotationPlace) => ReactNode) | undefined
   /** Someone has dragged over a chart over time: the first and the last period. */
   onZoom?: ((from: string, to: string) => void) | undefined
   /** More for a step of a funnel, by its place. */
@@ -308,7 +308,7 @@ function Stickiness({ query, results, title, height, toolbar = true, onPick, leg
   )
 }
 
-function Funnel({ query, results, title, height, toolbar = true, timezone, computedAt, notes = [], onPick, legend: hasLegend, series, noteSlot, onZoom, stepSlot }: PartProps) {
+function Funnel({ query, results, title, height, toolbar = true, timezone, computedAt, notes = [], onPick, legend: hasLegend, series, annotationSlot, onZoom, stepSlot }: PartProps) {
   const around = use(DashboardColors)
   const hasOwnTheme = useOwnColors() !== undefined
   const filter = useMemo(() => query.funnelsFilter ?? {}, [query])
@@ -344,7 +344,7 @@ function Funnel({ query, results, title, height, toolbar = true, timezone, compu
         results={colored as FunnelTrendResult[]}
         annotations={notes}
         {...styleOf(filter.annotationsStyle)}
-        annotationSlot={noteSlot}
+        annotationSlot={annotationSlot}
         onZoom={onZoom}
         goalLines={goals(goalLines)}
         smooth={smooth}
@@ -394,7 +394,7 @@ function FunnelSummary({ results }: { results: FunnelStepsResult }) {
   )
 }
 
-function Trends({ query, results, title, height, toolbar = true, timezone, computedAt, lines = [], notes = [], onPick, legend: hasLegend, series, noteSlot, onZoom, hidesTotal }: PartProps) {
+function Trends({ query, results, title, height, toolbar = true, timezone, computedAt, lines = [], notes = [], onPick, legend: hasLegend, series, annotationSlot, onZoom, hidesTotal }: PartProps) {
   const around = use(DashboardColors)
   const hasOwnTheme = useOwnColors() !== undefined
   const list = useMemo(() => {
@@ -547,7 +547,7 @@ function Trends({ query, results, title, height, toolbar = true, timezone, compu
           goalLines={[...goals(filter.goalLines), ...(filter.showAlertThresholdLines === true ? lines : [])]}
           annotations={notes}
           {...styleOf(filter.annotationsStyle)}
-          annotationSlot={noteSlot}
+          annotationSlot={annotationSlot}
           onZoom={onZoom}
           smooth={smooth}
           showValues={filter.showValuesOnSeries === true}

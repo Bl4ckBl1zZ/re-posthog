@@ -6,25 +6,43 @@ import { searchFlag, searchJson, searchNumber, searchOneOf, searchText } from '@
 
 const TYPES = ['TRENDS', 'FUNNELS', 'RETENTION', 'PATHS', 'STICKINESS', 'LIFECYCLE', 'SQL', 'JSON'] as const
 
+const TABS = ['yours', 'notifications', 'history'] as const
+
 export interface ListSearch {
+  /** Without it, all insights. */
+  tab?: (typeof TABS)[number] | undefined
   search?: string | undefined
   type?: (typeof TYPES)[number] | undefined
   favorited?: boolean | undefined
-  mine?: boolean | undefined
-  tag?: string | undefined
+  tags?: string[] | undefined
+  /** Numbers of the people who made them. */
+  created_by?: number[] | undefined
   order?: string | undefined
+  /** From 1. */
+  page?: number | undefined
+}
+
+const ORDERS = ['name', 'created_by', 'created_at', 'last_modified_at', 'last_viewed_at'].flatMap((column) => [column, `-${column}`])
+const isTexts = (value: unknown): value is string[] => Array.isArray(value) && value.length > 0 && value.every((item) => typeof item === 'string')
+const isNumbers = (value: unknown): value is number[] => Array.isArray(value) && value.length > 0 && value.every((item) => typeof item === 'number')
+/** Links from before had one tag as `tag`. */
+const tagsOf = ({ tags, tag }: Record<string, unknown>) => {
+  const one = searchText(tag)
+  return searchJson(tags, isTexts) ?? (one === undefined ? undefined : [one])
 }
 
 const list = createRoute({
   getParentRoute: () => projectRoute,
   path: 'insights',
   validateSearch: (search: Record<string, unknown>): ListSearch => ({
+    tab: searchOneOf(search.tab, TABS) ?? (searchFlag(search.mine) ? 'yours' : undefined),
     search: searchText(search.search),
     type: searchOneOf(search.type, TYPES),
     favorited: searchFlag(search.favorited),
-    mine: searchFlag(search.mine),
-    tag: searchText(search.tag),
-    order: searchOneOf(search.order, ['name', '-name', 'created_by', '-created_by', 'last_modified_at', '-last_modified_at']),
+    tags: tagsOf(search),
+    created_by: searchJson(search.created_by, isNumbers),
+    order: searchOneOf(search.order, ORDERS),
+    page: searchNumber(search.page),
   }),
   component: lazyRouteComponent(() => import('./insights-page'), 'InsightsPage'),
 })
