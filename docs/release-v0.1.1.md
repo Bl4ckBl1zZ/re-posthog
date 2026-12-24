@@ -13,12 +13,14 @@ differences from PostHog, and older tests are in the [report on v0.1.0](release-
 - a look at the address of the visitor and at the limits, behind the real tunnel,
 - `migrate verify` on the real data, without differences that nobody can explain.
 
-And the pause of 1.3 s in the [crash test](#what-failed) must be explained. That test is being repeated.
+And the pause of 1.3 s in the [crash test](#what-failed) should be explained. It did not come again when the test was repeated, and **the cause was not found**.
+
+The switch of the address also needs [Traefik 3.8](#known-limits).
 
 ## In short
 
 - In the tests that stopped programs, cut the power, filled disks or sent too much, no accepted event was lost or stored twice.
-- **Four suites did not pass:** the crash run and the changes of persons were too slow at some moments, up to 34 of 5,000 requests were lost behind Traefik when the app was away for 4 seconds, and 2 of
+- **Four suites did not pass:** the changes of persons were too slow at some moments, the crash run too in one of two runs, up to 34 of 5,000 requests were lost behind Traefik when the app was away for 4 seconds, and 2 of
   1,841 server tests failed. A check of code style is red too. [Details](#what-failed).
 - A stranger can no longer hold up the events of others for minutes with many long properties. The price is that [some events of very large persons](#the-price) show less of the person.
 - The move was followed from the first command to the last, also with little memory, but **only with about 50 made-up events beside a stand-in for PostHog**. A move of real size was not tried.
@@ -46,7 +48,7 @@ let an event through that it should stop.** The persons themselves are complete,
 
 | Suite | What happened |
 |---|---|
-| Kills, power cuts, full and dying disks, databases away: 30 disturbances | **Failed on time.** While ClickHouse was away, 15 requests with events or recordings took over 1 s, the longest 1.3 s. The disk of the test machine was busy; the cause is not proven. The data was complete: 498,300 of 498,300 events, none doubled, no differences, and the 250 recordings that were played were whole. All was visible after 74 s. In v0.1.0 it was 21 s; why is not known |
+| Kills, power cuts, full and dying disks, databases away: 30 disturbances, run twice | **Failed on time in the first run, passed in the second.** While only ClickHouse was away, 15 requests with events or recordings took over 1 s in the first run, the longest 1.3 s. In the second the slowest took 0.45 s. The cause is not proven; the disk of the first machine was busy. The data was complete in both: 498,300 of 498,300 events, none doubled, no differences, and the 250 recordings that were played were whole. All was visible after 74 and 104 s. It was 21 s in v0.1.0, with other disturbances at the end, and 101 s on `1107cf16`. So it is not known if this got slower |
 | Changes of persons under load, with 1 million persons and 1 million events | **Failed on time**, see [Limits](#known-limits). No event was refused. Of 81,900 accepted events 59 are not there. By their ids all belong to persons that were deleted after these events were sent, so none counts as lost |
 | Requests that Traefik holds while the app is away | **Failed twice: a real loss.** One address sent 500 requests a second while the app was away for 4 s. After 4 tries each, **1 of 5,000 was lost in one run and 34 in another**, all refused with 503. With 1 s away none was, in both runs. Most likely the cause is the limit of 500 for one address in the settings for Traefik. It is not new, and a change is planned for v0.1.2. The second run also showed that nothing is sent to the app twice, and that Traefik goes on with 9 addresses that hold 600 slow connections each: requests of others then took up to 4.6 s. A run between the two stopped early, since Traefik had another certificate after a restart. That was very likely a fault of the test, which is not proven; it did not come again |
 | Server tests | **1,841 ran, 1,839 passed.** `random::queries`: an empty filter in a saved insight was moved without a note. Reported as harmless, since our queries skip it. `a_day_later_nothing_is_left_of_a_project_and_all_of_the_one_beside_it`: very likely a fault of the test, by reading. A changed form of it passed. With the fixes both pass, on a later commit. The 132 tests of `ingest` ran with a corrected test file (`79f3936d`), since the one of this commit did not compile |
@@ -83,6 +85,7 @@ The test machines lost up to 43 % of their CPU time to others, so times are not 
 
 In the overload test it took in 22 % fewer events than v0.1.0, on a slower machine. So it was compared with `1107cf16` in turns on one machine. For 1,000 events the app needed 121 and 110 ms of CPU,
 and `1107cf16` needed 139 and 161 ms. **So there is no sign that it is slower.** It is no proof that it is faster either, since the machine was calmer in its turns. A few percent more for each event are possible.
+Each turn was measured until about 95.5 % of its events were stored, so this comparison says nothing about lost or doubled events.
 
 ## Without a result on v0.1.1
 
@@ -114,6 +117,13 @@ events that reads its persons from the disk; the logs fit this, but do not prove
 **A sender with very many requests can lose some during a long restart.** See [What failed](#what-failed): 500 requests a second from one address, and an app that is away for 4 s, lost up to 0.7 % of them. An ordinary restart takes about
 a second, and lost nothing in the same test.
 
+**Holding requests with `TRAEFIK_HOST` needs Traefik 3.8,** the only version it was tried with. By reading, 3.6 does not know one of the settings and then ignores all of them: updates and restarts
+lose events, and the switch of the address in step 6b of the [move](move-runbook.md) changes nothing. The app itself stays reachable at its own domain. A new Dokploy can still have an older Traefik, so look:
+`docker ps --format '{{.Image}}' | grep traefik`.
+
+**Over IPv6, one sender can use up what Traefik holds for the app.** By reading its source, Traefik counts each IPv6 address for itself, and one machine often has many. Others then get a 503 until it stops.
+The same is so behind a Cloudflare Tunnel. Without a tunnel it helps to close IPv6 in the firewall of the provider. Not tried.
+
 **A session can miss events after a hard kill of ClickHouse,** as in [v0.1.0](release-v0.1.0.md#known-limits).
 
 **An empty filter in a saved insight** is moved as it is, and `check` does not name it.
@@ -131,5 +141,5 @@ The source is the branch `release-v0.1.1`. There is no tag. Install as in [insta
 
 - [ ] **OPEN** The four points of [Is it ready for a move?](#is-it-ready-for-a-move). [This page](first-look.md) tries a backup and a restore, and
       [operations.md](operations.md#behind-a-cloudflare-tunnel) says how to look at the address behind a tunnel
-- [ ] **OPEN** The second crash run, for the pause of 1.3 s
+- [ ] **OPEN** The holding of requests with an older Traefik, and without the loss at 500 requests a second
 - [ ] **OPEN** The final number of hours of rented test machines

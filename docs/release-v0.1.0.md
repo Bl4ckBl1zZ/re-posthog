@@ -458,6 +458,13 @@ It passed 13 of 13 times on another machine. The cause is not found.
 
 **ARM:** on a real ARM server only install and start were tried. Restore, update and load were not. [This page](first-look.md) tries a backup and a restore there.
 
+**Holding requests with `TRAEFIK_HOST` needs Traefik 3.8,** the only version it was tried with. By reading, 3.6 does not know one of the settings and then ignores all of them: updates and restarts
+lose events, and the switch of the address in step 6b of the [move](move-runbook.md) changes nothing. The app itself stays reachable at its own domain. A new Dokploy can still have an older Traefik, so look:
+`docker ps --format '{{.Image}}' | grep traefik`.
+
+**Over IPv6, one sender can use up what Traefik holds for the app.** By reading its source, Traefik counts each IPv6 address for itself, and one machine often has many. Others then get a 503 until it stops.
+The same is so behind a Cloudflare Tunnel. Without a tunnel it helps to close IPv6 in the firewall of the provider. Not tried.
+
 **Behind a Cloudflare Tunnel**, which gives Traefik plain HTTP, the setting `TRAEFIK_HOST` has no effect, and the address of every visitor is that of the tunnel. So countries and cities
 are wrong, and so is all that counts by address. v0.1.1 has the settings for it. **The settings
 `TRAEFIK_HTTP_ENTRYPOINT` and `CLIENT_IP_HEADER`, which the install page on `master` names, do nothing in v0.1.0.**
