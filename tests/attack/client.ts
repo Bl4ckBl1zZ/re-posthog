@@ -29,7 +29,8 @@ export interface Place {
 
 /** Of an answer. The rest is read and thrown away. */
 const KEPT = 4_000_000;
-const PATIENCE = 60_000;
+/** More than the 60 s that the product gives SQL, or it is chance who gives up first. */
+const PATIENCE = 90_000;
 
 export class Client {
   private readonly port: number;
