@@ -381,6 +381,8 @@ fn cases() -> Vec<Case> {
                 json!({ "is_private": 1 }),
                 json!({ "tags": [" "] }),
                 json!({ "tags": ["x".repeat(61)] }),
+                // Also if they are all the same.
+                json!({ "tags": vec!["x"; 101] }),
             ]),
         case("DELETE", "/api/projects/{project}/", empty(), 204),
         case("GET", "/api/projects/{project}/members/", empty(), 200),

@@ -400,6 +400,10 @@ pub struct UpdateProject {
 }
 
 fn clean_tags(tags: Vec<String>) -> Result<Vec<String>, ApiError> {
+    // Before the loop, which compares each with all others. Some may be there twice.
+    if tags.len() > 100 {
+        return Err(ApiError::invalid("tags", "Use at most 20 tags."));
+    }
     let mut clean: Vec<String> = Vec::new();
     for tag in tags {
         let tag = tag.trim().to_owned();

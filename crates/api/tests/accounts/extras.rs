@@ -157,11 +157,18 @@ async fn links_are_shown_again_and_mails_sent_again() {
 async fn members_hear_of_a_new_one_unless_they_do_not_want_to() {
     let server = Server::new(true).await;
     let organization = server.organization().await;
+    // The first who would get one, but the mail server refuses the address.
+    let broken = server.member(organization, 15).await;
+    sqlx::query("UPDATE users SET email = 'broken-' || email WHERE id = $1")
+        .bind(broken.id)
+        .execute(&server.pool)
+        .await
+        .unwrap();
     let owner = server.member(organization, 15).await;
     let quiet = server.member(organization, 8).await;
     let unproven = server.member(organization, 8).await;
     sqlx::query("UPDATE users SET email_verified_at = now() WHERE id = ANY($1)")
-        .bind([owner.id, quiet.id])
+        .bind([broken.id, owner.id, quiet.id])
         .execute(&server.pool)
         .await
         .unwrap();

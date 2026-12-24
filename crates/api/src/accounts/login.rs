@@ -847,7 +847,10 @@ impl Accounts {
              You can turn these mails off in the settings of your account.\n"
         );
         for to in to {
-            self.mail(to, &subject, text.clone()).await?;
+            // One address that does not work must not keep it from the others.
+            if let Err(error) = self.mail(to, &subject, text.clone()).await {
+                tracing::warn!(%error, "could not tell a member about a new one");
+            }
         }
         Ok(())
     }

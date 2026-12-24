@@ -53,7 +53,19 @@ impl EventFilter {
             // Every text contains an empty one.
             Self::Condition { value, .. } => !value.is_empty(),
             Self::And { children } | Self::Or { children } => children.iter().all(Self::is_valid),
-            Self::Not { child } => child.is_valid(),
+            // An empty group matches nothing, and the opposite of that is every event.
+            Self::Not { child } => child.is_valid() && child.is_full(),
+        }
+    }
+
+    /// Whether there is no empty group in it.
+    fn is_full(&self) -> bool {
+        match self {
+            Self::Condition { .. } => true,
+            Self::And { children } | Self::Or { children } => {
+                !children.is_empty() && children.iter().all(Self::is_full)
+            }
+            Self::Not { child } => child.is_full(),
         }
     }
 
@@ -128,6 +140,7 @@ mod tests {
     #[test]
     fn when_in_doubt_nothing_is_dropped() {
         let empty = json!({"type": "and", "children": []});
+        let name = condition("event_name", "exact", "a");
         for value in [
             Value::Null,
             json!({}),
@@ -135,6 +148,11 @@ mod tests {
             empty.clone(),
             json!({"type": "or", "children": [empty]}),
             json!({"type": "not", "child": empty}),
+            // Next to a condition, and deeper: these would drop everything.
+            json!({"type": "or", "children": [{"type": "not", "child": empty}, name]}),
+            json!({"type": "not", "child": {"type": "and", "children": [name, empty]}}),
+            json!({"type": "not", "child": {"type": "not", "child":
+                {"type": "or", "children": [name, empty]}}}),
             condition("event_name", "contains", ""),
             condition("event_name", "regex", "a"),
             condition("properties", "exact", "a"),
