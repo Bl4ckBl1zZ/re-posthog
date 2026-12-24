@@ -1096,15 +1096,19 @@ impl PersonJson {
         {
             return short.clone();
         }
-        let (mut all, mut kept) = (0, 0);
-        let mut short = Properties::new();
-        for (key, value) in &**person {
-            let size = key.len() + value.to_string().len();
-            all += size;
-            if size <= Self::LONG && kept + size <= Self::SMALL {
-                kept += size;
-                short.insert(key.clone(), value.clone());
+        let sized = person.iter();
+        let sized = sized.map(|(key, value)| (key.len() + value.to_string().len(), key, value));
+        let mut sized: Vec<_> = sized.collect();
+        let all: usize = sized.iter().map(|one| one.0).sum();
+        // The smallest first, or addresses of pages would push out the e-mail.
+        sized.sort_by_key(|one| one.0);
+        let (mut kept, mut short) = (0, Properties::new());
+        for (size, key, value) in sized {
+            if size > Self::LONG || kept + size > Self::SMALL {
+                break;
             }
+            kept += size;
+            short.insert(key.clone(), value.clone());
         }
         let short = if all <= Self::SMALL {
             person.clone()
@@ -1157,6 +1161,13 @@ mod tests {
         let own = properties(json!({"long": "z".repeat(20_000)}));
         assert_eq!(read(json.text(&large, &own))["long"], own["long"]);
         assert_eq!(json.shortened, 4);
+        // The small ones stay, whatever their names are.
+        let pages = (0..10).map(|n| (format!("$a{n}"), "p".repeat(900).into()));
+        let mut pages = Properties::from_iter(pages);
+        pages.insert("email".into(), "a@example.com".into());
+        let shown = read(json.text(&Arc::new(pages), &Properties::new()));
+        assert_eq!(shown["email"], "a@example.com");
+        assert_eq!(shown.len(), 10, "one of the pages has no room");
         // Many short ones are too much as well.
         let many = (0..5_000).map(|n| (format!("key{n}"), n.into()));
         let many = Arc::new(Properties::from_iter(many));
