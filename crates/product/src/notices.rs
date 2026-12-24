@@ -42,12 +42,18 @@ pub fn routes() -> OpenApiRouter<Context> {
 }
 
 /// Those who may open the project of the team `t` and have confirmed their address, as `u`,
-/// without those who want no mails about it.
+/// without those who want no mails about it. The rules are those for signing in: an account that
+/// is not switched off, and what the organisation asks of its members.
 macro_rules! readers {
     () => {
         "JOIN projects p ON p.id = t.project_id AND t.id IN (SELECT id FROM live_teams)
+         JOIN organizations org ON org.id = p.organization_id
          JOIN organization_members m ON m.organization_id = p.organization_id
-         JOIN users u ON u.id = m.user_id AND u.email_verified_at IS NOT NULL
+         JOIN users u ON u.id = m.user_id AND u.email_verified_at IS NOT NULL AND u.is_active
+             AND address_allowed(u.email, org.allowed_domains)
+             AND (NOT (org.enforce_2fa OR u.second_factor_due) OR EXISTS (
+                 SELECT FROM totp_devices d
+                 WHERE d.user_id = u.id AND d.confirmed_at IS NOT NULL))
              AND (NOT p.is_private OR m.level >= 8 OR EXISTS (SELECT FROM project_members pm
                  WHERE pm.project_id = p.id AND pm.user_id = u.id))
              AND NOT coalesce(u.settings #> '{notifications,muted_teams}', '[]')
@@ -427,7 +433,7 @@ impl JobHandler for Send {
         let id = id.ok_or_else(|| JobError::Fatal("no notice in the job".into()))?;
         let mail: Option<(String, String, String)> = sqlx::query_as(
             "SELECT u.email, n.subject, n.content FROM notices n JOIN users u ON u.id = n.user_id
-             WHERE n.id = $1 AND n.sent_at IS NULL",
+             WHERE n.id = $1 AND n.sent_at IS NULL AND u.is_active",
         )
         .bind(id)
         .fetch_optional(&context.postgres)
@@ -677,7 +683,18 @@ mod tests {
             "issue_assigned": true, "pipeline_failed": "all", "muted_teams": [team.id],
         });
         let muted = reader(&context, wants).await;
-        for user in [ann, quiet, all, muted] {
+        // These cannot open the project any more, so nothing of it goes to them.
+        let wants = json!({ "issue_assigned": true, "pipeline_failed": "all" });
+        let gone = reader(&context, wants.clone()).await;
+        let locked = reader(&context, wants).await;
+        for (change, user) in [
+            ("UPDATE users SET is_active = false WHERE id = $1", gone),
+            ("UPDATE users SET second_factor_due = true WHERE id = $1", locked),
+        ] {
+            let change = sqlx::query(change).bind(user);
+            change.execute(&context.postgres).await.unwrap();
+        }
+        for user in [ann, quiet, all, muted, gone, locked] {
             sqlx::query(
                 "WITH issue AS (INSERT INTO error_issues (id, team_id, name, assignee_id)
                      VALUES (gen_random_uuid(), $1, 'TypeError', $2) RETURNING id)
@@ -726,7 +743,9 @@ mod tests {
             subjects(&context, all).await,
             ["Failing: Hook", "Failing: Other", "Reminder: Look at churn"]
         );
-        assert_eq!(subjects(&context, muted).await, [""; 0]);
+        for user in [muted, gone, locked] {
+            assert_eq!(subjects(&context, user).await, [""; 0]);
+        }
         let next: DateTime<Utc> =
             sqlx::query_scalar("SELECT next_at FROM reminders WHERE user_id = $1")
                 .bind(ann)
