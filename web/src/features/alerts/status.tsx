@@ -32,3 +32,16 @@ export function SentBadge({ status }: { status: string }) {
   const { label, tone } = SENT[status] ?? { label: status }
   return <Badge {...(tone && { tone })}>{label}</Badge>
 }
+
+const DELIVERIES: Record<string, { label: string; tone?: Tone }> = {
+  starting: { label: 'Starting' },
+  completed: { label: 'Completed', tone: 'success' },
+  failed: { label: 'Failed', tone: 'danger' },
+  skipped: { label: 'Skipped', tone: 'warning' },
+}
+
+/** How a whole report went, and not what one of its recipients got. */
+export function DeliveryBadge({ status }: { status: string }) {
+  const { label, tone } = DELIVERIES[status] ?? { label: status }
+  return <Badge {...(tone && { tone })}>{label}</Badge>
+}

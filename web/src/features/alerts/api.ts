@@ -205,13 +205,19 @@ export const removeDestination = (teamId: number, id: string, destination: strin
   request<unknown>('POST', alertPath(teamId, id, 'destinations/delete/'), { body: { destination_ids: [destination] } })
 
 export const FREQUENCIES = [
-  { value: 'daily', label: 'Days' },
-  { value: 'weekly', label: 'Weeks' },
-  { value: 'monthly', label: 'Months' },
-  { value: 'yearly', label: 'Years' },
+  { value: 'daily', label: 'day' },
+  { value: 'weekly', label: 'week' },
+  { value: 'monthly', label: 'month' },
+  { value: 'yearly', label: 'year' },
 ] as const
 export type Frequency = (typeof FREQUENCIES)[number]['value']
-export type TargetType = 'email' | 'slack'
+export const CHANNELS = [
+  { value: 'email', label: 'Email' },
+  { value: 'slack', label: 'Slack' },
+  { value: 'teams', label: 'Microsoft Teams' },
+] as const
+export type TargetType = (typeof CHANNELS)[number]['value']
+export const channelLabel = (type: string) => CHANNELS.find(({ value }) => value === type)?.label ?? type
 
 export interface SubscriptionInput {
   insight?: number
@@ -220,11 +226,15 @@ export interface SubscriptionInput {
   dashboard_export_insights: number[]
   title: string
   target_type: TargetType
-  /** Addresses with commas between them, or that of a Slack webhook. The server shows only its host. */
+  /** Addresses with commas between them, or that of a webhook. The server shows only its host. */
   target_value: string
+  /** Of the person who makes it, above the results. */
+  message: string | null
   frequency: Frequency
   interval: number
   byweekday: string[] | null
+  /** Which of these days in a month: 1 is the first, -1 the last. */
+  bysetpos: number | null
   start_date: string
   enabled: boolean
   send_test_now: boolean
@@ -251,6 +261,10 @@ export interface Subscription extends Omit<SubscriptionInput, 'insight' | 'dashb
 
 export interface SubscriptionDelivery {
   id: string
+  scheduled_at: string | null
+  finished_at: string | null
+  target_type: string
+  target_value: string
   /** `scheduled`, `manual` or `subscription_update`. */
   trigger_type: string
   status: 'starting' | 'completed' | 'failed' | 'skipped'
@@ -269,12 +283,22 @@ export const subscriptionQuery = (teamId: number, id: number) =>
     queryKey: [...subscriptionsKey(teamId), 'one', id],
     queryFn: ({ signal }) => request<Subscription>('GET', subscriptionPath(teamId, id), { signal }),
   })
-export const deliveriesQuery = (teamId: number, id: number) =>
+/** Those of one insight or dashboard, for its button and dialog. */
+export const subscriptionsOfQuery = (teamId: number, kind: 'insight' | 'dashboard', id: number) =>
   queryOptions({
-    queryKey: [...subscriptionsKey(teamId), 'deliveries', id],
+    queryKey: [...subscriptionsKey(teamId), kind, id],
+    queryFn: async ({ signal }) =>
+      (await request<Page<Subscription>>('GET', subscriptionsPath(teamId), { query: { [kind]: id, limit: 100 }, signal })).results,
+    staleTime: 60_000,
+  })
+/** On one page of the history. */
+export const DELIVERIES = 50
+export const deliveriesQuery = (teamId: number, id: number, status?: SubscriptionDelivery['status'], offset = 0) =>
+  queryOptions({
+    queryKey: [...subscriptionsKey(teamId), 'deliveries', id, status, offset],
     queryFn: ({ signal }) =>
       request<Page<SubscriptionDelivery>>('GET', subscriptionPath(teamId, id, 'deliveries/'), {
-        query: { limit: 50 },
+        query: { limit: DELIVERIES, offset, ...(status && { status }) },
         signal,
       }),
     // One that was asked for shows up here within seconds.
