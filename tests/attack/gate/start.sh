@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Starts all attacks of a round, once, when the orchestrator says so. In Git Bash on the PC:
-#   bash tests/attack/gate/start.sh <final commit> <folder for the logs> [one | two | rescue | join | guard | rest] [minutes of tests]
+#   bash tests/attack/gate/start.sh <final commit> <folder for the logs> [job] [minutes of tests] [lane:port]
+# A job is a file of this folder: one, two, rescue, repeated and so on. Without a job: one and two.
 # First it waits here for the files of `tools/round build`, since a VM that waits costs hours. Then one.sh and two.sh run
 # at the same time, each on a default VM of its own. Everything is of that commit. Only
 # the attacks are those beside this script, so that they can be cut or mended without a new build.
@@ -21,7 +22,8 @@ are_there() { # commit file...
   MSYS_NO_PATHCONV=1 wsl -d rewrite -e bash -c 'cd "/home/dev/round/$0" 2> /dev/null || exit 1
     for file in "$@"; do grep -qE " [ *]?$file\$" SHA256SUMS && [[ -s $file ]] || exit 1; done' "$@" < /dev/null
 }
-[[ ${3:-} == rest ]] || are_there "$old" analytics-amd64.tar.gz || { say "the old image is not in /home/dev/round/$old. Nothing was started"; exit 1; }
+needs_old() { [[ ${1:-two} == two || $1 == rescue ]]; }
+! needs_old "${3:-}" || are_there "$old" analytics-amd64.tar.gz || { say "the old image is not in /home/dev/round/$old. Nothing was started"; exit 1; }
 say "waiting for the files of $commit"
 until are_there "$commit" "${files[@]}"; do
   if ((SECONDS > 4 * 3600)); then say "no files after 4 hours. Nothing was started"; exit 1; fi
@@ -37,7 +39,7 @@ trap 'git worktree remove --force "$source"' EXIT
   rm -rf tests/attack
   cp -r "$attacks" tests/attack
   # Only the rescue needs it, and it takes minutes to send.
-  if [[ ${3:-} != rest ]]; then
+  if needs_old "${3:-}"; then
     bash tools/round take "$old" analytics-amd64.tar.gz
     mv round.tmp/analytics-amd64.tar.gz round.tmp/old-analytics-amd64.tar.gz
   fi
@@ -52,9 +54,10 @@ job() { # name lane:port
   return "$code"
 }
 pids=() code=0
-if [[ ${3:-one} == one ]]; then job one aix:29300 & pids+=($!); fi
-if [[ ${3:-two} == two ]]; then job two aiy:29400 & pids+=($!); fi
-if [[ ${3:-} == rescue || ${3:-} == join || ${3:-} == guard ]]; then job "$3" aiy:29400 & pids+=($!); fi
-if [[ ${3:-} == rest ]]; then job rest aix:29300 & pids+=($!); fi
+if [[ -n ${3:-} ]]; then job "$3" "${5:-aiy:29400}" & pids+=($!)
+else
+  job one aix:29300 & pids+=($!)
+  job two aiy:29400 & pids+=($!)
+fi
 for pid in "${pids[@]}"; do wait "$pid" || code=1; done
 exit "$code"
