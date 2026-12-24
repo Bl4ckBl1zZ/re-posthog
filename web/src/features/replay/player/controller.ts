@@ -7,6 +7,7 @@ export interface Screen {
   play: (offset: number) => void
   pause: (offset?: number) => void
   setSpeed: (speed: number) => void
+  setMuted?: (muted: boolean) => void
   add: (event: RawEvent) => void
   time: () => number
   destroy: () => void
@@ -24,6 +25,10 @@ interface Options {
   end: number
   /** Null for no limit. */
   load: (range: { start: number | null; end: number | null }, signal: AbortSignal) => Promise<{ items: Item[]; damaged: number }>
+  /** How it starts. */
+  speed?: number
+  skips?: boolean
+  isMuted?: boolean
   /** At least two events, the first of them a picture of the whole page. */
   createScreen: (events: RawEvent[], onSize: (size: Size) => void) => Screen
 }
@@ -37,6 +42,11 @@ export interface PlayerState {
   isEnded: boolean
   speed: number
   skips: boolean
+  isMuted: boolean
+  /** The window that is always shown. Null: the one that is used. */
+  followed: string | null
+  /** The window that is shown now. */
+  windowId: string | null
   /** Size of the recorded window. */
   size: Size | null
   segments: readonly Segment[]
@@ -93,8 +103,11 @@ export class PlayerController {
       isPlaying: false,
       isWaiting: true,
       isEnded: false,
-      speed: 1,
-      skips: true,
+      speed: options.speed ?? 1,
+      skips: options.skips ?? true,
+      isMuted: options.isMuted ?? false,
+      followed: null,
+      windowId: null,
       size: null,
       segments: [],
       items: [],
@@ -158,6 +171,22 @@ export class PlayerController {
 
   setSkips(skips: boolean) {
     this.#set({ skips })
+  }
+
+  setMuted(isMuted: boolean) {
+    this.#set({ isMuted })
+    this.#screen?.screen.setMuted?.(isMuted)
+  }
+
+  /** Shows only one window, or with null again the one that is used. */
+  follow(followed: string | null) {
+    this.#set({ followed })
+    this.#run = null
+    this.#screen?.screen.destroy()
+    this.#screen = null
+    this.#updateRun()
+    this.#show(true)
+    void this.#pump()
   }
 
   seek(time: number) {
@@ -227,13 +256,14 @@ export class PlayerController {
   }
 
   #windowAt(time: number): string | undefined {
-    const { segments } = this.#state
+    const { segments, followed } = this.#state
+    if (followed !== null) return followed
     return (segmentAt(segments, time) ?? segments[0])?.windowId
   }
 
   /** After something was loaded, or the time has jumped. */
   #updateRun() {
-    const { time, segments } = this.#state
+    const { time, segments, followed } = this.#state
     const index = this.#store.chunkAt(time)
     const run = this.#store.runAt(index)
     if (!run) {
@@ -246,7 +276,9 @@ export class PlayerController {
     const until = this.#store.chunks[run.to]?.end ?? this.options.end + 1
     const from = run.from === 0 ? this.options.start : (this.#store.chunks[run.from]?.start ?? this.options.start)
     this.#run = { ...run, items, until }
-    this.#set({ segments: toSegments(items, from, until) })
+    // What others do does not count, if only one window is shown.
+    const used = followed === null ? items : items.filter(({ windowId }) => windowId === followed)
+    this.#set({ segments: toSegments(used, from, until) })
   }
 
   #windowItems(windowId: string): Item[] {
@@ -297,6 +329,8 @@ export class PlayerController {
       this.#screen = null
       const screen = this.options.createScreen(events, (size) => this.#set({ size }))
       screen.setSpeed(speed)
+      screen.setMuted?.(this.#state.isMuted)
+      this.#set({ windowId })
       shown = { screen, windowId, base: start.timestamp, until: events.at(-1)?.timestamp ?? start.timestamp }
       this.#screen = shown
     }

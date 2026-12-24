@@ -152,6 +152,33 @@ export const countFilters = ({ from: _f, to: _t, order: _o, direction: _d, activ
   )
 }
 
+/** Adds filters to those that are there. Of what can only be there once, the new one counts. */
+export function addFilters(filters: Filters, change: Partial<Filters>): Filters {
+  const same = (list: readonly unknown[], item: unknown) => list.some((other) => JSON.stringify(other) === JSON.stringify(item))
+  const joined = <Item>(before: Item[] | undefined, more: Item[] | undefined) =>
+    more ? [...(before ?? []), ...more.filter((item) => !same(before ?? [], item))] : before
+  return {
+    ...filters,
+    ...change,
+    events: joined(filters.events, change.events),
+    event_filters: joined(filters.event_filters, change.event_filters),
+    properties: joined(filters.properties, change.properties),
+  }
+}
+
+/** The session has an event that notes the flag as on, with whatever variant. */
+export function flagIsOn(flag: string): EventFilter {
+  const key = `$feature/${flag}`
+  const properties: PropertyFilter[] = [
+    { type: 'event', key, operator: 'is_set' },
+    { type: 'event', key, operator: 'is_not', value: ['false'] },
+  ]
+  return { properties }
+}
+
+/** Everything but the order gone. */
+export const cleared = ({ order, direction }: Filters): Filters => ({ order, direction })
+
 /** Without what is not set, so that two of them can be compared. */
 export const plain = (filters: Filters): Filters =>
   Object.fromEntries(Object.entries(filters).filter(([, value]) => value !== undefined)) as Filters
@@ -188,6 +215,8 @@ function fromLocal(local: number, timeZone: string): number {
   return time
 }
 
+/** A time of the date picker, such as `2026-12-01T14:30:00`. */
+const LOCAL_TIME = /^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2})(?::(\d{2}(?:\.\d+)?))?$/
 const FORM = /^-?(\d+)?([Mhdwmqy])(Start|End)?$/
 
 function move(date: Date, unit: string, count: number) {
@@ -215,12 +244,20 @@ function toStart(date: Date, unit: string) {
 
 /**
  * A date of the date picker as a time. The server only knows a few of the forms, and takes days in
- * UTC and not in the zone of the project. Null for no limit. `end` makes a day mean its end.
+ * UTC and not in the zone of the project. Null for no limit. `end` makes a day or a minute mean its end.
  */
 export function resolveDate(value: string, timeZone: string, end = false, now = Date.now()): string | null {
   if (value === 'all') return null
   const iso = (local: number) => new Date(fromLocal(local, timeZone)).toISOString()
   if (isAbsoluteDate(value)) {
+    const [, minute, seconds] = LOCAL_TIME.exec(value) ?? []
+    if (minute !== undefined) {
+      // Without a zone it is the time of the project, and not that of the browser.
+      const local = Date.parse(`${minute.replace(' ', 'T')}:${seconds ?? '00'}Z`)
+      if (Number.isNaN(local)) return value
+      // As a day means its end, so does a minute: until 23:59 is until midnight.
+      return iso(local + (end && Number(seconds ?? 0) === 0 ? 60_000 : 0))
+    }
     if (value.length > 10) return Number.isNaN(Date.parse(value)) ? value : new Date(value).toISOString()
     const day = Date.parse(`${value}T00:00:00Z`)
     return Number.isNaN(day) ? value : iso(day + (end ? 86_400_000 : 0))

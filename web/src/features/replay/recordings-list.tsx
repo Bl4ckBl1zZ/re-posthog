@@ -4,7 +4,7 @@ import { ErrorBoundary } from '@/components/error-boundary'
 import type { PropertyFilter } from '@/components/property-filter'
 import { LoadingState } from '@/components/states'
 
-import type { EventFilter, Filters } from './filters'
+import { type EventFilter, type Filters, flagIsOn } from './filters'
 
 const Watch = lazy(() => import('./watch').then((module) => ({ default: module.Watch })))
 
@@ -28,16 +28,8 @@ export function filtersFor({ person, cohort, flag, variant, issue, group }: Abou
   const events: EventFilter[] = []
   if (cohort !== undefined) properties.push({ type: 'cohort', key: 'id', operator: 'in', value: cohort })
   if (flag !== undefined) {
-    // Libraries note the answer of each flag with every event.
-    const key = `$feature/${flag}`
-    if (variant !== undefined) properties.push({ type: 'event', key, operator: 'exact', value: [variant] })
-    else {
-      const isOn: PropertyFilter[] = [
-        { type: 'event', key, operator: 'is_set' },
-        { type: 'event', key, operator: 'is_not', value: ['false'] },
-      ]
-      events.push({ properties: isOn })
-    }
+    if (variant !== undefined) properties.push({ type: 'event', key: `$feature/${flag}`, operator: 'exact', value: [variant] })
+    else events.push(flagIsOn(flag))
   }
   if (issue !== undefined) properties.push({ type: 'event', key: '$exception_issue_id', operator: 'exact', value: [issue] })
   if (group !== undefined) properties.push({ type: 'event_metadata', key: `$group_${group.type}`, operator: 'exact', value: [group.key] })

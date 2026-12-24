@@ -6,6 +6,7 @@ import { newRoom, readSnapshots } from './player/events'
 import { allowsOutside, useOutside } from './player/outside'
 import { createScreen } from './player/screen'
 import { planChunks } from './player/store'
+import { preferences } from './preferences'
 
 type LoadSnapshots = (range: { start: number | null; end: number | null }, signal: AbortSignal) => Promise<string>
 
@@ -22,6 +23,9 @@ export function usePlayer(getSnapshots: LoadSnapshots, recording: Pick<Recording
         start,
         end,
         load: async (range, signal) => readSnapshots(await getSnapshots(range, signal), room),
+        speed: preferences().speed,
+        skips: preferences().skips,
+        isMuted: preferences().isMuted,
         createScreen: (events, onSize) => {
           if (!screen.current) throw new Error('The player is not on the page.')
           return createScreen(screen.current, events, onSize, allowsOutside())
@@ -36,6 +40,7 @@ export function usePlayer(getSnapshots: LoadSnapshots, recording: Pick<Recording
 
   useEffect(() => {
     controller.open(from)
+    controller.play()
     let frame = 0
     let last = performance.now()
     const tick = (now: number) => {
@@ -44,7 +49,20 @@ export function usePlayer(getSnapshots: LoadSnapshots, recording: Pick<Recording
       frame = requestAnimationFrame(tick)
     }
     frame = requestAnimationFrame(tick)
+    // Browsers stop drawing a tab that nobody sees. It goes on where it was.
+    let wasPlaying = false
+    const onVisibility = () => {
+      if (document.hidden) {
+        wasPlaying = controller.getState().isPlaying
+        if (wasPlaying) controller.pause()
+      } else if (wasPlaying) {
+        wasPlaying = false
+        controller.play()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
     return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
       cancelAnimationFrame(frame)
       controller.close()
     }

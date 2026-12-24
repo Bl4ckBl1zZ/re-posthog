@@ -2,27 +2,98 @@ import { describeFilter, type PropertyFilter } from '@/components/property-filte
 import { done, type Fields, isFields, isText, Reader, type Settings } from '@/lib/stored-settings'
 
 import type { Playlist, RecordingSearch } from './api'
-import { countFilters, type Filters, readFilters } from './filters'
+import { countFilters, type EventFilter, type Filters, type Level, LEVELS, readFilters, SOURCES } from './filters'
 
 const TINY = 0.001
 /** Types of filters on properties that the list of recordings takes. */
 const PROPERTIES = ['event', 'person', 'session', 'cohort', 'group', 'element', 'hogql', 'feature', 'event_metadata', 'person_metadata']
 
-/** Leaves of PostHog's groups. The list needs all that is asked of it, so a choice (`or`) is left out as a whole. */
-function leavesOf(group: unknown, reader: Reader): Fields[] {
-  if (!isFields(group)) return []
-  if (!Array.isArray(group.values)) return [group]
-  const leaves = (group.values as unknown[]).flatMap((item) => leavesOf(item, reader))
-  if (group.type !== 'OR' || leaves.length < 2) return leaves
-  reader.note(`filter_group (${leaves.map(nameOf).join(' or ')})`)
-  return []
+interface Group {
+  leaves: Fields[]
+  isChoice: boolean
 }
+
+/** PostHog's groups, as one list. A choice (`or`) inside of others has no place in one search, and is left out as a whole. */
+function flat(group: unknown, reader: Reader): Group {
+  if (!isFields(group)) return { leaves: [], isChoice: false }
+  if (!Array.isArray(group.values)) return { leaves: [group], isChoice: false }
+  const parts = (group.values as unknown[]).map((item) => flat(item, reader)).filter(({ leaves }) => leaves.length > 0)
+  // The usual form is a group in a group.
+  if (parts.length === 1 && parts[0]) return parts[0]
+  const isChoice = group.type === 'OR'
+  const hasBoth = parts.some((part) => part.isChoice !== isChoice && part.leaves.length > 1)
+  if (!hasBoth) return { leaves: parts.flatMap(({ leaves }) => leaves), isChoice }
+  if (isChoice) {
+    noteChoice(parts.flatMap(({ leaves }) => leaves), reader)
+    return { leaves: [], isChoice: false }
+  }
+  return {
+    leaves: parts.flatMap((part) => {
+      if (!part.isChoice) return part.leaves
+      noteChoice(part.leaves, reader)
+      return []
+    }),
+    isChoice: false,
+  }
+}
+
+const noteChoice = (leaves: Fields[], reader: Reader) => reader.note(`filter_group (${leaves.map(nameOf).join(' or ')})`)
 
 function nameOf(leaf: Fields): string {
   const { type, key, id, name } = leaf
-  if (type === 'events' || type === 'actions') return `${type === 'events' ? 'event' : 'action'} ${[name, id].find(isText) ?? String(id)}`
+  if (type === 'events' || type === 'actions') {
+    const own = Array.isArray(leaf.properties) && leaf.properties.length > 0 ? ' with its own filters' : ''
+    return `${leaf.negation === true ? 'not ' : ''}${type === 'events' ? 'event' : 'action'} ${[name, id].find(isText) ?? String(id)}${own}`
+  }
   if (type === 'recording' || type === 'log_entry') return `${type === 'recording' ? 'recording' : 'console'} ${String(key)}`
   return isText(key) ? describeFilter(leaf as unknown as PropertyFilter) : 'unknown'
+}
+
+interface Part {
+  property?: PropertyFilter
+  /** Of an event that only has to be there. */
+  name?: string
+  event?: EventFilter
+  search?: Partial<Filters>
+}
+
+/** One leaf in the form of our list, or null if the list cannot do it. */
+function partOf(leaf: Fields): Part | null {
+  const { type, key, operator, value, id, name } = leaf
+  if (leaf.negation === true) return null
+  const own = (Array.isArray(leaf.properties) ? leaf.properties : []) as PropertyFilter[]
+  const values = [value].flat()
+  const text = values.length === 1 && isText(values[0]) ? values[0] : undefined
+  if (type === 'events') {
+    if (isText(id)) return own.length === 0 ? { name: id } : { event: { event: id, properties: own } }
+    // "All events".
+    return own.length === 0 ? null : { event: { properties: own } }
+  }
+  if (type === 'actions') {
+    const action = Number(id)
+    if (!Number.isSafeInteger(action) || action <= 0) return null
+    return { event: { action, ...(isText(name) && { name }), ...(own.length > 0 && { properties: own }) } }
+  }
+  if (type === 'recording' && isText(operator)) {
+    if (key === 'visited_page') return { property: { type: 'event', key: '$current_url', operator, value } as PropertyFilter }
+    const source = SOURCES.find((item) => item === text)
+    if (key === 'snapshot_source' && operator === 'exact' && source) return { search: { source } }
+    const count = Number(values[0])
+    if (['gt', 'gte'].includes(operator) && Number.isFinite(count) && count >= 0) {
+      const least = operator === 'gt' ? count + 1 : count
+      if (key === 'click_count') return { search: { clicks: least } }
+      if (key === 'keypress_count') return { search: { keys: least } }
+    }
+    return null
+  }
+  if (type === 'log_entry') {
+    if (key === 'message' && operator === 'icontains' && text !== undefined) return { search: { console: text } }
+    const levels = LEVELS.filter((level) => values.includes(level)) as Level[]
+    if (key === 'level' && operator === 'exact' && levels.length > 0) return { search: { levels } }
+    return null
+  }
+  if (isText(type) && PROPERTIES.includes(type) && isText(key)) return { property: leaf as unknown as PropertyFilter }
+  return null
 }
 
 /** Playlists from long ago have lists instead of groups. As PostHog reads them. */
@@ -74,21 +145,23 @@ export function readSavedFilter(filters: Fields): Settings<Pick<RecordingSearch,
     else found.min = operator === 'gt' ? value + TINY : value
   }
   const withoutTests = reader.flag('filter_test_accounts') ?? false
-  for (const leaf of leavesOf(reader.take('filter_group'), reader)) {
-    const { type, key, operator, value, id } = leaf
-    const isWhole = !(Array.isArray(leaf.properties) && leaf.properties.length > 0) && leaf.negation !== true
-    const texts = [value].flat()
-    const text = texts.length === 1 && isText(texts[0]) ? texts[0] : undefined
-    if (isText(type) && PROPERTIES.includes(type) && isText(key)) properties.push(leaf as unknown as PropertyFilter)
-    else if (type === 'events' && isText(id) && isWhole) found.events = [...(found.events ?? []), id]
-    else if (type === 'actions' && isWhole && Number.isSafeInteger(Number(id)) && Number(id) > 0) {
-      properties.push({ type: 'hogql', key: `matchesAction(${Number(id)})` })
-    } else if (type === 'recording' && key === 'visited_page' && isText(operator)) {
-      properties.push({ type: 'event', key: '$current_url', operator, value } as PropertyFilter)
-    } else if (type === 'log_entry' && key === 'message' && operator === 'icontains' && found.console === undefined && text !== undefined) {
-      found.console = text
-    } else if (type === 'log_entry' && key === 'level' && operator === 'exact' && text === 'error') found.errors = true
-    else reader.note(`filter_group (${nameOf(leaf)}${isWhole ? '' : ' with its own filters'})`)
+  const { leaves, isChoice } = flat(reader.take('filter_group'), reader)
+  const parts = leaves.map((leaf) => partOf(leaf))
+  if (isChoice && parts.some((part) => part === null)) {
+    // Without one of the choices, others would be missing in the list.
+    noteChoice(leaves, reader)
+  } else {
+    if (isChoice && leaves.length > 1) found.match = 'any'
+    for (const [index, part] of parts.entries()) {
+      const isTaken = part?.search && Object.keys(part.search).some((key) => found[key as keyof Filters] !== undefined)
+      if (!part || isTaken) reader.note(`filter_group (${nameOf(leaves[index] ?? {})})`)
+      else {
+        if (part.property) properties.push(part.property)
+        if (part.name !== undefined) found.events = [...(found.events ?? []), part.name]
+        if (part.event) found.event_filters = [...(found.event_filters ?? []), part.event]
+        Object.assign(found, part.search)
+      }
+    }
   }
   return done(reader, { filters: found, properties, withoutTests })
 }
@@ -106,6 +179,8 @@ export function savedFilterOf({ filters, recording_count: count }: Pick<Playlist
   const { value, unknown } = readSavedFilter(filters)
   const search: Filters = {
     ...value.filters,
+    // Ours can lack it, and then the usual length counts. Those of PostHog say what they mean.
+    ...(!filters.search && value.filters?.min === undefined && value.filters?.max === undefined && { min: 0 }),
     ...(value.properties && value.properties.length > 0 && { properties: [...value.properties] }),
     // Always said, or the usual of the project would count.
     withoutTests: value.withoutTests || value.filters?.withoutTests === true,

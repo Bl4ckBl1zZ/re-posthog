@@ -25,6 +25,7 @@ interface RecordingPlayerProps {
   onNext?: () => void
   /** Without the facts and comments below, and without the tools for developers. */
   compact?: boolean
+  onDeleted?: () => void
 }
 
 /** Plays one recording in the place that it is put in, which must have a height. */
@@ -72,6 +73,7 @@ export function RecordingDialog({ recording, onClose, title, onNext }: Recording
                 recordingId={recording.sessionId}
                 {...(recording.at !== undefined && { at: recording.at })}
                 {...(onNext && { onNext })}
+                onDeleted={onClose}
               />
             )}
           </div>
