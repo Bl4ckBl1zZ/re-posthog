@@ -39,12 +39,14 @@ test('says what needs a look', async () => {
     const { status } = instance(world)
     status.clickhouse = { version: null, size_bytes: null }
     status.ingestion.ingest.seconds = 7200
+    status.ingestion.inserts_without_sessions = 12
     status.unreadable = { files: 1, bytes: 2048, since: '2026-12-01T12:00:00Z', deleted_at: '2026-12-31T12:00:00Z' }
     status.places = { is_built_in: false, warning: 'new events get no country and no city' }
     status.disks = [{ name: 'data', free_bytes: 1024 ** 3, total_bytes: 400 * 1024 ** 3 }]
   })
   expect(await screen.findByText('ClickHouse does not answer.')).toBeTruthy()
   expect(screen.getByText('Events are stored 2.0 h late.')).toBeTruthy()
+  expect(screen.getByText(/the last 12 times, ClickHouse could not write them/)).toBeTruthy()
   expect(screen.getByText('New events get no country and no city.')).toBeTruthy()
   expect(screen.getByText(/cannot be read: 1 file, 2.0 KB, since 1 Dec 2026. They are deleted from 31 Dec 2026 on/)).toBeTruthy()
   expect(screen.getByText('The disk of the server has only 1.0 GB left.')).toBeTruthy()

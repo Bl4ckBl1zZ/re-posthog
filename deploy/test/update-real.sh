@@ -21,6 +21,23 @@ complete() {
   for _ in {1..60}; do if client check 2> /dev/null; then return; fi; sleep 1; done
   client check
 }
+# Each event is in its session, and got there by itself: not as something to be made later.
+sessions() {
+  local _ same
+  if docker logs "$(service app)" 2>&1 | grep -m 3 'stored without their sessions'; then fail 'events are stored without their sessions'; fi
+  same=$(ch -q "SELECT count() FROM system.tables WHERE database = 'analytics' AND arrayExists(one -> one != database, extractAll(create_table_query, '\\\\b(analytics(?:_[a-z0-9_]+)?)\\\\.'))")
+  [[ $same == 0 ]] || fail "$same tables or views name another database"
+  # The job for it runs every five minutes.
+  pg "INSERT INTO jobs (kind) VALUES ('persons.keep_sessions')"
+  for _ in {1..120}; do
+    same=$(ch -q "SELECT (SELECT count() FROM sessions_ready) > 0 AND (SELECT count() FROM sessions_changed) = 0 AND
+      (SELECT groupBitXor(cityHash64(session_key, first, last)) FROM (SELECT cityHash64(session_id) AS session_key, min(timestamp) AS first, max(timestamp) AS last FROM events FINAL WHERE session_id != '' GROUP BY team_id, session_id)) =
+      (SELECT groupBitXor(cityHash64(session_key, first, last)) FROM (SELECT session_key, min(started_at) AS first, max(ended_at) AS last FROM sessions GROUP BY team_id, session_key))")
+    if [[ $same == 1 ]]; then return; fi
+    sleep 1
+  done
+  fail 'the sessions are not those of the events'
+}
 # With exec, so that `kill` stops Python itself.
 start_load() { (exec python3 "$ROOT/deploy/test/real.py" "$URL" "$WORK/session" load "$WORK/sent-$1" 600) & loader=$!; sleep 3; }
 stop_load() { sleep 3; kill "$loader"; wait "$loader" 2> /dev/null || true; }
@@ -47,6 +64,7 @@ else
   obstacle="CREATE TABLE $table (in_the_way int)" clear="DROP TABLE IF EXISTS $table"
 fi
 complete
+sessions
 check "a newer version with migrations, under load, $(wc -l < "$WORK/sent-all.tmp") events"
 
 way=$(back)
@@ -89,6 +107,8 @@ cp "$WORK/sent-all.tmp" "$WORK/known"
 persons=$(pg 'SELECT count(*) FROM persons')
 quietly analytics update "$new"
 client load "$WORK/after" 10
+# This database was restored before.
+sessions
 quietly analytics restore "$id" --with-version --yes
 [[ $(image) == "$old" && $(migrations) == "$before" ]] || fail 'not back at the old version'
 rm "$WORK"/sent-*

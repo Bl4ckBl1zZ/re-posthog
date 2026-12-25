@@ -95,5 +95,6 @@ async fn store(clickhouse: &ClickHouse, rows: Rows, run: &str) -> Result<(), cli
     // All sessions are made again after a migration.
     // Whether a repeated batch is really there is not looked up for each one: `verify` compares
     // all events, and a new `run` stores them again.
-    rows::insert(clickhouse, data, &token, TIMEOUT, true, false).await
+    let stored = rows::insert(clickhouse, data, &token, TIMEOUT, true, false).await;
+    stored.map(drop)
 }

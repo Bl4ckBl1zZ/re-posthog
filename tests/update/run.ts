@@ -1,17 +1,20 @@
 // An update from an older version: its database, with some of everything, takes the new migrations,
 // the app starts, and every answer still has what it had before. What SDKs get must be the same.
 //
-//   node tests/update/run.ts --from OLD_BINARY --to NEW_BINARY [--hold]
+//   node tests/update/run.ts --from OLD_BINARY --to NEW_BINARY [--fresh] [--hold]
 //
+// Before the update, the databases are restored once as `restore.sh` did it until v0.2.2: filled
+// under another name, and renamed. What still names that other database then fails here.
+// `--fresh` leaves this out.
 // `--hold` leaves the stack for other tests, and prints its address and a key.
 import { copyFileSync, mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { seedAccounts, seedFlags, LOAD_FLAGS } from "../../tools/test/lib/seed.ts";
-import { LANE_DIR, Stack, until } from "../../tools/test/lib/stack.ts";
+import { LANE, LANE_DIR, run, Stack, until } from "../../tools/test/lib/stack.ts";
 
 const { values } = parseArgs({
-  options: { from: { type: "string" }, to: { type: "string" }, hold: { type: "boolean", default: false } },
+  options: { from: { type: "string" }, to: { type: "string" }, fresh: { type: "boolean", default: false }, hold: { type: "boolean", default: false } },
 });
 const { from, to, hold } = values;
 if (!from || !to) throw new Error("Give --from and --to.");
@@ -156,6 +159,22 @@ try {
     const log = (await stack.logs("app", 400)).split("\n").filter((line) => /cohort|ERROR/i.test(line));
     return [JSON.stringify(rest), ...log.slice(0, 10)].join("\n");
   };
+  if (!values.fresh) {
+    await stack.stopApp();
+    // One statement after the other, by hand: the script of today does more than the older ones did.
+    await stack.clickhouse("BACKUP DATABASE analytics TO File('/backups/once/')");
+    await stack.clickhouse("RESTORE DATABASE analytics AS analytics_new FROM File('/backups/once/')");
+    await stack.clickhouse("RENAME DATABASE analytics TO analytics_before; RENAME DATABASE analytics_new TO analytics;");
+    const psql = "psql -qX -v ON_ERROR_STOP=1 -U analytics -d postgres -c";
+    await run("docker", ["exec", `${LANE}-test-postgres`, "bash", "-ec", `set -o pipefail
+      ${psql} 'CREATE DATABASE analytics_new'
+      pg_dump -Fc -U analytics analytics | pg_restore -U analytics -d analytics_new --no-owner --exit-on-error
+      ${psql} 'ALTER DATABASE analytics RENAME TO analytics_before'
+      ${psql} 'ALTER DATABASE analytics_new RENAME TO analytics'`]);
+    await stack.startService("app");
+    await stack.ready("app", 120);
+    console.log("the databases were restored once");
+  }
   // The cohorts are counted by a job.
   let counted: unknown;
   await until("the cohort is counted", 60, async () => {
@@ -204,6 +223,21 @@ try {
   // It also takes new things.
   await ask("POST", "/batch/", { api_key: token, batch: [{ event: "after the update", distinct_id: "person-1" }] }, "");
   await until("an event after the update is stored", 60, async () => (await count()) > events.length);
+  const visits = Array.from({ length: 30 }, (_, n) => ({
+    event: "$pageview", distinct_id: `person-${n % 20}`, timestamp: time(n),
+    // Some go on with a session from before.
+    properties: { $session_id: n % 2 ? `session-${n}` : `later-${n}`, $current_url: "https://example.com/later" },
+  }));
+  await ask("POST", "/batch/", { api_key: token, batch: visits }, "");
+  await until("events with sessions are stored after the update", 60, async () => (await count()) > events.length + visits.length);
+  // The job that makes sessions again runs every five minutes.
+  await stack.sql("INSERT INTO jobs (kind) VALUES ('persons.keep_sessions');");
+  const sessionsOf = (from: string) => `(SELECT arraySort(groupArray((team_id, key, first, last))) FROM (${from}))`;
+  await until("the sessions are those of the events", 120, async () => (await stack.analytics(`SELECT
+    (SELECT count() FROM sessions_ready) > 0 AND (SELECT count() FROM sessions_changed) = 0 AND
+    ${sessionsOf("SELECT team_id, cityHash64(session_id) AS key, min(timestamp) AS first, max(timestamp) AS last FROM events FINAL WHERE session_id != '' GROUP BY team_id, key")} =
+    ${sessionsOf("SELECT team_id, session_key AS key, min(started_at) AS first, max(ended_at) AS last FROM sessions GROUP BY team_id, key")}`)).trim() === "1")
+    .catch((error: Error) => problem(error.message));
   const second = await make("cohorts/", { name: "Later", filters: { properties: { type: "OR", values: [{ type: "AND", values: [pro] }] } } });
   for (const { id } of [second, cohort] as Json[]) {
     let now: unknown;
@@ -230,7 +264,7 @@ try {
     for (const line of only(fresh, updated)) problem(`only when new: ${line}`);
   }
   // The container of the test has no certificates of the authorities.
-  const log = (await stack.logs("app", 4000)).split("\n").filter((line) => /ERROR|panicked/.test(line) && !/UnknownIssuer/.test(line));
+  const log = (await stack.logs("app", 4000)).split("\n").filter((line) => /ERROR|panicked|stored without their sessions/.test(line) && !/UnknownIssuer/.test(line));
   for (const line of log.slice(0, 20)) problem(`log: ${line.slice(0, 400)}`);
 } finally {
   if (!kept) await Stack.clean();

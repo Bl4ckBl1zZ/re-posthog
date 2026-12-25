@@ -1007,7 +1007,9 @@ impl Consumer {
             let is_repeated = attempt > 0;
             let may_be_known = is_repeat || is_repeated;
             let data = data.clone();
-            rows::insert(clickhouse, data, token, timeout, is_repeated, may_be_known).await
+            let insert = rows::insert(clickhouse, data, token, timeout, is_repeated, may_be_known);
+            let stored = insert.await;
+            stored.inspect(|has_sessions| COUNTERS.stored(*has_sessions))
         })
         .await;
     }

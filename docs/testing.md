@@ -112,7 +112,8 @@ the store of a batch and cut within it, say how many did, and play every recordi
 only a database is gone, the app must go on accepting events. Each of the three has a disk of its own.
 
 **Update** (`node tests/update/run.ts --from OLD --to NEW`, two binaries, on a VM) fills an older version over its API and
-starts the new one on the same databases. All answers for SDKs must be the same, pages may only have more fields, and the
+starts the new one on the same databases. They were restored once before, as `restore.sh` did it until v0.2.2, since a
+database of this kind can fail where another one does not; `--fresh` leaves that out. All answers for SDKs must be the same, pages may only have more fields, and the
 schemas must equal those of a clean start. The older binary comes out of the image of its release.
 
 **Counts of sessions** (`node tests/load/counts.ts --from OLD --to NEW [--events 12]`, on a VM, with the programs of the
