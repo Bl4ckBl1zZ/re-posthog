@@ -276,10 +276,10 @@ async function undoUpdates() {
   const migration = readFileSync(new URL("../../migrations/clickhouse/0003_property_columns.sql", import.meta.url), "utf8");
   const columns = [...migration.matchAll(/ADD COLUMN IF NOT EXISTS (\w+)/g)].map(([, name]) => `DROP COLUMN ${name}`);
   await stack.clickhouse(
-    // Sessions are made from these columns, by a view of a later migration.
+    // Sessions are made from these columns, by a view of a later migration, which another one changes.
     `DROP VIEW analytics.sessions_from_events SYNC;
      ALTER TABLE analytics.events ${columns.join(", ")} SETTINGS mutations_sync = 2;
-     DELETE FROM analytics.schema_migrations WHERE name IN ('0003_property_columns', '0013_sessions');`,
+     DELETE FROM analytics.schema_migrations WHERE name IN ('0003_property_columns', '0013_sessions', '0015_session_counts');`,
   );
 }
 

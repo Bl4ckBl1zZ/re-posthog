@@ -403,7 +403,9 @@ async fn right_view(
         done.map_err(|error| clickhouse_error(&error, refuses))
     };
     let statements = view_statements(applied);
-    if statements.is_empty() {
+    // The file that makes it can still follow.
+    let is_made = |sql: &String| sql.trim_start().starts_with("CREATE MATERIALIZED VIEW");
+    if !statements.iter().any(is_made) {
         return Ok(());
     }
     let made = format!(
