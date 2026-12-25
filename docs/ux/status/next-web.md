@@ -1,6 +1,6 @@
 # Lane `next/web`: the pages of v0.2.2
 
-Written on 2026-12-24. **Nothing here was compiled, linted or tested yet**: that happens once, in the round of v0.2.2.
+Written on 2026-12-24, compiled and tested in the round of v0.2.2. What the round found is at the end.
 The shapes of the server are in `next.md`, written on `next/server`. The pages of 35, 9, 60 and 85 need that branch and are not
 to be released without it.
 
@@ -59,9 +59,22 @@ tiles of web analytics were the same.
 - `keys.test.tsx`: keys of a project have an expiry now.
 - `dashboards.test.tsx` and `e2e/dashboards.spec.ts`: the box for text has no preview beside it any more. Home has "Recents".
 
-New pictures are needed for nearly all pages with tiles, for Home, and for lists with "Created by".
+The home page has a second box for the search, so `dashboards.spec.ts` of the real server types into the window.
 
 ## Changes of the API
 
-None by this lane. `web/openapi.json` and `schema.d.ts` were not touched; what `next/server` adds is typed by hand with `request()` in `settings/api.ts`, `replay/api.ts`,
-`ai/api.ts` and `destinations/api.ts`.
+None by this lane. The shapes of keys, of the order of tools and of "or until" come from `schema.d.ts`. The filters and inputs of a mapping are typed by hand, as the
+document only calls them objects.
+
+## What the round found
+
+| Fault | Now |
+|---|---|
+| A text of a dashboard with line breaks of Windows could not be opened in the new box | Opens, and is stored as it was if nobody changes it |
+| Parts of the two flame graphs had a name for screen readers that differed from the text | The same text comes first |
+| Date range of an insight on phones: the page could be scrolled 9 pixels to the side after a change to the calendar | The list is as wide as the calendar |
+| A big number stood at the left | In the middle and up to 64 pixels high, as in PostHog. One with its days below still begins at the left |
+| Insights, alerts and subscriptions had another head than the other pages | The same |
+| Tables in a box had square corners at the top | Round |
+| Activity on phones: each filter had a line of its own | Range and event share one. "Filter" and the view still have their own |
+| Spans: "View trace" was cut off at 1440 pixels | In sight |

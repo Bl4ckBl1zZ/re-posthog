@@ -78,6 +78,8 @@ test('the looks of a chart, and the dates beside a calendar', async ({ page, che
   await checkPage('insight-options')
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: /^Date range/ }).click()
+  // The popup stands still by then, and must not make the page wider when its content changes.
+  await page.waitForTimeout(500)
   await page.getByRole('button', { name: 'Custom fixed date range…' }).click()
   await checkPage('insight-dates')
 })

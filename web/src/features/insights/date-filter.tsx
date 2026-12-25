@@ -66,7 +66,8 @@ export function DateFilter({ value, onChange, canExclude = true, disabled = fals
       }
     >
       {view === 'presets' ? (
-        <div className="flex w-72 flex-col p-1">
+        // As wide as the calendar on phones. If the popup grew there, the browser would let the page scroll sideways.
+        <div className="flex w-72 flex-col p-1 max-sm:w-[calc(100vw-18px)]">
           {DATE_PRESETS.map((preset) => {
             const isActive = preset.date_from === range.date_from && preset.date_to === range.date_to
             return (
