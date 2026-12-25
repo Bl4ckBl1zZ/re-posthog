@@ -105,6 +105,8 @@ restore() {
 prepare() {
   # Of a restore or backup that was killed.
   drop_prepared
+  # A view of the current data that names analytics_new would write into the one made below.
+  right_views analytics
   check_space "$1"
   # shellcheck disable=SC2034  # used by on_exit
   PREPARING=1
@@ -197,6 +199,40 @@ clickhouse_exists() {
   [[ $found == 1 ]]
 }
 
+# A view has the name of the database of each table that it reads and writes, and keeps it when
+# the database gets another one. ClickHouse goes on by the ids of the tables for a while, until it
+# restarts or somebody changes the view, and then no session is made any more. So each view that
+# names another of our databases is made anew with its own. The new one is there before the old
+# one goes, so that no insert is without a view: the same event can be added twice. It can be
+# repeated from each step.
+#
+# Nobody knows since when such a view missed events, also before the backup was made. So the app
+# makes all sessions again when it finds `sessions_ready` empty, and queries read the events
+# until then.
+right_views() { # database
+  local of name names made other="arrayExists(name -> name != '$1', extractAll(create_table_query, '\\\\b(analytics(?:_[a-z0-9_]+)?)\\\\.'))"
+  names=$(ch "SELECT name FROM system.tables WHERE database = '$1' AND engine = 'MaterializedView' AND endsWith(name, '_right')")
+  for name in $names; do
+    of=$(ch "EXISTS TABLE $1.${name%_right}")
+    if [[ $of == 1 ]]; then ch "DROP VIEW $1.$name SYNC"; else ch "RENAME TABLE $1.$name TO $1.${name%_right}"; fi
+  done
+  names=$(ch "SELECT name FROM system.tables WHERE database = '$1' AND engine = 'MaterializedView' AND $other")
+  for name in $names; do
+    made=$(ch "SELECT replaceOne(replaceRegexpAll(create_table_query, '\\\\banalytics(_[a-z0-9_]+)?\\\\.', '$1.'), 'VIEW $1.$name ', 'VIEW $1.${name}_right ')
+      FROM system.tables WHERE database = '$1' AND name = '$name' FORMAT TSVRaw")
+    [[ $made == "CREATE MATERIALIZED VIEW $1.${name}_right "* ]] || die "cannot make the view $1.$name anew: $made"
+    ch "TRUNCATE TABLE IF EXISTS $1.sessions_ready"
+    ch "$made"
+    ch "DROP VIEW $1.$name SYNC"
+    ch "RENAME TABLE $1.${name}_right TO $1.$name"
+    # The app may run, and have filled the table before the new view was there.
+    ch "TRUNCATE TABLE IF EXISTS $1.sessions_ready"
+  done
+  # Whatever else a later version has: a dictionary, or a default that asks another table.
+  names=$(ch "SELECT arrayStringConcat(groupArray(name), ', ') FROM system.tables WHERE database = '$1' AND $other")
+  if [[ -n $names ]]; then warn "these tables of $1 name another database, and can fail after a restart of ClickHouse: $names"; fi
+}
+
 switch_over() {
   local id stamp keep_log image with_version old
   id=$(pending id) stamp=$(pending stamp) keep_log=$(pending keep_log) image=$(pending image) with_version=$(pending with_version)
@@ -234,6 +270,11 @@ switch_over() {
     if clickhouse_exists analytics; then ch "RENAME DATABASE analytics TO $old"; fi
     ch "RENAME DATABASE analytics_new TO analytics"
   fi
+  # The app is stopped, so no event comes in while a view is made anew. Also in the replaced
+  # data, whose view names `analytics`: after a restart of ClickHouse it would add the events of
+  # the restored data to its own tables, or stop their inserts.
+  right_views analytics
+  if clickhouse_exists "$old"; then right_views "$old"; fi
   helper switch-files "$stamp" "$keep_log" "$(pending owner)" <<'END'
 cd /data
 exchange() {

@@ -451,6 +451,7 @@ fn ingest_metrics(text: &mut Text, metrics: &app_ingest::Metrics) {
         "events_parked",
         "exceptions_waiting",
         "exceptions_waiting_seconds",
+        "inserts_without_sessions",
         "last_batch_events",
         "last_batch_bytes",
         "last_batch_ms",

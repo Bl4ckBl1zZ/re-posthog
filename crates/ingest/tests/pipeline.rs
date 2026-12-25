@@ -1664,6 +1664,11 @@ async fn sessions_that_cannot_be_written_are_marked() {
              FROM events WHERE session_id IN ('b', 'c')) AND
         (SELECT uniqExact(session_key) FROM sessions_changed) = 2";
     assert_eq!(run(same).await, "1");
+    let without = async || {
+        let metrics = app_ingest::metrics(&*context.log).await;
+        metrics.inserts_without_sessions
+    };
+    assert!(without().await > 0);
 
     // And when it is there again, the next ones are written at once.
     run("RENAME TABLE away TO sessions").await;
@@ -1672,6 +1677,7 @@ async fn sessions_that_cannot_be_written_are_marked() {
     drain(&context, fast()).await;
     assert_eq!(run(marks).await, "0");
     assert_eq!(run("SELECT count() FROM sessions").await, "2");
+    assert_eq!(without().await, 0);
     let drop = home.statement(format!("DROP DATABASE {database} SYNC"));
     drop.execute().await.unwrap();
 }

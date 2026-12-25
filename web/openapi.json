@@ -44285,6 +44285,7 @@
           "stopped",
           "records_lost",
           "batches",
+          "inserts_without_sessions",
           "last_batch_events",
           "last_batch_bytes",
           "last_batch_ms",
@@ -44352,6 +44353,12 @@
           },
           "ingest": {
             "$ref": "#/components/schemas/Lag"
+          },
+          "inserts_without_sessions": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Inserts since the last one that made the sessions of its events too. Above 0, the table of\nsessions cannot be written: events are stored, and their sessions made again later, over\nand over. The log has the reason.",
+            "minimum": 0
           },
           "last_batch_bytes": {
             "type": "integer",

@@ -14,6 +14,17 @@ waits until the app is ready. No event is lost meanwhile, see
 restores the backup with the old version, and then processes again what the disk
 log received since. Do it within the time the log keeps events.
 
+Some minutes later, look whether anything went wrong without stopping:
+
+    docker compose logs app | grep 'events are stored without their sessions'
+
+Nothing is what you want. Once is a moment in which ClickHouse had no memory. Again and again
+means that it cannot write the table of sessions: no event is lost, and the sessions are made later,
+but queries about them read all events and are slow. The line has the reason, and "Instance" in the
+app says it too. If it names a table of `analytics_new`, the database was restored once with an older
+version: restart the app of v0.2.3 or later, which repairs that when it starts (see
+[Restored databases](#restored-databases)).
+
 Updating the database should take seconds with 90 million events too: new columns are
 only announced, which does not depend on the number of events, and ClickHouse fills them
 when it merges. Measured with 4 million events in 384 parts: 0.2 s for the files 0006 and
@@ -394,6 +405,35 @@ with:
 
 Whoever was deleted after the backup, for example on a privacy request, is back
 after a restore. Delete them again.
+
+After a restore the server makes all sessions again from the events, within minutes. Until then
+queries about sessions are slower.
+
+### Restored databases
+A restore fills databases with the name `analytics_new` next to the current ones, and exchanges the
+names at the end. Whatever has the name of its database inside then names one that does not exist.
+ClickHouse goes on by the ids of the tables, until it restarts or a new version changes the object. In
+ClickHouse this is the view `sessions_from_events`: until v0.2.2, `restore.sh` left it as it was. After a
+restart of ClickHouse new events made no sessions, without an error, and since the update to v0.2.2
+every insert failed first and went through without its sessions. `restore.sh` makes the view anew now,
+also in the data that was replaced, and the app looks at it at each start, before the migrations.
+
+What else only a restored or moved database has, for whoever writes the next migration:
+
+| | |
+|---|---|
+| ClickHouse: views, dictionaries, `joinGet`, `dictGet` and `Distributed` in a table | They keep the name of the database. Only the view exists today. `restore.sh` warns if it finds another one |
+| ClickHouse: changes of rows that were not done (`system.mutations`) | A backup that could not clone the tables has them. Those that correct persons ask `analytics.` a table that may be gone, and the next migration waits for them without end: see `until_rewritten` in `crates/core/src/schema.rs`. `KILL MUTATION` ends them |
+| ClickHouse: the table `person_overrides_folding` for corrections of persons | Can be in the backup, half filled. The job deletes it before it begins |
+| ClickHouse: tokens of earlier inserts | Are gone, so an insert that is repeated can be stored twice until rows are merged. A restored log has a new id for this |
+| ClickHouse: settings of a table | Are those from when it was made, not of `compose.yml` |
+| Postgres: rights and settings of the database itself (`GRANT CONNECT`, `ALTER DATABASE ... SET`), and roles | Are not in the backup. The app needs none. Whoever made some, for a reader of their own, has to make them again |
+| Postgres: owner of all tables | Is `analytics`, whoever it was before |
+| Postgres: extensions | Are those of the image that restores, `pg_trgm` can be newer. Indexes are made anew |
+| Postgres: internal numbers of tables (`oid`), and statistics | Are new. Nothing may keep an `oid` |
+| Postgres, moved from PostHog: rows that no version of this program would have written | A new `CHECK`, `UNIQUE` or `NOT NULL` can refuse them. Add it only after a statement that makes such rows right |
+| Postgres, moved: numbers of rows | Go on after those of PostHog and have gaps. Projects and environments can have other numbers than in a new installation |
+| `analytics_before_...` | The replaced data stays next to the current until `restore --finish`. A query on `system.tables` or `system.parts` needs `database = currentDatabase()` |
 
 ### On a new server
 1. Clone the same version as in [install.md](install.md), and put your saved `.env`

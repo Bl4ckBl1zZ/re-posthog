@@ -35,6 +35,10 @@ pub struct Metrics {
     pub stopped: BTreeMap<&'static str, String>,
     pub records_lost: u64,
     pub batches: u64,
+    /// Inserts since the last one that made the sessions of its events too. Above 0, the table of
+    /// sessions cannot be written: events are stored, and their sessions made again later, over
+    /// and over. The log has the reason.
+    pub inserts_without_sessions: u64,
     pub last_batch_events: u64,
     /// Size of the insert.
     pub last_batch_bytes: u64,
@@ -76,6 +80,7 @@ pub struct Counters {
     pub parked_files_damaged: AtomicU64,
     pub records_lost: AtomicU64,
     pub batches: AtomicU64,
+    pub inserts_without_sessions: AtomicU64,
     pub last_batch_events: AtomicU64,
     pub last_batch_bytes: AtomicU64,
     pub last_batch_ms: AtomicU64,
@@ -115,6 +120,15 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl Counters {
     pub fn skipped(&self, reason: &'static str) {
         *lock(&self.skipped).entry(reason).or_default() += 1;
+    }
+
+    /// An insert of events, with their sessions or without.
+    pub fn stored(&self, has_sessions: bool) {
+        if has_sessions {
+            self.inserts_without_sessions.store(0, Relaxed);
+        } else {
+            self.inserts_without_sessions.fetch_add(1, Relaxed);
+        }
     }
 
     pub fn error(&self, step: &'static str) {
@@ -197,6 +211,7 @@ pub async fn metrics(log: &dyn DurableLog) -> Metrics {
         stopped,
         records_lost: c.records_lost.load(Relaxed),
         batches: c.batches.load(Relaxed),
+        inserts_without_sessions: c.inserts_without_sessions.load(Relaxed),
         last_batch_events: c.last_batch_events.load(Relaxed),
         last_batch_bytes: c.last_batch_bytes.load(Relaxed),
         last_batch_ms: c.last_batch_ms.load(Relaxed),

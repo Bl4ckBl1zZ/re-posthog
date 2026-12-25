@@ -291,6 +291,7 @@ async fn apply_clickhouse(
         let found = format!("migration {name}");
         return Err(unknown(CLICKHOUSE_NAME, &found, last, *name > last));
     }
+    right_view(clickhouse, lock, &applied).await?;
     for &(name, file) in CLICKHOUSE {
         if applied.contains(&name) {
             continue;
@@ -349,6 +350,85 @@ async fn remove_old_sessions(
         run(sql).await?;
     }
     Ok(())
+}
+
+/// Makes sessions of the events.
+const VIEW: &str = "sessions_from_events";
+
+/// All that these files do to the view, for one with the name `{VIEW}_right`: so it becomes what
+/// it is in a new database.
+fn view_statements(applied: &[&str]) -> Vec<String> {
+    let files = CLICKHOUSE.iter();
+    let files = files.filter(|(name, _)| applied.contains(name));
+    let all = files.flat_map(|(_, file)| statements(file));
+    let all = all.filter(|statement| statement.contains(VIEW));
+    all.map(|statement| statement.replace(VIEW, &format!("{VIEW}_right")))
+        .collect()
+}
+
+/// Whether the view writes to `sessions` of this database, and reads nothing of another one.
+/// `made` is its statement as ClickHouse has it, with the database in front of each name.
+fn is_own_view(made: &str, database: &str) -> bool {
+    let made = made.replace('`', "");
+    let name = |text: &str| -> String {
+        let end = |c: char| c.is_whitespace() || "(),".contains(c);
+        text.split(end).next().unwrap_or_default().to_owned()
+    };
+    let own = format!("{database}.");
+    let target = made.split_once(" TO ").map(|(_, rest)| name(rest));
+    let mut sources = made.split("FROM ").skip(1).map(name);
+    target.is_some_and(|target| target == format!("{own}sessions"))
+        && sources.all(|source| !source.contains('.') || source.starts_with(&own))
+}
+
+/// The view knows its tables by the name of their database. Until v0.2.2, `restore.sh` filled
+/// `analytics_new` and gave it the name `analytics` then, but the view went on to name
+/// `analytics_new`. That worked until ClickHouse looked for this name: after a restart it did
+/// not see new events any more, without an error, and after a file that changes the view every
+/// insert into `events` failed. So a view that names another database, or is not there at all,
+/// is made anew, whatever the reason was, and before any file is applied.
+///
+/// Nobody knows since when it missed something. So all sessions are made again, by the job that
+/// also does it after a migration, and queries read the events until then. This is said before
+/// and after: whoever fills the table in between has not seen the right view. The new view is
+/// there before the old one goes, and the same event can be added twice.
+async fn right_view(
+    clickhouse: &ClickHouse,
+    lock: &mut sqlx::PgConnection,
+    applied: &[&str],
+) -> Result<(), Error> {
+    let refuses = "refuses to make the view of the sessions again";
+    let run = async |sql: &str| {
+        let done = long_statement(clickhouse, sql).execute().await;
+        done.map_err(|error| clickhouse_error(&error, refuses))
+    };
+    let statements = view_statements(applied);
+    if statements.is_empty() {
+        return Ok(());
+    }
+    let made = format!(
+        "SELECT create_table_query FROM system.tables \
+         WHERE database = currentDatabase() AND name = '{VIEW}'"
+    );
+    let made = run(&made).await?;
+    if is_own_view(&String::from_utf8_lossy(&made), clickhouse.database()) {
+        return Ok(());
+    }
+    let held = lock.ping().await;
+    held.map_err(|error| postgres_error(&error, "has lost the lock"))?;
+    tracing::warn!(
+        "the view that makes sessions belonged to another database, as after a restore, or was \
+         missing. It is made anew, and all sessions are made again from the events"
+    );
+    let forget = "TRUNCATE TABLE IF EXISTS sessions_ready";
+    run(forget).await?;
+    run(&format!("DROP VIEW IF EXISTS {VIEW}_right SYNC")).await?;
+    for sql in statements {
+        run(&sql).await?;
+    }
+    run(&format!("DROP VIEW IF EXISTS {VIEW} SYNC")).await?;
+    run(&format!("RENAME TABLE {VIEW}_right TO {VIEW}")).await?;
+    run(forget).await.map(drop)
 }
 
 async fn insert_rates(
@@ -648,6 +728,138 @@ mod tests {
         migrate().await;
         assert_eq!(state(&clickhouse).await, new);
         drop(&home, &clickhouse).await;
+    }
+
+    #[test]
+    fn a_view_of_another_database_is_noticed() {
+        let view = |target: &str, source: &str| {
+            format!(
+                "CREATE MATERIALIZED VIEW a.sessions_from_events TO {target} (`team_id` Int64) AS \
+                 WITH 1 AS place SELECT team_id FROM {source} AS e WHERE e.session_id != \\'\\'"
+            )
+        };
+        assert!(is_own_view(&view("a.sessions", "a.events"), "a"));
+        assert!(is_own_view(&view("`a`.`sessions`", "`a`.events"), "a"));
+        assert!(is_own_view(&view("a.sessions", "events"), "a"));
+        assert!(!is_own_view(&view("a_new.sessions", "a_new.events"), "a"));
+        assert!(!is_own_view(&view("a.sessions", "a_new.events"), "a"));
+        assert!(!is_own_view(&view("a_new.sessions", "a.events"), "a"));
+        assert!(!is_own_view("", "a"));
+    }
+
+    /// Its database was filled under another name, as `restore.sh` does it, and the view named
+    /// that one for good. Both as v0.2.1 has left it and after the files that came since, and
+    /// with a view that ClickHouse has read from its disk since, as after a restart.
+    #[tokio::test]
+    async fn the_view_of_a_restored_database_is_made_right() {
+        let home = context();
+        let fresh = empty(&home).await;
+        migrate_clickhouse(&home.postgres, &fresh).await.unwrap();
+        let views = async |clickhouse: &ClickHouse| {
+            let sql = "SELECT replaceAll(create_table_query, currentDatabase(), 'own') \
+                FROM system.tables WHERE database = currentDatabase() AND engine = 'MaterializedView'";
+            let views = clickhouse.statement(sql).execute().await.unwrap();
+            String::from_utf8(views.to_vec()).unwrap()
+        };
+        let expected = (state(&fresh).await, views(&fresh).await);
+        drop(&home, &fresh).await;
+        let sessions = CLICKHOUSE
+            .iter()
+            .position(|(name, _)| *name == "0013_sessions");
+        let (before, since) = CLICKHOUSE.split_at(sessions.unwrap() + 1);
+        for (is_updated, is_reloaded) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let clickhouse = empty(&home).await;
+            let name = clickhouse.database().to_owned();
+            let config = clickhouse::Config {
+                database: format!("{name}_new"),
+                ..home.config.clickhouse.clone()
+            };
+            let filled = ClickHouse::new(config).unwrap();
+            let admin = async |sql: String| home.clickhouse.statement(sql).execute().await.unwrap();
+            let apply = async |to: &ClickHouse, files: &[(&str, &str)]| {
+                for (name, file) in files {
+                    for sql in statements(file) {
+                        to.statement(sql).execute().await.unwrap();
+                    }
+                    let done = format!("INSERT INTO schema_migrations (name) VALUES ('{name}')");
+                    to.statement(done).execute().await.unwrap();
+                }
+            };
+            admin(format!("CREATE DATABASE {name}_new")).await;
+            let list = "CREATE TABLE schema_migrations (name String, applied_at DateTime \
+                DEFAULT now()) ENGINE = MergeTree ORDER BY name";
+            filled.statement(list).execute().await.unwrap();
+            apply(&filled, before).await;
+            admin(format!("DROP DATABASE {name} SYNC")).await;
+            admin(format!("RENAME DATABASE {name}_new TO {name}")).await;
+
+            let run = async |sql: &str| {
+                let answer = clickhouse.statement(sql).execute().await;
+                answer.map(|answer| String::from_utf8_lossy(&answer).trim().to_owned())
+            };
+            let insert = async |session: &str| {
+                run(&format!(
+                    "INSERT INTO events (team_id, uuid, event, timestamp, session_id)
+                     VALUES (1, generateUUIDv4(), '$pageview', now(), '{session}')"
+                ))
+                .await
+            };
+            if is_updated {
+                // What v0.2.2 did to such a database.
+                apply(&clickhouse, since).await;
+                insert("lost").await.unwrap_err();
+            }
+            if is_reloaded {
+                run("DETACH TABLE sessions_from_events").await.unwrap();
+                run("ATTACH TABLE sessions_from_events").await.unwrap();
+            }
+            run("INSERT INTO sessions_ready (ready_at) VALUES (now64(6, 'UTC'))")
+                .await
+                .unwrap();
+
+            let case = format!("updated: {is_updated}, reloaded: {is_reloaded}");
+            let migrate = async || {
+                let done = migrate_clickhouse(&home.postgres, &clickhouse).await;
+                done.unwrap_or_else(|error| panic!("{case}: {error}"));
+            };
+            migrate().await;
+            // The rates came with a file that ran by hand here.
+            let rates = |state: String| -> String {
+                let lines = state
+                    .lines()
+                    .filter(|line| !line.starts_with("exchange_rates\t"));
+                lines.collect::<Vec<_>>().join("\n")
+            };
+            assert_eq!(
+                rates(state(&clickhouse).await),
+                rates(expected.0.clone()),
+                "{case}"
+            );
+            assert_eq!(views(&clickhouse).await, expected.1, "{case}");
+            let count = "SELECT count() FROM sessions_ready";
+            assert_eq!(run(count).await.unwrap(), "0", "{case}: all are made again");
+            insert("new").await.unwrap();
+            let new = "SELECT count(), sum(length(views)) FROM sessions \
+                WHERE session_key = cityHash64('new')";
+            assert_eq!(run(new).await.unwrap(), "1\t1", "{case}");
+
+            // Now it is right, and stays.
+            run("INSERT INTO sessions_ready (ready_at) VALUES (now64(6, 'UTC'))")
+                .await
+                .unwrap();
+            migrate().await;
+            assert_eq!(run(count).await.unwrap(), "1", "{case}");
+            // Stopped between the last steps.
+            run("RENAME TABLE sessions_from_events TO sessions_from_events_right")
+                .await
+                .unwrap();
+            migrate().await;
+            assert_eq!(views(&clickhouse).await, expected.1, "{case}");
+            assert_eq!(run(count).await.unwrap(), "0", "{case}");
+            drop(&home, &clickhouse).await;
+        }
     }
 
     /// What a long update looks like: it goes on in the background, and the next one waits.

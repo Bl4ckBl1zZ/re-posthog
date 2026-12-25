@@ -10311,6 +10311,13 @@ export interface components {
             ingest: components["schemas"]["Lag"];
             /**
              * Format: int64
+             * @description Inserts since the last one that made the sessions of its events too. Above 0, the table of
+             *     sessions cannot be written: events are stored, and their sessions made again later, over
+             *     and over. The log has the reason.
+             */
+            inserts_without_sessions: number;
+            /**
+             * Format: int64
              * @description Size of the insert.
              */
             last_batch_bytes: number;

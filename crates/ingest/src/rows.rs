@@ -138,6 +138,8 @@ fn limited(time: DateTime<Utc>) -> DateTime<Utc> {
 /// ClickHouse writes a token to its file just before the rows are in place. Killed in between,
 /// it takes the repeated insert for one that it has, and says that all is well. So what is
 /// really there is looked up then, and the rest is stored without a token.
+///
+/// Returns whether the sessions were made too.
 pub async fn insert(
     clickhouse: &ClickHouse,
     rows: Bytes,
@@ -145,20 +147,21 @@ pub async fn insert(
     timeout: Duration,
     is_repeated: bool,
     may_be_known: bool,
-) -> Result<(), clickhouse::Error> {
-    store(clickhouse, &rows, Some(token), timeout, is_repeated).await?;
+) -> Result<bool, clickhouse::Error> {
+    let has_sessions = store(clickhouse, &rows, Some(token), timeout, is_repeated).await?;
     if !may_be_known {
-        return Ok(());
+        return Ok(has_sessions);
     }
     let missing = missing(clickhouse, &rows, timeout).await?;
     if missing.count == 0 {
-        return Ok(());
+        return Ok(has_sessions);
     }
     tracing::warn!(
         count = missing.count,
         "ClickHouse knew the token of these events but did not have them; they are stored again"
     );
-    store(clickhouse, &missing.finish(), None, timeout, is_repeated).await
+    let rest = store(clickhouse, &missing.finish(), None, timeout, is_repeated).await?;
+    Ok(has_sessions && rest)
 }
 
 async fn store(
@@ -167,7 +170,7 @@ async fn store(
     token: Option<&str>,
     timeout: Duration,
     is_repeated: bool,
-) -> Result<(), clickhouse::Error> {
+) -> Result<bool, clickhouse::Error> {
     let insert = async |without_sessions: u8| {
         let mut insert = clickhouse.statement(INSERT);
         for (name, value) in app_core::schema::INSERT_EVENTS {
@@ -185,7 +188,7 @@ async fn store(
             .await
     };
     let Err(error) = insert(0).await else {
-        return Ok(());
+        return Ok(true);
     };
     if !is_repeated {
         return Err(error);
@@ -198,7 +201,7 @@ async fn store(
         cause,
         "events are stored without their sessions, which are made later"
     );
-    Ok(())
+    Ok(false)
 }
 
 /// Events that are looked up in one query.

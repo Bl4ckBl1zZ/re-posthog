@@ -42,6 +42,13 @@ export function warnings(status: InstanceStatus): string[] {
   if (status.ingestion.ingest.seconds > LATE) {
     texts.push(`Events are stored ${formatSeconds(status.ingestion.ingest.seconds)} late.`)
   }
+  // One alone can be a moment without memory.
+  if (status.ingestion.inserts_without_sessions > 2) {
+    texts.push(
+      `Sessions are not made together with their events: the last ${formatNumber(status.ingestion.inserts_without_sessions)} times, ClickHouse could not write them. ` +
+        'No event is lost, and the sessions are made later, but queries about them are slow. Look for "stored without their sessions" in the log of the server.',
+    )
+  }
   for (const { name, free_bytes, total_bytes } of status.disks) {
     if (total_bytes > 0 && free_bytes / total_bytes < 0.1) {
       texts.push(`The disk of ${name === 'data' ? 'the server' : name} has only ${formatBytes(free_bytes)} left.`)

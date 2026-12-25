@@ -33,6 +33,7 @@ const status = (): InstanceStatus => ({
     stopped: {},
     records_lost: 0,
     batches: 9100,
+    inserts_without_sessions: 0,
     last_batch_events: 340,
     last_batch_bytes: 410_000,
     last_batch_ms: 90,

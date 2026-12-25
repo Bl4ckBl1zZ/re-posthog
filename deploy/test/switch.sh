@@ -12,7 +12,16 @@ quietly analytics backup
 FIRST=$(last_backup)
 databases() { docker exec "$(service postgres)" psql -U analytics -d postgres -qAtXc "SELECT datname FROM pg_database WHERE datname LIKE 'analytics%' ORDER BY 1"; }
 started() { docker inspect -f '{{.Id}} {{.State.StartedAt}} {{.State.Running}}' "$(service app)"; }
-intact() { exactly_once; stored "$WORK/acked"; recordings > "$WORK/count" || fail "recordings: $(cat "$WORK/count")"; }
+intact() { exactly_once; stored "$WORK/acked"; recordings > "$WORK/count" || fail "recordings: $(cat "$WORK/count")"; own_views; }
+# Also those of the data that was replaced.
+own_views() {
+  local session=s$RANDOM$RANDOM wrong
+  wrong=$(ch -q "SELECT groupArray((database, name)) FROM system.tables WHERE database LIKE 'analytics%'
+    AND (arrayExists(one -> one != database, extractAll(create_table_query, '\\\\b(analytics(?:_[a-z0-9_]+)?)\\\\.')) OR endsWith(name, '_right'))")
+  [[ $wrong == '[]' ]] || fail "these name another database: $wrong"
+  ch -q "INSERT INTO events (team_id, uuid, event, timestamp, session_id) VALUES (2, generateUUIDv4(), 'x', now(), '$session')"
+  [[ $(ch -q "SELECT count() FROM sessions WHERE session_key = cityHash64('$session')") == 1 ]] || fail 'an event makes no session'
+}
 
 the_original_data_survives_a_second_restore() {
   pg 'CREATE TABLE original ()'
@@ -83,6 +92,36 @@ a_database_that_is_down_stops_it() {
   done
 }
 
+# ClickHouse then knows the tables of a view by their names only.
+clickhouse_restarts_after_a_restore() {
+  local _
+  quietly analytics restore "$FIRST" --yes
+  docker restart "$(service clickhouse)" > /dev/null
+  for _ in {1..60}; do if ch -q 'SELECT 1' > /dev/null 2>&1; then break; fi; sleep 1; done
+  intact
+  # And a backup of such a server.
+  quietly analytics backup
+  quietly analytics restore --finish
+  quietly analytics restore "$(last_backup)" --yes
+  intact
+  quietly analytics restore --finish
+}
+
+# As restores until v0.2.2 have left it. The next one must not write into two databases at once.
+a_view_from_an_older_restore() {
+  local made
+  made=$(ch -q "SELECT replaceAll(create_table_query, 'analytics.', 'analytics_new.') FROM system.tables WHERE database = 'analytics' AND name = 'sessions_from_events' FORMAT TSVRaw")
+  ch -q 'CREATE DATABASE analytics_new'
+  ch -q 'CREATE TABLE analytics_new.events AS analytics.events'
+  ch -q 'CREATE TABLE analytics_new.sessions AS analytics.sessions'
+  ch -q 'DROP VIEW sessions_from_events SYNC'
+  ch -q "${made/analytics_new./analytics.}"
+  ch -q 'DROP DATABASE analytics_new SYNC'
+  quietly analytics restore "$FIRST" --yes
+  intact
+  quietly analytics restore --finish
+}
+
 # The app has gone on from the restored log, so nothing may be moved back again.
 killed_after_the_switch() {
   quietly analytics backup
@@ -139,7 +178,8 @@ killed_at_each_step() { # before|after
   local step when=$1 id number=0
   quietly analytics backup
   id=$(last_backup)
-  for step in 'stop ' ' log reset ' 'RENAME TO analytics_before' 'RENAME DATABASE analytics TO' 'RENAME DATABASE analytics_new' switch-files ' up -d'; do
+  for step in 'stop ' ' log reset ' 'RENAME TO analytics_before' 'RENAME DATABASE analytics TO' 'RENAME DATABASE analytics_new' \
+    'CREATE MATERIALIZED VIEW analytics.' 'DROP VIEW analytics.' 'RENAME TABLE analytics.' 'RENAME TABLE analytics_before' switch-files ' up -d'; do
     number=$((number + 1))
     load_for 1 "$WORK/steps"
     # shellcheck disable=SC2016
@@ -208,6 +248,6 @@ case $1 in
   1) run_cases the_original_data_survives_a_second_restore not_ready_keeps_the_old_data stopped_halfway killed_halfway open_sessions_do_not_stop_it ;;
   2) run_cases killed_before_each_step ;;
   3) run_cases killed_after_each_step ;;
-  4) run_cases a_database_that_is_down_stops_it killed_after_the_switch leftovers_and_damaged_recordings \
+  4) run_cases a_database_that_is_down_stops_it clickhouse_restarts_after_a_restore a_view_from_an_older_restore killed_after_the_switch leftovers_and_damaged_recordings \
     problems_are_found_before_the_app_stops another_log_is_refused ;;
 esac
