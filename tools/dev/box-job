@@ -19,6 +19,10 @@ as_dev mkdir -p "$to/src"
 if [[ $lane != vm ]]; then ln -sfn vm "/home/dev/lanes/$lane"; fi
 rsync -rl --checksum --delete-delay --chmod=D755,F755 --chown=dev:dev --exclude=/target/ --exclude=node_modules/ /home/cubicle/src/ "$to/src/"
 exports=$(as_dev dev lane-env "$spec" | sed "s#/home/dev/lanes/$lane\b#$to#g")
+systemctl start rewrite-sccache
+# The release images are built on `large`. What their builder keeps for that, 8 GB, leaves too little
+# of the 40 GB of a smaller Box for tests.
+if (($(df -m --output=size / | tail -n 1) < 60000)) && [[ $lane != warm ]]; then docker volume rm buildx_buildkit_analytics-release0_state > /dev/null 2>&1 || true; fi
 as_dev dev shared up > "$box/start" 2>&1 || { cat "$box/start" >&2; exit 3; }
 as_dev dev lane-db "$spec" create
 [[ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]] ||
@@ -28,8 +32,10 @@ as_dev dev lane-db "$spec" create
 cpu() { awk '/^cpu /{print $2+$3+$4+$7+$8, $5+$6, $9}' /proc/stat; }
 read -r busy0 idle0 stolen0 < <(cpu)
 (
-  most=0
+  most=0 least=999999
   while sleep 2; do
+    now=$(df -m --output=avail / | tail -n 1 | tr -d ' ')
+    if ((now < least)); then least=$now; echo "$least" > "$box/free"; fi
     now=$(awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2} END{print int((t-a)/1024)}' /proc/meminfo)
     if ((now > most)); then most=$now; echo "$most" > "$box/memory"; fi
   done
@@ -57,8 +63,9 @@ for _ in {1..50}; do if ! pgrep -x tee > /dev/null; then break; fi; sleep 0.2; d
 
 read -r busy1 idle1 stolen1 < <(cpu)
 all=$((busy1 - busy0 + idle1 - idle0 + stolen1 - stolen0 + 1))
+free=$(cat "$box/free" 2> /dev/null || df -m --output=avail / | tail -n 1 | tr -d ' ')
 tenths=$(((busy1 - busy0) * $(nproc) * 10 / all))
-use="cores=$((tenths / 10)).$((tenths % 10))of$(nproc) memory=$(cat "$box/memory" 2> /dev/null || echo 0)of$((memory + 500))MB disk=$(df -m --output=used / | tail -n 1 | tr -d ' ')MB steal=$(((stolen1 - stolen0) * 100 / all))%"
+use="cores=$((tenths / 10)).$((tenths % 10))of$(nproc) memory=$(cat "$box/memory" 2> /dev/null || echo 0)of$((memory + 500))MB disk-left=${free}MB steal=$(((stolen1 - stolen0) * 100 / all))%"
 # Of the machine or of the job. Containers that reach a limit of their own do not count: tests want that.
 if dmesg | grep -qE 'oom-kill:constraint=CONSTRAINT_NONE|oom_memcg=[^,]*box-job\.scope'; then
   code=137
@@ -67,6 +74,8 @@ elif ((code == 124 || (code == 137 && SECONDS - started >= seconds))); then
   code=124
   echo "box-job: ENDED after $seconds s, the time it had. More: --minutes" | tee -a "$box/err" >&2
 fi
+# The server takes no events with less than 5 GB, as it should, and then its tests fail.
+if ((free < 6000)); then echo "box-job: the disk had only $free MB left at one time. Tests that send events fail below 5 GB: take a larger --size" | tee -a "$box/err" >&2; fi
 gzip -1 "$box/out" "$box/err"
 chmod -R a+rX "$box"
 echo "$code $use" > "$box/result"

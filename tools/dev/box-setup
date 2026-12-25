@@ -23,7 +23,6 @@ rsync -r --chmod=D755,F755 "$src/tools/dev/" /opt/rewrite/tools/
 id dev > /dev/null 2>&1 || useradd -m -s /bin/bash dev
 usermod -aG docker,jevbox-users dev   # the socket of Docker belongs to the second
 again env BOAT_VM=1 /opt/rewrite/tools/boat-setup
-systemctl enable -q rewrite-sccache
 
 step "Playwright, uv"
 eval "$(grep -E '^(PLAYWRIGHT|UV|UV_SHA)=' "$src/tools/dev/provision.sh")"
