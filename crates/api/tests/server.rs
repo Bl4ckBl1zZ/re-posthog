@@ -633,11 +633,24 @@ async fn only_the_log_of_the_database_is_used() {
         ended.unwrap();
     };
     let dir = |data: &str| base.path().join(data).join("log");
+    // Events are taken before Postgres is asked about the log. A server that is stopped in between
+    // tells it nothing, and one that is stopped later tells it all.
+    let known = async |data: &str| {
+        let id = std::fs::read_to_string(dir(data).join("id")).unwrap();
+        until("the database knows the log", async || {
+            let row = sqlx::query_scalar::<_, String>("SELECT id FROM disk_log WHERE name = $1");
+            // The table is not there before the first migration.
+            let known = row.bind(&name).fetch_optional(&own.pool).await.ok()??;
+            (known == id.trim()).then_some(())
+        })
+        .await;
+    };
 
     // The first start makes one, and the next one uses it.
     for _ in 0..2 {
         let (url, stop, server) = start("right").await;
         answers(&url, (200, 200)).await;
+        known("right").await;
         end(stop, server).await;
     }
     let id = std::fs::read(dir("right").join("id")).unwrap();
@@ -673,6 +686,7 @@ async fn only_the_log_of_the_database_is_used() {
     for _ in 0..2 {
         let (url, stop, server) = start("empty").await;
         answers(&url, (200, 200)).await;
+        known("empty").await;
         end(stop, server).await;
     }
 
@@ -690,8 +704,6 @@ async fn only_the_log_of_the_database_is_used() {
     copy(&dir("empty"), &dir("copied"));
     let (url, stop, server) = start("empty").await;
     answers(&url, (200, 200)).await;
-    // Events are taken before Postgres is asked about the log. A server that is stopped in between
-    // tells it nothing.
     until("the database knows more", async || {
         (events().await.1 > seen).then_some(())
     })
@@ -714,11 +726,7 @@ async fn only_the_log_of_the_database_is_used() {
     none.bind(&name).execute(&own.pool).await.unwrap();
     let (url, stop, server) = start("copied").await;
     answers(&url, (200, 200)).await;
-    until("the database knows the log", async || {
-        let row = sqlx::query("SELECT 1 FROM disk_log WHERE name = $1");
-        row.bind(&name).fetch_optional(&own.pool).await.unwrap()
-    })
-    .await;
+    known("copied").await;
     end(stop, server).await;
     assert_eq!(events().await.0, id);
 
