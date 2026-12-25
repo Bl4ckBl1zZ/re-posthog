@@ -129,27 +129,35 @@ function look(dir) {
 // ---- a command that goes on without us ----
 // As a service of the Box, since a command of Cubicle ends when its connection or its service
 // breaks, which happened in the first hour. We only follow what it writes, and take that up
-// again where it stopped. Following also keeps the Box awake.
+// again where it stopped: the connection also breaks when a job is silent for minutes.
+// Following keeps the Box awake. Errors get a mark, since the CLI writes its own among them.
 const BEGIN = 'rm -f /var/tmp/box-*; systemd-run --quiet --unit=box-main --setenv=HOME=/root -p RuntimeMaxSec="$0" -p StandardOutput=append:/var/tmp/box-out -p StandardError=append:/var/tmp/box-err bash -c \'"$@"; echo $? > /var/tmp/box-end\' box "$@"'
 const FOLLOW = `pid=$(systemctl show box-main -p MainPID --value); ((pid)) || pid=99999999
-tail -c "+$(($0 + 1))" -f -s 0.5 --pid=$pid /var/tmp/box-out & tail -c "+$(($1 + 1))" -f -s 0.5 --pid=$pid /var/tmp/box-err >&2 & wait
+tail -c "+$(($0 + 1))" -f -s 0.5 --pid=$pid /var/tmp/box-out & tail -c "+$(($1 + 1))" -f -s 0.5 --pid=$pid /var/tmp/box-err | sed -u 's/^/E|/' >&2 & wait
 ! systemctl is-active -q box-main`
 async function command(job, words) {
   await sure(root(job.id, 'bash', '-c', BEGIN, String(job.most), ...words), 'the start of the command')
-  let out = 0, err = 0, idle = 0
+  let out = 0, err = 0, idle = 0 // bytes shown, and tries in a row that ended at once
   while (idle < 10) {
-    const before = out + err, left = Math.ceil(job.most - (Date.now() - job.since) / 1000 + 120)
+    const begun = Date.now(), left = Math.ceil(job.most - (Date.now() - job.since) / 1000 + 120)
     if (left <= 0) break
     const code = await new Promise((ok) => {
       const p = spawn(process.execPath, [CUB, 'cli', 'exec', job.id, '--timeout', String(left), '--', 'sudo', 'bash', '-c', FOLLOW, String(out), String(err)], { stdio: ['ignore', 'pipe', 'pipe'] })
       p.stdout.on('data', (d) => { out += d.length; process.stdout.write(d) })
-      // What the CLI itself says is not from the Box, and must not be counted.
-      p.stderr.on('data', (d) => { if (!d.toString().startsWith('cubicle: ')) err += d.length; process.stderr.write(d) })
+      let rest = Buffer.alloc(0)
+      p.stderr.on('data', (d) => {
+        rest = Buffer.concat([rest, d])
+        for (let i; (i = rest.indexOf(10)) >= 0; rest = rest.subarray(i + 1)) {
+          if (rest.subarray(0, 2).toString() !== 'E|') continue
+          err += i - 1
+          process.stderr.write(rest.subarray(2, i + 1))
+        }
+      })
       p.on('close', ok)
     })
     if (code === 0) break
-    idle = out + err > before ? 0 : idle + 1
-    await sleep(3 + idle * 3)
+    idle = Date.now() - begun > 20_000 ? 0 : idle + 1
+    await sleep(1 + idle * 3)
   }
   const end = (await cub(root(job.id, 'cat', '/var/tmp/box-end'))).out.trim()
   if (!/^\d+$/.test(end)) fail('the command did not get to its end: the Box failed or was too slow')
