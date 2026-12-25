@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Runs as root on a new Box (image debian-cloud, which has Docker), called by `box-run --prepare`:
+# makes it look like the distribution `rewrite` and fills the caches, for the snapshot that all
+# jobs start from. It must hold no secret and no real data: it only gets the repository.
+# Again after a change of Cargo.lock, of web/pnpm-lock.yaml, of an image or of a version.
+set -euo pipefail
+[[ $(id -u) == 0 && $(uname -r) != *[Mm]icrosoft* && -d /home/cubicle/src ]] || { echo "box-setup: only box-run calls this, on a Box" >&2; exit 2; }
+src=/home/cubicle/src
+export DEBIAN_FRONTEND=noninteractive
+step() { echo "== $(date +%T) $*, $(df -h --output=avail / | tail -n 1 | tr -d ' ') free"; }
+# Downloads break off at times.
+again() { local i; for i in 1 2 3 4; do if "$@"; then return; fi; sleep $((i * 5)); done; return 1; }
+as_dev() { sudo -H -u dev env -i -C /home/dev HOME=/home/dev USER=dev LANG=C.UTF-8 PATH=/home/dev/.cargo/bin:/usr/local/bin:/usr/bin:/bin "$@"; }
+
+step "packages and tools"
+# Its automatic upgrades hold the lock of apt, and would disturb the times of a job.
+systemctl disable -q --now unattended-upgrades apt-daily.timer apt-daily-upgrade.timer
+echo 'DPkg::Lock::Timeout "180";' > /etc/apt/apt.conf.d/99-wait
+again apt-get update -qq
+again apt-get install -y -qq libatomic1 procps e2fsprogs bc rsync xz-utils faketime unzip zstd shellcheck python3-venv > /dev/null
+install -d /opt/rewrite
+rsync -r --chmod=D755,F755 "$src/tools/dev/" /opt/rewrite/tools/
+id dev > /dev/null 2>&1 || useradd -m -s /bin/bash dev
+usermod -aG docker,jevbox-users dev   # the socket of Docker belongs to the second
+again env BOAT_VM=1 /opt/rewrite/tools/boat-setup
+systemctl enable -q rewrite-sccache
+
+step "Playwright, uv"
+eval "$(grep -E '^(PLAYWRIGHT|UV|UV_SHA)=' "$src/tools/dev/provision.sh")"
+again npm install -g --silent "playwright@$PLAYWRIGHT"
+again playwright install-deps chromium > /dev/null
+again as_dev playwright install chromium > /dev/null
+again curl -fsSL -o /tmp/uv.tgz "https://github.com/astral-sh/uv/releases/download/$UV/uv-x86_64-unknown-linux-gnu.tar.gz"
+echo "$UV_SHA  /tmp/uv.tgz" | sha256sum -c --quiet
+tar -xzf /tmp/uv.tgz -C /usr/local/bin --strip-components=1
+
+step "images"
+# With their digests, from the files that use them. Not those of a whole PostHog in tests/reference.
+grep -rhoE '[a-z0-9./-]+(:[A-Za-z0-9_.-]+)?@sha256:[0-9a-f]{64}' "$src"/{crates,deploy,tools} "$src/Dockerfile" | sort -u |
+  while read -r image; do again docker pull -q "$image" < /dev/null; done
+
+step "caches"
+rm -rf /var/tmp/box
+bash "$src/tools/dev/box-job" warm:29900 7000 bash tools/dev/box-warm
+
+step "clean"
+# The source is of no use to a job, which gets its own. The packages of the web app stay.
+find /home/dev/lanes/vm/src -mindepth 1 -maxdepth 1 ! -name web -exec rm -rf {} +
+find /home/dev/lanes/vm/src/web -mindepth 1 -maxdepth 1 ! -name node_modules -exec rm -rf {} +
+rm -rf /home/cubicle/src /var/tmp/box /tmp/uv.tgz /home/dev/lanes/warm
+as_dev dev lane-db warm:29900 drop
+apt-get clean
+systemctl stop rewrite-sccache
+sync
+fstrim / || true
+step "ready"

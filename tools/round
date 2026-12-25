@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds once, from one commit, what all suites of a final round use. In Git Bash on the PC:
-#   tools/round build <commit> [job...]   each job on a VM of its own, all at the same time:
+#   tools/round build <commit> [job...]   each job on a Box of its own (tools/dev/box-run), 6 at the same time:
 #       amd64, arm64   the release images with PLACES=yes, tested, and `analytics` out of the first
 #       programs       loadgen, loadcheck, standin, and the test programs whole_move and rehearsal
 #       speed          insight_speed, web_speed and speed, see tools/test/insight-speed
@@ -9,7 +9,7 @@
 #                      the checks of the code. They run where they were built: sending them would
 #                      take longer than building them
 #     The files are then in /home/dev/round/<commit> of the distribution, with SHA256SUMS.
-#   tools/round take <commit> <file>...   checks files and copies them to round.tmp here. boat-run
+#   tools/round take <commit> <file>...   checks files and copies them to round.tmp here. box-run
 #                                         sends them along. Never commit that folder.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -117,6 +117,8 @@ on_vm() { # job commit
   echo 'END FILES'
 }
 
+on_box() { sed -n '/^server_tests() {/,/^}/p; /^steal() {/p; /^on_vm() {/,/^}/p'; }
+
 # If only this fails, the files are still in the output: tools/round unpack <job> <commit> <logs>/<job>.out
 unpack() { # job commit output
   # shellcheck disable=SC2016
@@ -127,15 +129,17 @@ unpack() { # job commit output
 
 one() { # job commit source
   local job=$1 commit=$2 source=$3 code=0
-  MSYS_NO_PATHCONV=1 wsl -d rewrite -e dev boat-run --size "$(size "$job")" "$(lane "$job"):$(port "$job")" "$source" -- bash tools/round on-vm "$job" "$commit" > "$logs/$job.out" 2> "$logs/$job.err" || code=$?
+  tools/dev/box-run --size "$(size "$job")" --save "$logs/$job" "$(lane "$job"):$(port "$job")" "$source" -- bash tools/round on-vm "$job" "$commit" > /dev/null 2> "$logs/$job.box" || code=$?
   # All of it, or nothing.
   if ((code == 0)) && [[ $job != tests* ]]; then
     unpack "$job" "$commit" "$logs/$job.out" || code=$?
   fi
+  touch "$logs/$job.out"   # not there if the Box failed
   grep -avE '^([A-Za-z0-9+/=]{100,}|BEGIN FILES|END FILES)$' "$logs/$job.out" > "$logs/$job.log" || true
-  cat "$logs/$job.err" >> "$logs/$job.log"
+  # What the job wrote as errors, and what box-run says.
+  cat "$logs/$job.box" >> "$logs/$job.log"
   if ((code)); then echo "FAILED: $job, exit $code"; else echo "ok: $job"; fi
-  if [[ $job == tests* ]]; then grep -avE '^ +PASS ' "$logs/$job.log" | grep -aE "^ +(Summary|FAIL|TIMEOUT|SIG)|^ALONE|error|other guests" | sort -u | tail -n 40; else tail -n 25 "$logs/$job.log"; fi
+  if [[ $job == tests* ]]; then grep -avE '^ +PASS ' "$logs/$job.log" | grep -aE "^ +(Summary|FAIL|TIMEOUT|SIG)|^ALONE|error|other guests|box-(run|job):" | sort -u | tail -n 40; else tail -n 25 "$logs/$job.log"; fi
   return "$code"
 }
 
@@ -152,9 +156,10 @@ case $command in
     logs=$(mktemp -d) pids=() failed=0
     git worktree add -q --detach "$logs/source" "$commit"
     trap 'git worktree remove --force "$logs/source"' EXIT
-    # Of the commit too, so that nothing else gets into it.
-    cmp -s tools/round "$logs/source/tools/round" || { echo "tools/round is another one in $commit" >&2; exit 1; }
-    # A second apart, so that they stand in line for the VMs in this order.
+    # What runs on the Boxes is that of the commit. It must be the same as here, or the jobs of this
+    # list are others there.
+    cmp -s <(on_box < tools/round) <(on_box < "$logs/source/tools/round") || { echo "the jobs in tools/round are others in $commit" >&2; exit 1; }
+    # A second apart, so that they stand in line for the Boxes in this order.
     for job in "${jobs[@]}"; do one "$job" "$commit" "$(cygpath -m "$logs/source")" & pids+=($!); sleep 1; done
     for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
     echo "logs: $logs"

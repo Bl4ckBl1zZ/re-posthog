@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# The part of box-setup that builds, as `dev` in the source: compiles what jobs would compile
+# again each time. Our own crates come from sccache as long as they do not change; their built
+# files are deleted, since cargo builds them anew for any other commit and they take 10 GB.
+set -euo pipefail
+clean() {
+  local crates
+  mapfile -t crates < <(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].name | "-p", .')
+  cargo clean --quiet "${crates[@]}"
+  cargo clean --quiet --release "${crates[@]}"
+}
+part() { echo "== $(date +%T) $*, $(df -h --output=avail / | tail -n 1 | tr -d ' ') free"; }
+
+part "images of the release, without our own code"
+# The same steps as tools/release, up to our crates, so that the builder finds them done. BUILD_JOBS
+# of tools/round is part of the step. The builder itself goes, since its memory is that of this Box.
+builder=analytics-release
+printf '[registry."docker.io"]\n  mirrors = ["mirror.gcr.io"]\n' > /tmp/buildkitd.toml
+docker buildx create --name "$builder" --driver docker-container --buildkitd-config /tmp/buildkitd.toml > /dev/null
+sed '/^COPY migrations migrations/,$d' Dockerfile > /tmp/Dockerfile.warm
+cp .dockerignore /tmp/Dockerfile.warm.dockerignore
+for arch in arm64 amd64; do
+  for target in build web places; do
+    for try in 1 2 3; do
+      if SOURCE_DATE_EPOCH=315532800 docker buildx build --builder "$builder" --platform "linux/$arch" --progress quiet --provenance=false \
+        --build-arg CARGO_BUILD_JOBS=8 --build-arg PLACES=yes --target "$target" -f /tmp/Dockerfile.warm .; then break; fi
+      ((try < 3))
+    done
+  done
+done
+docker buildx rm --keep-state "$builder"
+
+part "packages"
+pnpm --dir web install --frozen-lockfile --silent
+cargo fetch --locked --quiet
+
+# Each set of crates has other features of the dependencies.
+part "tests"
+cargo nextest run --locked --no-run --cargo-quiet -p app-api -p app-query -p app-jobs -p app-destinations
+cargo nextest run --locked --no-run --cargo-quiet -p app-migrate -p app-ingest
+cargo nextest run --locked --no-run --cargo-quiet -p app-migrate -p app-flags -p app-errors -p app-surveys
+clean
+part "all tests"
+cargo nextest run --locked --no-run --cargo-quiet --workspace --exclude app-api --exclude app-query --exclude app-jobs --exclude app-destinations \
+  --exclude app-migrate --exclude app-ingest --exclude app-flags --exclude app-errors --exclude app-surveys
+clean
+part "clippy"
+cargo clippy -q --workspace --all-targets --locked
+clean
+part "programs"
+cargo build --quiet --release --locked -p app-tests --bins
+clean
+sccache --show-stats | grep -E 'hits|misses|Cache size' || true
+du -sh "$CARGO_TARGET_DIR" ~/.cache/sccache ~/.cargo web/node_modules
