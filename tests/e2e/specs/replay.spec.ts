@@ -116,7 +116,7 @@ test("a visit is recorded, played, found, shared and deleted @slow", async ({ pa
   await test.step("play", async () => {
     // It plays by itself.
     await page.goto(`${replay}/${session}`);
-    await expect(recorded.getByRole("heading", { name: "First tab" })).toBeVisible();
+    await expect(recorded.getByRole("heading", { name: "First tab" })).toBeVisible({ timeout: 15_000 });
     // It is there for a second only, so every frame is looked at.
     const seen = page.waitForFunction(
       () => document.querySelector<HTMLIFrameElement>('iframe[title="Recorded page"]')?.contentDocument?.querySelector("h1")?.textContent === "Second tab",

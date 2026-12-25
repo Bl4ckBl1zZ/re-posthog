@@ -259,6 +259,8 @@ test("name, password and sessions of the account", async ({ page, data, expected
 });
 
 test("another organisation is apart from the first", async ({ page, data, playwright, browser, baseURL, watch, shot }) => {
+  // Many pages after each other, and two waits for events.
+  test.setTimeout(90_000);
   const { userId, teams } = data.accounts;
   await data.capture([{ event: "of the first", distinct_id: "ann" }]);
   await page.goto(`/project/${data.team.id}/activity/explore`);
@@ -473,7 +475,7 @@ test("a person with everything that is linked", async ({ page, data, shot }) => 
 test("the activity log is saved as an Excel file, with the filters of the page", async ({ page, data }) => {
   const headers = { authorization: `Bearer ${data.accounts.apiKey}` };
   for (const key of ["new-checkout", "old-banner"]) {
-    const made = await page.request.post(`/api/projects/${data.team.id}/feature_flags/`, { headers, data: { key, name: "Café & <bar>, \"quoted\"", filters: { groups: [] } } });
+    const made = await page.request.post(`/api/projects/${data.team.id}/feature_flags/`, { headers, data: { key, name: "Café & <bar>, \"quoted\"", filters: { groups: [{ properties: [], rollout_percentage: 100 }] } } });
     expect(made.status(), await made.text()).toBe(201);
   }
   await page.goto(`/project/${data.team.id}/settings/activity?scope=FeatureFlag`);

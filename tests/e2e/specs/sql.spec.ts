@@ -130,7 +130,7 @@ test("events are found, filtered, sorted and shown", async ({ page, data, shot }
   // The properties of persons are stored a moment after the events.
   await expect(async () => {
     await page.reload();
-    await expect(page.getByRole("cell", { name: /Shopper \d+/ }).first()).toBeVisible({ timeout: 1000 });
+    await expect(page.getByRole("cell", { name: /Shopper \d+/ }).first()).toBeVisible({ timeout: 4000 });
   }).toPass();
   await shot("events");
   await page.getByRole("combobox", { name: "Event or action" }).click();

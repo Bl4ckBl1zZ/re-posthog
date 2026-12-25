@@ -335,8 +335,10 @@ test("the home page and the search", async ({ page, data, shot }) => {
   await expect(page.getByRole("cell", { name: "Firefox" })).toBeVisible();
   await shot("home");
   await page.keyboard.press("Control+K");
-  await page.getByRole("combobox", { name: /Search/ }).fill("visit");
-  await page.getByRole("option", { name: "Visitors" }).click();
+  // The home page has a box of its own behind it.
+  const search = page.getByRole("dialog", { name: "Search and commands" });
+  await search.getByRole("combobox", { name: /Search/ }).fill("visit");
+  await search.getByRole("option", { name: "Visitors" }).click();
   await expect(heading(page, "Visitors")).toBeVisible();
   expect(failed).toEqual([]);
 });
