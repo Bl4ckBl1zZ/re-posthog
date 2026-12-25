@@ -16,7 +16,8 @@
 source "$(dirname "$(readlink -f "$0")")/lib.sh"
 here=$(dirname "$(readlink -f "$0")")
 
-BOAT=/mnt/c/Users/user/.ascii/bin/boat.exe
+WINHOME=${WINHOME:-$(wslpath "$(cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')")} # Windows home, as WSL sees it
+BOAT=$WINHOME/.ascii/bin/boat.exe
 WINTAR=/mnt/c/Windows/System32/tar.exe
 GIT="/mnt/c/Program Files/Git/cmd/git.exe"
 # The user allowed any size and number on 2026-12-23, if none runs idle, and 350 hours
@@ -52,7 +53,7 @@ JOB_LIMIT=$((TTL + 60))   # no VM lives longer than this after a job starts
 # only work if all share them. A test replaces the directory and `boat` together.
 DIR=/home/dev/state/boat
 # The log of the user's skill boat-dev, for all VMs of the account.
-TRACK=/mnt/c/Users/user/.boat-usage/log.jsonl
+TRACK=$WINHOME/.boat-usage/log.jsonl
 if [[ -n ${BOAT_RUN_TEST:-} ]]; then DIR=$BOAT_RUN_TEST BOAT=$BOAT_RUN_TEST/boat TRACK=${BOAT_RUN_TEST_TRACK:-} JOB_LIMIT=${BOAT_RUN_TEST_LIMIT:-$JOB_LIMIT} MIN_LEFT=1200 HOUR[large]=3600 MAX_VMS=3 MOST=3 OWN=${BOAT_RUN_TEST_OWN:-0} MAX_HOURS=40 RESERVE=${BOAT_RUN_TEST_RESERVE:-0} WATCH_EVERY=${BOAT_RUN_TEST_WATCH:-} WATCH_ON=4 IDLE=${BOAT_RUN_TEST_IDLE:-keep} SIZE=${BOAT_RUN_TEST_SIZE:-$SIZE} start=${BOAT_RUN_TEST_CREATE:-} closed=""; fi
 # "<id> <seconds>", or "<id> -" while its use still grows, or while a VM is being
 # created "pending-<time>-<random> <seconds>". The VM's name has the same time and

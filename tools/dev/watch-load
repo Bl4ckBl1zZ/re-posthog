@@ -11,7 +11,8 @@ MAX_SWAP_MBS=20                        # swap traffic, three samples in a row
 MAX_WAIT=900                           # slot waiter age in seconds
 MIN_C_FREE_GB=${WATCH_MIN_C_GB:-150}
 WARN_DISK_GB=${WATCH_WARN_DISK_GB:-400}
-WSL_DIR=/mnt/c/Users/user/rewrite/wsl # holds this distro's virtual disk
+WINHOME=${WINHOME:-$(wslpath "$(cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')")} # Windows home, as WSL sees it
+WSL_DIR=$WINHOME/rewrite/wsl # holds this distro's virtual disk
 LOG=$STATE/watch-load.log
 OOM_SEEN=$STATE/oom-last
 mkdir -p "$STATE"

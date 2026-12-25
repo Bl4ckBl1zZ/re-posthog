@@ -11,7 +11,8 @@ tmp=$(mktemp -d /home/dev/.test-XXXXXX)
 lane=zz-test-$run_id
 stack=zz-test-$run_id
 # Sync only accepts Windows paths, so its source lives there.
-win=/mnt/c/Users/user/rewrite/.devtools-selftest-$run_id
+WINHOME=${WINHOME:-$(wslpath "$(cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')")} # Windows home, as WSL sees it
+win=$WINHOME/rewrite/.devtools-selftest-$run_id
 cleanup() {
   local ids
   ids=$(docker ps -aq --filter "name=^${stack:?}-")

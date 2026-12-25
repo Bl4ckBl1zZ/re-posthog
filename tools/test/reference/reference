@@ -21,7 +21,8 @@ export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 
 here=$(dirname "$(readlink -f "$0")")
 repo=$(readlink -f "$here/../../..")
-SOURCE=${POSTHOG_SOURCE:-/mnt/c/Users/user/rewrite/ref/posthog}
+WINHOME=${WINHOME:-$(wslpath "$(cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')")} # Windows home, as WSL sees it
+SOURCE=${POSTHOG_SOURCE:-$WINHOME/rewrite/ref/posthog}
 EXPORT=2   # raise it when the export below changes
 COMMIT=91bf421c3992a75773e7b2a5194978f76b57fa22
 HOME_DIR=/home/dev/reference
