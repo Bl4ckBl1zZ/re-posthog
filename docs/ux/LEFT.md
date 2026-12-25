@@ -2,7 +2,7 @@
 
 Of the 516 flows of [README.md](README.md) that differed from PostHog, 474 are done. Each of the 42 others has one line here, with the number of the file of its area.
 **Owner**: it needs a whole product or a decision first. **Limit**: a reason in the server or outside of the app. **Choice**: other than PostHog on purpose.
-Nothing small is left. Checked against the code on 2026-12-24; what v0.2.2 added was compiled and tested in its round.
+Nothing small is left. Checked against the code on 2026-12-24; what v0.2.2 added was compiled and tested in its round, except the last steps of the browser test of recordings (find, share, delete).
 
 ## 1-shell
 

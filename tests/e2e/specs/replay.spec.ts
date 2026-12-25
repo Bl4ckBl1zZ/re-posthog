@@ -166,7 +166,8 @@ test("a visit is recorded, played, found, shared and deleted @slow", async ({ pa
     const rows = page.getByRole("region", { name: "Recordings: rows" }).getByRole("listitem");
     await page.goto(`${replay}?console=basket+is+broken&min=0`);
     await expect(rows).toHaveCount(1);
-    await rows.getByRole("button").last().click();
+    // The name opens it. The icons behind it, which come a moment later, set a filter.
+    await rows.getByRole("button").first().click();
     await expect(page).toHaveURL(new RegExp(`sessionRecordingId=${session}`));
     await page.goto(`${replay}?console=nothing+like+this&min=0`);
     await expect(page.getByText("No recording fits")).toBeVisible();

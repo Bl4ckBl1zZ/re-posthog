@@ -132,7 +132,7 @@ test("recordings of phones are stored, found and played @slow", async ({ page, d
     await expect(rows).toHaveCount(2);
     const opened = new Set<string | null>();
     for (const row of await rows.all()) {
-      await row.getByRole("button").last().click();
+      await row.getByRole("button").first().click();
       await expect(row).toHaveAttribute("aria-current", "true");
       await expect(page).toHaveURL(/sessionRecordingId=/);
       opened.add(new URL(page.url()).searchParams.get("sessionRecordingId"));
