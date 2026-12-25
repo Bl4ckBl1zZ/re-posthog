@@ -112,6 +112,8 @@ pub(crate) struct Plan {
     /// With the id, the start and the end after the columns, if any of them comes later.
     pub query: Query,
     pub limit: u32,
+    /// Rows before the page. A part of the range is asked for them too, to know how many it has.
+    pub skip: u32,
     /// As written in `select`.
     pub columns: Vec<String>,
     /// Places in the row, and what belongs there.
@@ -289,15 +291,14 @@ impl SessionsQuery {
         Ok(parts)
     }
 
-    /// Whether a look at the next part can bring a whole page, after one that brought only so many
-    /// rows of it. With a filter that few sessions meet, it would only take time.
-    pub(crate) fn is_worth_more(&self, rows: usize) -> bool {
-        let offset = self.offset.unwrap_or(0) as usize;
-        let wanted = offset + self.limit() as usize;
-        // Without a row, as many as are left out can have been found, and no more. The next part
-        // has ten times as many sessions, and they can have twice as many of these.
-        let most = (offset + rows) * (LOOKS[1] / LOOKS[0]) as usize * 2;
-        most > wanted
+    /// Whether a look at the next part can bring a whole page, after one that has only so many of
+    /// the sessions. With a filter that few of them meet, or for a page far behind, it would only
+    /// take time.
+    pub(crate) fn is_worth_more(&self, found: usize) -> bool {
+        let wanted = self.offset.unwrap_or(0) as usize + self.limit() as usize;
+        let [first, second] = LOOKS.map(|look| look as usize);
+        // It can have twice as many of them as the first one lets expect.
+        wanted < second && found * (second / first) * 2 > wanted
     }
 
     fn limit(&self) -> u32 {
@@ -509,11 +510,18 @@ impl SessionsQuery {
             let order = if descending { Order::Desc } else { Order::Asc };
             query = query.order_by(expr, order);
         }
+        let skip = match newest {
+            Some(_) => std::mem::take(&mut offset),
+            None => 0,
+        };
         // One more, to know if there are more.
-        let query = query.limit(limit + 1).offset(offset);
+        let query = query
+            .limit(skip.saturating_add(limit).saturating_add(1))
+            .offset(offset);
         Ok(Plan {
             query: query.build(),
             limit,
+            skip,
             columns: self.select.clone(),
             later,
             sorted_by,
