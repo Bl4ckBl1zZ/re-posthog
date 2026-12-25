@@ -636,12 +636,14 @@ async fn only_the_log_of_the_database_is_used() {
     // Events are taken before Postgres is asked about the log. A server that is stopped in between
     // tells it nothing, and one that is stopped later tells it all.
     let known = async |data: &str| {
+        // After a checksum.
         let id = std::fs::read_to_string(dir(data).join("id")).unwrap();
+        let id = id.split_whitespace().last().unwrap();
         until("the database knows the log", async || {
             let row = sqlx::query_scalar::<_, String>("SELECT id FROM disk_log WHERE name = $1");
             // The table is not there before the first migration.
             let known = row.bind(&name).fetch_optional(&own.pool).await.ok()??;
-            (known == id.trim()).then_some(())
+            (known == id).then_some(())
         })
         .await;
     };

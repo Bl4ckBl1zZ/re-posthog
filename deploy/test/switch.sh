@@ -109,29 +109,33 @@ clickhouse_restarts_after_a_restore() {
 
 # As restores until v0.2.2 have left it. The next one must not write into two databases at once.
 a_view_from_an_older_restore() {
-  local made
-  made=$(ch -q "SELECT replaceAll(create_table_query, 'analytics.', 'analytics_new.') FROM system.tables WHERE database = 'analytics' AND name = 'sessions_from_events' FORMAT TSVRaw")
-  ch -q 'CREATE DATABASE analytics_new'
-  ch -q 'CREATE TABLE analytics_new.events AS analytics.events'
-  ch -q 'CREATE TABLE analytics_new.sessions AS analytics.sessions'
-  ch -q 'DROP VIEW sessions_from_events SYNC'
-  ch -q "${made/analytics_new./analytics.}"
-  ch -q 'DROP DATABASE analytics_new SYNC'
-  quietly analytics restore "$FIRST" --yes
-  intact
-  quietly analytics restore --finish
+  local made state
+  for state in whole damaged; do
+    made=$(ch -q "SELECT replaceAll(create_table_query, 'analytics.', 'analytics_new.') FROM system.tables WHERE database = 'analytics' AND name = 'sessions_from_events' FORMAT TSVRaw")
+    ch -q 'CREATE DATABASE analytics_new'
+    ch -q 'CREATE TABLE analytics_new.events AS analytics.events'
+    ch -q 'CREATE TABLE analytics_new.sessions AS analytics.sessions'
+    ch -q 'DROP VIEW sessions_from_events SYNC'
+    ch -q "${made/analytics_new./analytics.}"
+    ch -q 'DROP DATABASE analytics_new SYNC'
+    if [[ $state == damaged ]]; then ch -q 'DROP TABLE events SYNC'; fi
+    quietly analytics restore "$FIRST" --yes
+    intact
+    quietly analytics restore --finish
+  done
 }
 
 # The app has gone on from the restored log, so nothing may be moved back again.
 killed_after_the_switch() {
   quietly analytics backup
-  local id
+  local id _
   id=$(last_backup)
   load_for 1 "$WORK/after"
   # shellcheck disable=SC2016
   wrap_docker 'case "$*" in *"up -d"*) echo "planted failure" >&2; exit 1;; esac'
   if with_wrapped restore "$id" --keep-log --yes > "$WORK/out" 2>&1; then fail 'went on after a failure'; fi
   docker start "$(service app)" > /dev/null
+  for _ in {1..60}; do if state committed > /dev/null 2>&1; then break; fi; sleep 1; done
   drained
   quietly analytics restore --continue
   intact

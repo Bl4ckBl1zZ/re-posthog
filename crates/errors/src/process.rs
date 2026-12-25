@@ -59,8 +59,9 @@ const MAX_STORED: usize = 8 << 20;
 const TIME: Duration = Duration::from_millis(500);
 /// The same for all events of one call.
 const ALL_TIME: Duration = Duration::from_secs(10);
-/// After this time an event is stored as it came, whatever still works on it.
-const MOST_TIME: Duration = Duration::from_millis(1500);
+/// After this time an event is stored as it came, whatever still works on it. What takes a
+/// release 0.11 s takes 1 to 1.5 s without optimisation, so there it is more.
+const MOST_TIME: Duration = Duration::from_millis(if cfg!(debug_assertions) { 3000 } else { 1500 });
 /// The same by the clock, for one that waits for something.
 const MOST_WAIT: Duration = Duration::from_secs(10);
 /// How often to look at how long an event takes.

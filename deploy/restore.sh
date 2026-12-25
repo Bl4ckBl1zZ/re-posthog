@@ -106,7 +106,7 @@ prepare() {
   # Of a restore or backup that was killed.
   drop_prepared
   # A view of the current data that names analytics_new would write into the one made below.
-  right_views analytics
+  right_views analytics keep
   check_space "$1"
   # shellcheck disable=SC2034  # used by on_exit
   PREPARING=1
@@ -209,8 +209,11 @@ clickhouse_exists() {
 # Nobody knows since when such a view missed events, also before the backup was made. So the app
 # makes all sessions again when it finds `sessions_ready` empty, and queries read the events
 # until then.
-right_views() { # database
-  local of name names made other="arrayExists(name -> name != '$1', extractAll(create_table_query, '\\\\b(analytics(?:_[a-z0-9_]+)?)\\\\.'))"
+#
+# Data that is replaced can be damaged, which is what a restore is for, and then its view cannot be
+# made: `keep` leaves the old one, `drop` removes it.
+right_views() { # database [keep|drop]
+  local of name names made problem other="arrayExists(name -> name != '$1', extractAll(create_table_query, '\\\\b(analytics(?:_[a-z0-9_]+)?)\\\\.'))"
   names=$(ch "SELECT name FROM system.tables WHERE database = '$1' AND engine = 'MaterializedView' AND endsWith(name, '_right')")
   for name in $names; do
     of=$(ch "EXISTS TABLE $1.${name%_right}")
@@ -222,7 +225,12 @@ right_views() { # database
       FROM system.tables WHERE database = '$1' AND name = '$name' FORMAT TSVRaw")
     [[ $made == "CREATE MATERIALIZED VIEW $1.${name}_right "* ]] || die "cannot make the view $1.$name anew: $made"
     ch "TRUNCATE TABLE IF EXISTS $1.sessions_ready"
-    ch "$made"
+    if ! problem=$(ch "$made" 2>&1); then
+      if [[ -z ${2:-} ]]; then die "cannot make the view $1.$name anew: ${problem:0:2000}"; fi
+      warn "the data to replace is damaged, its view $1.$name cannot be made anew: ${problem:0:300}"
+      if [[ $2 == drop ]]; then ch "DROP VIEW $1.$name SYNC"; fi
+      continue
+    fi
     ch "DROP VIEW $1.$name SYNC"
     ch "RENAME TABLE $1.${name}_right TO $1.$name"
     # The app may run, and have filled the table before the new view was there.
@@ -274,7 +282,7 @@ switch_over() {
   # data, whose view names `analytics`: after a restart of ClickHouse it would add the events of
   # the restored data to its own tables, or stop their inserts.
   right_views analytics
-  if clickhouse_exists "$old"; then right_views "$old"; fi
+  if clickhouse_exists "$old"; then right_views "$old" drop; fi
   helper switch-files "$stamp" "$keep_log" "$(pending owner)" <<'END'
 cd /data
 exchange() {

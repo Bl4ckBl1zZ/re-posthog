@@ -908,7 +908,7 @@ async fn long_names_for_many_frames() {
     // However it gets long.
     for (item, text) in many.iter().zip(&texts) {
         assert!(text.len() <= (64 << 10) + 20 * item.properties.len());
-        // It failed twice on one slow machine, and nobody knows why. So it says what it can.
+        // It failed on slow machines, where the time for an event was over: see `MOST_TIME`.
         let properties: Value = serde_json::from_str(text).unwrap();
         assert!(
             properties["$exception_issue_id"].is_string(),
