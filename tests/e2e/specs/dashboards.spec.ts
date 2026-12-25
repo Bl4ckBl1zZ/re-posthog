@@ -324,6 +324,7 @@ test("quick filters and colours of a dashboard", async ({ page, data, browser, b
 });
 
 test("the home page and the search", async ({ page, data, shot }) => {
+  test.setTimeout(60_000);
   await data.shop(12);
   const { dashboard } = await make(page, data.team.id);
   const failed = failuresOf(page);

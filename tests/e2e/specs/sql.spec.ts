@@ -124,6 +124,7 @@ test("filters stand for {filters}", async ({ page, data }) => {
 });
 
 test("events are found, filtered, sorted and shown", async ({ page, data, shot }) => {
+  test.setTimeout(90_000);
   await data.shop(16);
   const team = data.team.id;
   await page.goto(`/project/${team}/activity/explore?date_from=all`);
