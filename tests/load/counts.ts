@@ -351,7 +351,7 @@ try {
     ];
     let victim = 100;
     for (const [name, crash] of cases) {
-      if (values.only && !name.includes(values.only)) continue;
+      if (values.only && !new RegExp(values.only).test(name)) continue;
       const load = new Load(team.token, old);
       load.start();
       await stop();

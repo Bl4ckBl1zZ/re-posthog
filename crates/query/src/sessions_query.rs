@@ -653,10 +653,28 @@ mod tests {
     }
 
     #[test]
+    fn a_second_look_has_to_be_worth_it() {
+        let page = |offset: u32, limit: u32| -> SessionsQuery {
+            let query = json!({"select": ["session_id"], "offset": offset, "limit": limit});
+            serde_json::from_value(query).unwrap()
+        };
+        // Of 2,000 sessions so many had the event: 20,000 can have twenty times as many.
+        assert!(!page(0, 100).is_worth_more(0));
+        assert!(!page(0, 100).is_worth_more(5));
+        assert!(page(0, 100).is_worth_more(6));
+        assert!(!page(5_000, 100).is_worth_more(160));
+        assert!(page(5_000, 100).is_worth_more(600));
+        // It has not as many sessions as are asked for.
+        assert!(!page(20_000, 100).is_worth_more(2_000));
+        assert!(!page(u32::MAX, 100).is_worth_more(2_000));
+    }
+
+    #[test]
     fn what_comes_later_finds_its_row() {
         let plan = Plan {
             query: select([null()]).build(),
             limit: 10,
+            skip: 0,
             columns: vec!["$pageview_count".into(), "session_id".into()],
             later: vec![(0, "$pageview_count")],
             sorted_by: None,
@@ -673,6 +691,7 @@ mod tests {
         let plan = |descending| Plan {
             query: select([null()]).build(),
             limit: 10,
+            skip: 0,
             columns: vec!["session_id".into()],
             later: vec![(4, "$pageview_count")],
             sorted_by: Some((4, descending)),
