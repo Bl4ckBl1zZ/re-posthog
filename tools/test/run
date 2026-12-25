@@ -62,7 +62,7 @@ only_generator() {
   cargo build --quiet --release -p app-tests --bin loadgen --bin loadcheck
 }
 packages() { pnpm --dir "$1" install --frozen-lockfile --silent; }
-# The PC has these two, a new VM of boat-run does not.
+# The PC and the snapshot of box-run have these two, a new machine does not.
 chromium() {
   local program
   "$1/node_modules/.bin/$2" install --only-shell chromium >/dev/null

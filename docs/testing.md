@@ -9,6 +9,25 @@ Other than there, the app is the binary of this lane, and nothing starts again b
 
 The command builds what it needs and exits with 0 if all is well. It works in Git Bash and in PowerShell.
 
+**On a VM of Cubicle**, for all that is heavy ([how it works](dev-machine.md#virtual-machines-on-cubicle)), in Git Bash:
+
+    tools/dev/box-run --size large <lane>:<port> . -- bash tools/test/run <suite> [options]
+
+**The round** before a release builds one commit once, and runs each test of the crates once, each job on a Box of its own:
+
+    tools/round build <commit>                 # all jobs, 6 at a time
+    tools/round build <commit> tests3 arm64    # only these, as after a failure
+
+Measured on 25 December 2026 with `54899c16`, each from the start of its machine to the end:
+
+| Job | Box | Cubicle | Cost | boat.dev, same commit |
+|---|---|---|---|---|
+| `web` | `small` | 48 s | $0.0002 | not run; 56 to 61 s the day before |
+| `tests1` | `default` | 16 min | $0.0064 | 19 min, 12 % of its CPU time went to others |
+| `arm64` | `large` | 15 min | $0.012 | 27 min, 3 % to others; 14 to 19 min for other commits |
+
+On Cubicle others took 0 % during the two long jobs. The other jobs of a round were not measured there yet.
+
 | Suite | Checks | When | Time | Needs |
 |---|---|---|---|---|
 | `sdk` | posthog-js 1.467.3 and 1.150.0 (npm and script tag), posthog-node 6 and 4, posthog-python 8 and 3 | Before merging capture, ingestion, persons, flags or replay | 0.5 min | 1 slot |
