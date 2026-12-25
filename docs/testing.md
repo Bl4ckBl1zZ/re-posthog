@@ -18,7 +18,15 @@ The command builds what it needs and exits with 0 if all is well. It works in Gi
     tools/round build <commit>                 # all jobs, 6 at a time
     tools/round build <commit> tests3 arm64    # only these, as after a failure
 
-ROUND_TIMES
+Measured on 25 December 2026 with `54899c16`, each from the start of its machine to the end:
+
+| Job | Box | Cubicle | Cost | boat.dev, same commit |
+|---|---|---|---|---|
+| `web` | `small` | 48 s | $0.0002 | not run; 56 to 61 s the day before |
+| `tests1` | `default` | 16 min | $0.0064 | 19 min, 12 % of its CPU time went to others |
+| `arm64` | `large` | 15 min | $0.012 | 27 min, 3 % to others; 14 to 19 min for other commits |
+
+On Cubicle others took 0 % during the two long jobs. The other jobs of a round were not measured there yet.
 
 | Suite | Checks | When | Time | Needs |
 |---|---|---|---|---|

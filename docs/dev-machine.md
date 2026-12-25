@@ -110,7 +110,7 @@ and is paused 5 minutes later, which is free; the next `box-run` deletes it.
   ended at once; 3, the Box or the connection failed, or the money is used up.
 - The output is shown while the job runs, without lines of packed files, and all of it is kept as
   `~/.cubicle-usage/re-posthog/logs/<time>-<lane>.out` and `.err`. `jobs.log` beside it has a line for each job: end,
-  lane, size, seconds, exit code, dollars, cores, memory, disk, the % of its CPU time that others took (steal), commit, Box.
+  lane, size, seconds, exit code, dollars, cores, memory, the least room on the disk, the % of its CPU time that others took (steal), commit, Box.
   The seconds are those of the Box, with its start and its deletion.
 - It sends what is in the worktree, as `dev run` does: what git tracks or does not ignore, without `.git`. The commit is in
   `jobs.log`, with `+changes` if the worktree had any. `tools/round` sends exactly the commit. Untracked files
@@ -126,14 +126,23 @@ Jobs start from the newest snapshot named `re-posthog-box-<time>`, saved without
 (Debian 12 with Docker), all that `boat-setup` installs, Playwright with Chromium, uv, the images that tests
 and the Dockerfile name, the shared databases, the packages of cargo and pnpm, the built dependencies for each set of crates
 in `tools/round`, our own crates in sccache, and the dependencies of both release images in the builder.
-It holds no secret and no data. SNAPSHOT_NUMBERS
+It holds no secret and no data. Making it takes 40 minutes and 2 cents.
 
 Make it anew after a change of `Cargo.lock` or a `Cargo.toml` (the version too, for the release images), of
 `web/pnpm-lock.yaml`, of an image or of a tool. An old one still works, it is only slower. The new one replaces the old one.
 `box-setup` prepares the Box, `box-warm` fills the caches, `box-job` runs each job.
 
 ### What does not work there
-SNAPSHOT_LIMITS
+- **A release image on `small` or `default`.** Their disk has 40 GB, so `box-job` deletes what the snapshot keeps for the
+  builder there, 8 GB: tests need the room. The server takes no events with less than 5 GB free, and then tests fail
+  with a 503. `box-job` says so when a job had less than 6 GB left. Much data needs `large` too.
+- **Commands of Cubicle for long jobs.** They end when its service restarts, and the connection breaks when a job is silent
+  for minutes. So jobs run as a service of the Box, and `box-run` follows them and connects again.
+- **Deleting a Box right after its snapshot** is refused for some minutes, while the snapshot is stored. `box-run` tries again.
+- **More room or CPUs for a Box that is there.** Each job says its size at the start.
+- **A second job on the same Box**, to build on what the first one built. Put both into one command.
+
+cgroup limits, networks of Docker, Docker within a container, loop disks and programs for arm64 under emulation work.
 
 ## Shared databases
 | | Address | Login | Image |
