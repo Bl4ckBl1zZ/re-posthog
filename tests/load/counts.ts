@@ -6,7 +6,7 @@
 //   node tests/load/counts.ts --to NEW_BINARY --crash [--events 3]
 //
 // `--crash` stops the server at bad moments of the migration and of the job instead, and deletes
-// and merges persons right afterwards. Nothing here merges a table by hand.
+// and merges persons right afterwards. Nothing here merges a table by hand: the job has to.
 import { randomBytes, randomUUID } from "node:crypto";
 import { copyFileSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
@@ -149,6 +149,7 @@ const share = async () => {
     FROM (SELECT count() AS n FROM sessions GROUP BY team_id, apart, day, session_key, distinct_id)`)).split("\t").map(Number);
   return `${rows} rows of ${sessions} sessions in ${parts} parts, ${((100 * double!) / sessions!).toFixed(1)} % have more than one`;
 };
+const double = async () => Number(await ask("SELECT countIf(n > 1) / count() FROM (SELECT count() AS n FROM sessions GROUP BY team_id, apart, day, session_key, distinct_id)"));
 const nudge = () => stack.sql("INSERT INTO jobs (kind) VALUES ('persons.keep_sessions');");
 const filled = async () => Number(await ask("SELECT countIf(has_counts) FROM sessions_ready").catch(() => "0")) > 0;
 
@@ -267,28 +268,22 @@ try {
     await until("all sessions have their counts", 2400, filled);
     say(`filled after ${seconds(at)} s; ClickHouse held ${worst()} MB at most; inserts into sessions: ${await queries(since, "INSERT INTO sessions %")}`);
     say(`inserts of events in this time: ${await queries(since, "INSERT INTO events %")}`);
+    say(`merges of the job: ${await queries(since, "OPTIMIZE TABLE sessions %")}`);
     say(`${load.report()}; ${await share()}`);
+    // Without its merges, all sessions would have two rows for good, and lists would take twice as long.
+    if ((await double()) > 0.05) problem("many sessions have more than one row");
     await listing;
     // The app asks again after some seconds.
     await sleep(5000);
     await measure("right after");
     say(await share());
-    for (const minutes of [2, 5]) {
-      await sleep(minutes * 60_000);
-      say(`${minutes} minutes later: ${await share()}; merges now: ${await ask("SELECT count() FROM system.merges WHERE table = 'sessions'")}`);
-    }
+    await sleep(60_000);
+    say(`a minute later: ${await share()}`);
     await measure("later");
     await load.stop();
     await complete("after the update", load);
     await compare("after the update");
     say(`ClickHouse held ${worst()} MB at most since then`);
-    // Only to know what merging would bring. Nothing in the product does this.
-    const merging = Date.now(), from = await now();
-    for (const partition of (await ask("SELECT DISTINCT partition_id FROM system.parts WHERE active AND database = 'analytics' AND table = 'sessions'")).split("\n")) {
-      await ask(`OPTIMIZE TABLE sessions PARTITION ID '${partition}' FINAL SETTINGS alter_sync = 2`).catch((error) => say(`merging ${partition}: ${String(error).slice(0, 300)}`));
-    }
-    say(`merged by hand in ${seconds(merging)} s, ClickHouse held ${worst()} MB at most: ${await queries(from, "OPTIMIZE %")}; ${await share()}`);
-    await measure("merged");
     say(`the sets take ${await ask("SELECT arrayStringConcat(groupArray(concat(column, ' ', formatReadableSize(size))), ', ') FROM (SELECT column, sum(column_data_compressed_bytes) AS size FROM system.parts_columns WHERE active AND table = 'sessions' AND column IN ('views', 'clicks', 'screens', 'urls', 'pages') GROUP BY column)")}`);
   }
 
@@ -329,6 +324,14 @@ try {
           await stop(); await begin();
         }
       }],
+      ["stopped while the job merges", async () => {
+        await begin(); await stack.ready("app", 300); await nudge();
+        const merging = "SELECT count() FROM system.processes WHERE query LIKE 'OPTIMIZE TABLE sessions %'";
+        while (Number(await ask(merging)) === 0) if (await filled()) { problem("it merged too fast to be stopped"); return; }
+        await stop();
+        if (await filled()) problem("it was done before it was stopped");
+        await begin();
+      }],
       ["stopped right before the end", async () => {
         await begin(); await stack.ready("app", 300);
         // It adds everything, and then cannot say so.
@@ -348,7 +351,7 @@ try {
     ];
     let victim = 100;
     for (const [name, crash] of cases) {
-      if (values.only && !name.includes(values.only)) continue;
+      if (values.only && !new RegExp(values.only).test(name)) continue;
       const load = new Load(team.token, old);
       load.start();
       await stop();

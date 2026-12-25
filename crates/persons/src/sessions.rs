@@ -356,8 +356,36 @@ async fn add_all(clickhouse: &ClickHouse, stop: &CancellationToken) -> Result<()
             done = make => { done?; }
         }
     }
+    merge(clickhouse, stop).await?;
     let ready = "INSERT INTO sessions_ready (ready_at, has_counts) VALUES (now64(6, 'UTC'), true)";
     clickhouse.statement(ready).execute().await?;
+    Ok(())
+}
+
+/// Makes one row of each session again, one month after the other. Without it, ClickHouse leaves
+/// the rows that were there and those that were added in parts of their own for good, since no
+/// new ones come to months that are over, and each list of sessions has to put them together.
+async fn merge(clickhouse: &ClickHouse, stop: &CancellationToken) -> Result<(), Retry> {
+    #[derive(Deserialize)]
+    struct Month {
+        id: String,
+    }
+    let months = clickhouse.statement(
+        "SELECT partition_id AS id FROM system.parts
+         WHERE active AND database = currentDatabase() AND table = 'sessions'
+         GROUP BY partition_id HAVING count() > 1 ORDER BY id DESC",
+    );
+    for Month { id } in months.rows::<Month>().await? {
+        // Without memory or disk for it, lists are slower, and have the same numbers.
+        let sql = format!("OPTIMIZE TABLE sessions PARTITION ID '{id}' FINAL");
+        let merged = clickhouse.statement(sql).timeout(TIMEOUT);
+        tokio::select! {
+            () = stop.cancelled() => return Err("stopped".into()),
+            merged = merged.execute() => if let Err(error) = merged {
+                tracing::warn!(month = id, %error, "the sessions of a month were not merged");
+            }
+        }
+    }
     Ok(())
 }
 

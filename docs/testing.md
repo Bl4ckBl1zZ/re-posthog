@@ -96,6 +96,12 @@ only a database is gone, the app must go on accepting events. Each of the three 
 starts the new one on the same databases. All answers for SDKs must be the same, pages may only have more fields, and the
 schemas must equal those of a clean start. The older binary comes out of the image of its release.
 
+**Counts of sessions** (`node tests/load/counts.ts --from OLD --to NEW [--events 12]`, on a VM, with the programs of the
+round) is the update to v0.2.2 on millions of events with 2 GB for ClickHouse: time and memory of migration 0015 and of the
+job after it, lists of sessions before, during and after, and events that come in the whole time. `--crash --to NEW` stops the
+server at bad moments of both instead, and deletes and merges persons right afterwards. At the end each session is compared
+with its events.
+
 **SDK** compares three views: the calls of the application, what a recording proxy saw, and what queries show. The proxy
 also answers 503 for a moment. Each client has a project of its own, so anything unexpected is noticed too.
 

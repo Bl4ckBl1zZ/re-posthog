@@ -180,8 +180,8 @@ try {
   console.log(`migrations: ${(await stack.sql("SELECT count(*) || ', the last is ' || max(version) FROM _sqlx_migrations WHERE success;")).trim()}`);
 
   /** What was there before has to be there still. New fields may come. The surveys of a flag
-   * were always empty before v0.2.0. */
-  const CHANGES = /(_at|last_used|last_seen|is_calculating|next_|seconds|age|version|clickhouse|timings|requestId|hogql|last_refresh|surveys)$/;
+   * were always empty before v0.2.0. The queries of this test count as uses of their events. */
+  const CHANGES = /(_at|last_used|last_seen|is_calculating|next_|seconds|age|version|clickhouse|timings|requestId|hogql|last_refresh|surveys|query_usage_30_day)$/;
   const compare = (place: string, old: unknown, now: unknown, exact: boolean): void => {
     if (typeof old !== "object" || old === null || typeof now !== "object" || now === null) {
       if (old !== now) problem(`${place}: was ${JSON.stringify(old)?.slice(0, 150)}, is ${JSON.stringify(now)?.slice(0, 150)}`);

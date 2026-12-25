@@ -1360,7 +1360,7 @@ impl Engine {
             let plan = node.plan(test_accounts, &own.rules(), stored, newest)?;
             let options = Options {
                 // The plan has its own, with one row more.
-                max_limit: u64::from(plan.limit) + 1,
+                max_limit: u64::from(plan.skip) + u64::from(plan.limit) + 1,
                 ..Options::default()
             };
             let compiled = compile(&plan.query, &own.environment, &options)?;
@@ -1384,15 +1384,17 @@ impl Engine {
             if !target.environment.has_sessions {
                 break;
             }
-            let (plan, answer) = self
+            let (plan, mut answer) = self
                 .sessions_of(&target, &node, Some(newest))
                 .await
                 .map_err(author)?;
-            if answer.rows.rows.len() > plan.limit as usize {
+            let rows = &mut answer.rows.rows;
+            if rows.len() > plan.skip as usize + plan.limit as usize {
+                rows.drain(..plan.skip as usize);
                 found = Some((plan, answer));
                 break;
             }
-            if !node.is_worth_more(answer.rows.rows.len()) {
+            if !node.is_worth_more(rows.len()) {
                 break;
             }
         }

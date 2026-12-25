@@ -778,6 +778,10 @@ async fn sessions_follow_their_events() {
     assert_eq!(counted().await, "0\n");
     keep().await;
     assert_eq!(counted().await, all);
+    // Without a merge, all old sessions would have two rows for good.
+    let rows = "SELECT count() - uniqExact(apart, day, session_key, distinct_id) FROM sessions
+         WHERE team_id = TEAM";
+    assert_eq!(run(rows).await, "0\n");
     assert!(
         !run("SELECT 1 FROM sessions_ready WHERE has_counts")
             .await
