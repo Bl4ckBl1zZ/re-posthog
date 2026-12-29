@@ -77,111 +77,72 @@ that to `/home/dev/state/slot/slot.log`.
 - a job has waited over 15 minutes for a slot
 - C: has under 150 GB free
 
-## Virtual machines on boat.dev
-A job can run on a rented Linux VM instead of a slot:
+## Virtual machines on Cubicle
+Rounds, and whatever is heavy, run on rented Linux VMs of cubicle.sh, called Boxes. In Git Bash:
 
-    wsl -d rewrite -e dev boat-run --size small a . -- cargo nextest run -p app-flags
+    tools/round build <commit> [job...]
+    tools/dev/box-run --size large a . -- cargo nextest run -p app-flags
 
-Lane, path and command are as in `dev run`; the exit code comes back. A VM has
-the same Rust, sccache, nextest, Node and pnpm, the same database images and
-ports, and each lane has its own directory, target and databases. There are no
-browsers and no arm64 emulation.
+Lane, path and command are as in `dev run`, and the exit code comes back. boat.dev is not used any more,
+since 25 December 2026. Of its scripts only `boat-setup` still has a use, for the snapshot.
 
-| `--size` | CPUs | Memory | Disk | An hour counts as |
+| `--size` | CPUs | Memory | Disk | An hour |
 |---|---|---|---|---|
-| `small` | 2 | 4 GB | 51 GB | 0.5 |
-| `default`, also without `--size` | 4 | 8 GB | 51 GB | 1 |
-| `large` | 8 | 16 GB | 111 GB | 2 |
+| `small` | 2 | 4 GB | 40 GB | $0.012 |
+| `default`, also without `--size` | 4 | 8 GB | 40 GB | $0.024 |
+| `large` | 8 | 16 GB | 80 GB | $0.048 |
 
-A CPU costs the same in each size. So take the smallest one that has the memory, and a
-larger one only if the job then ends at least twice as fast. Small: everything that waits or
-uses one or two cores, such as checks, web tests and a soak. Large: compiling the whole
-workspace from nothing, or data that needs the disk. **A job that sets `CPUS=8` or 12 GB of memory, a
-load test, or 90 million events must say `--size large`**: without a size it gets 4 CPUs, 8 GB and
-51 GB of disk. Each job ends with what it used:
+`default` is for test parts, `large` for the release images, big builds, load tests and much data, `small` for what
+waits or uses one core. Never `xlarge`. A CPU costs the same in each, and a start costs nothing.
 
-    used 0.4 of 2 cores on average, all of them 0 % of the time; at most 1172 of 3910 MB of memory, 24 GB of disk
-
-Less than half of the cores and of the memory: take the next smaller size. All cores busy most of
-the time, or processes killed for lack of memory: the next larger one.
-
-Each VM runs one job at a time. The script picks a free VM of the size where the lane was
-built before, else any free one, else it creates one. Each size has its own line, and a place that gets free goes to the size whose job has waited longest. **When a job
-ends and none waits for a VM of its size, the VM is deleted at once**, with the build folder,
-since it costs the same whether it works or not. `boat-run --watch`, which every call starts if it
-does not run, finds what is left over by jobs that were killed.
+**One Box for each job, deleted at its end**, also after a failure. At most 6 are on at a time, counting every Box whose
+name begins with `re-posthog`; more jobs wait in line. All jobs together may cost $5. Only the orchestrator raises that,
+by writing a number to `~/.cubicle-usage/re-posthog/limit`. If `box-run` itself is killed, its Box ends with the command
+and is paused 5 minutes later, which is free; the next `box-run` deletes it.
 
 | Command | What it does |
 |---|---|
-| `boat-run [--size S] <lane> <worktree> -- <cmd>` | run on a VM |
-| `boat-run --status` | each VM with its size, minutes left, free disk space and job, who waits, VM hours used by all |
-| `boat-run --usage [2026-12-23]` | for each lane and size: jobs, hours, dollars, the most cores, memory and disk, and if a smaller size would do |
-| `boat-run --stop` | delete the idle VMs; none while a job waits for its size, except broken ones |
-| `boat-run --stop --all` | delete all; refused with exit 3 while a job runs or waits |
+| `box-run [--size S] [--minutes N] [--save PATH] <lane> <worktree> -- <cmd>` | run on a Box; `--minutes` is the time limit of the command, 60 if not given |
+| `box-run --status` | what runs and waits, the last jobs, and what all of it cost |
+| `box-run --prepare <worktree>` | make the snapshot anew |
 
-Measured on master, 2026-12-22, without the wait for the VM:
+- Exit codes that are not those of the command: 124, its time was over; 137, out of memory, and then all of the job was
+  ended at once; 3, the Box or the connection failed, or the money is used up.
+- The output is shown while the job runs, without lines of packed files, and all of it is kept as
+  `~/.cubicle-usage/re-posthog/logs/<time>-<lane>.out` and `.err`. `jobs.log` beside it has a line for each job: end,
+  lane, size, seconds, exit code, dollars, cores, memory, the least room on the disk, the % of its CPU time that others took (steal), commit, Box.
+  The seconds are those of the Box, with its start and its deletion.
+- It sends what is in the worktree, as `dev run` does: what git tracks or does not ignore, without `.git`. The commit is in
+  `jobs.log`, with `+changes` if the worktree had any. `tools/round` sends exactly the commit. Untracked files
+  named like credentials are refused. No secret and no real data goes to a Box, and none belongs in a command: everyone
+  in the account can read commands for 7 days.
+- Files made on the Box do not come back. Print what you need, or pack it as `tools/round` does. Cubicle cuts what
+  it shows live at 64 MB; the kept files are complete.
+- All lanes use the folder `/home/dev/lanes/vm` there, and `/home/dev/lanes/<lane>` points to it. Cargo builds without
+  its files for a next build (`CARGO_INCREMENTAL=0`), since a Box builds once.
 
-| Whole workspace | clippy | nextest |
-|---|---|---|
-| Nothing built on that VM yet | 219 s | 171 s |
-| New lane, crates in sccache | 76 s | 129 s |
-| After an edit in `crates/core` | 8 s | 50 s |
-| Nothing changed | 7 s | 23 s |
+### The snapshot
+Jobs start from the newest snapshot named `re-posthog-box-<time>`, saved without memory. It has the image `debian-cloud`
+(Debian 12 with Docker), all that `boat-setup` installs, Playwright with Chromium, uv, the images that tests
+and the Dockerfile name, the shared databases, the packages of cargo and pnpm, the built dependencies for each set of crates
+in `tools/round`, our own crates in sccache, and the dependencies of both release images in the builder.
+It holds no secret and no data. Making it takes 40 minutes and 2 cents.
 
-Those were VMs with 4 CPUs. A new VM is ready after about 30 s, and the source is sent in 10 to 45 s.
+Make it anew after a change of `Cargo.lock` or a `Cargo.toml` (the version too, for the release images), of
+`web/pnpm-lock.yaml`, of an image or of a tool. An old one still works, it is only slower. The new one replaces the old one.
+`box-setup` prepares the Box, `box-warm` fills the caches, `box-job` runs each job.
 
-- A VM is made for 60 minutes. Every job sets them
-  back to 60 when it starts. A job that outlasts its VM fails with exit 3. When its time is over,
-  everything on it is gone.
-- A build folder has 2 to 9 GB, and nothing deletes it before the VM. A VM with under 12 GB free gets no job
-  and no more time, and is deleted when its job ends.
-- If a VM's disk has under 1 GB free at any time during a job, the script says so,
-  and a job that failed exits with 3 instead of its own code. Run it again.
-- A job runs only on the source that was just sent; the VM checks its sha256.
-- A file of more than 4 MB that git does not track, such as a built program, is sent once to each VM and kept there under its sha256.
-  All jobs share our line for sending, so many jobs with the same big file are slow. Before a round:
-  `boat-run --warm <worktree>` sends the big files of that worktree once and saves a VM with them, `rewrite-warm`, and new VMs start from it.
-  After the round `boat-run --warm off` deletes it, since it holds our program. There is only this one saved VM.
-- A VM whose setup did not end is deleted and gets no job. A creation that shows no VM takes a place for 5 minutes, its hour stays counted,
-  and the answer of boat is printed.
-- After a job, and again before the next one, `boat-clean` removes on the VM what the job left: processes, units,
-  all containers, networks, volumes and loop disks. The shared databases are then made anew. Images, build folders and
-  sccache stay. If something cannot be removed, or holds a port from 20000 to 29999, the VM is deleted
-  and the job takes another. `tools/dev/test-clean` proves it on a real VM.
-- Before a job, all cores of the VM are kept busy for 3 seconds. If others on its host take more than 20 % of that time
-  (steal), the job takes another VM, twice at most. From 10 % during the job, the script says so at the end: do not compare such times.
-  plan. None are kept back now. When some are (`RESERVE`), only lanes in
-  `/home/dev/state/boat/first` get a new VM or more time on one. If only the time promised to running VMs is in the way, these lanes wait for it. A line `<lane> <minutes>` (10 to 59) in `minutes` there promises less than an hour for a job known to be short; its VM lives no longer. The script refuses to start or extend a VM beyond these. The time that
-  running VMs have left counts as used. If it cannot create one, the job waits for
-  a VM that is there.
-- All lanes use the folder `/home/dev/lanes/vm` on a VM, since cargo builds anew what comes from another
-  path; `/home/dev/lanes/<lane>` points there.
-- It sends only what git tracks or does not ignore, without `.git` and without
-  nested repositories. It refuses untracked files named like credentials: `.env*`,
-  `*.pem`, `*.key`, `credentials*.json`, `id_*`. `git add` a harmless one.
-- `/home/dev/state/boat/vms-v2` lists the VMs it made and their hours, as boat.dev counts them. If `vms-v2` is
-  missing, or a VM has our label but is not in it, the script refuses to do
-  anything; tell the orchestrator. `provision.sh` makes the file on a new machine.
-- `/home/dev/state/boat/max` with, for example, `16 6` changes the 12 and 4 without a new version, also for jobs that wait.
-- Each VM has the labels `tracked=1` and `task=re-posthog`, and `boat-track` writes its start, end, cost
-  and use to the log of the user's skill boat-dev, `C:\Users\user\.boat-usage\log.jsonl`. For all VMs of the
-  account: `node ~/.claude/skills/boat-dev/scripts/track.mjs report`.
-- `jobs.log` beside it has a line for each job, also for those that were cancelled or lost their VM: when,
-  lane, size, seconds, exit code, seconds billed, cores used on average, % of the time with all
-  cores busy, most memory and disk in MB, processes killed for lack of memory, VM, and `ended`,
-  `cancelled` or `lost`, and the % of its CPU time that others took. `-` is not known. Lines from before 23 December, 15:30, end after the exit code.
-- A `pending-` line in `vms-v2` is a creation whose VM is not known yet. It counts as a VM
-  and an hour. The next call finds the VM by its name; if none shows up, the line
-  goes away after 65 minutes.
-- Old copies of `boat-run`, for one VM, refuse to work since they look for the file
-  `vms`. Do not make it again; use `dev boat-run`.
-- Files made on the VM do not come back. Print what you need.
-- A VM accepts connections from boat only. That also blocks `boat push` and
-  `boat files`, so the script sends files through `boat exec`.
-- Never use `boat` by hand on a VM without the label `job=rewrite` (large) or `job=rewrite-sized` (the others).
-  They have two labels because versions of the script from before the sizes take every VM with the first one for large.
-- At the end of the whole job nothing may be left with either label: `dev boat-run --stop --all`, then
-  `boat list --all --label job=rewrite` and the same with `job=rewrite-sized` must both be empty.
+### What does not work there
+- **A release image on `small` or `default`.** Their disk has 40 GB, so `box-job` deletes what the snapshot keeps for the
+  builder there, 8 GB: tests need the room. The server takes no events with less than 5 GB free, and then tests fail
+  with a 503. `box-job` says so when a job had less than 6 GB left. Much data needs `large` too.
+- **Commands of Cubicle for long jobs.** They end when its service restarts, and the connection breaks when a job is silent
+  for minutes. So jobs run as a service of the Box, and `box-run` follows them and connects again.
+- **Deleting a Box right after its snapshot** is refused for some minutes, while the snapshot is stored. `box-run` tries again.
+- **More room or CPUs for a Box that is there.** Each job says its size at the start.
+- **A second job on the same Box**, to build on what the first one built. Put both into one command.
+
+cgroup limits, networks of Docker, Docker within a container, loop disks and programs for arm64 under emulation work.
 
 ## Shared databases
 | | Address | Login | Image |

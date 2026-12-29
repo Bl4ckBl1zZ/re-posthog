@@ -59,9 +59,9 @@ Read this before starting. Your brief wins where it is more specific.
   need a memory limit.
 - Never stop, delete or prune anything this job did not create. No
   `docker system prune`, no `wsl --shutdown`, no changes to other distros.
-- Never start, extend or delete a VM on boat.dev. While the orchestrator has one
-  running and all slots are busy, use `wsl -d rewrite -e dev boat-run`, see
-  [dev-machine.md](dev-machine.md).
+- For what is too heavy for a slot: `tools/dev/box-run` in Git Bash, a VM of Cubicle for each job, see
+  [dev-machine.md](dev-machine.md#virtual-machines-on-cubicle). Never delete a Box or snapshot that it did not
+  make. boat.dev is not used any more.
 
 ## Ports
 | Use | Ports |
