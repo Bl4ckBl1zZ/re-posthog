@@ -36,7 +36,7 @@ opentelemetry-semantic-conventions==0.67b2
 opentelemetry-semantic-conventions-ai==0.5.1
 opentelemetry-util-genai==0.4b0
 packaging==26.4
-posthog==8.20.1
+posthog==8.21.0
 protobuf==7.37.1
 pydantic==2.14.4
 pydantic-core==2.50.5

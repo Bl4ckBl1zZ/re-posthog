@@ -202,7 +202,10 @@ test('from an error and a tool to where they were', async () => {
 
   await user.click(screen.getByRole('button', { name: 'Remove the filter for the error' }))
   await user.click(screen.getByRole('tab', { name: 'Tools' }))
-  await user.click(await screen.findByRole('button', { name: 'search_orders' }))
+  const row = (await screen.findByRole('button', { name: 'search_orders' })).closest('tr')!
+  expect(within(row).getByText('110')).toBeTruthy()
+  expect(within(row).getByTitle('11 of 110 runs')).toBeTruthy()
+  await user.click(within(row).getByRole('button', { name: 'search_orders' }))
   await waitFor(() => expect(world.requests.some(({ path, query }) => path.endsWith('/ai/events/') && query.includes('tool=search_orders'))).toBe(true))
 })
 

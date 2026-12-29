@@ -549,6 +549,7 @@ export function ToolsTab({ ai }: { ai: AiState }) {
       ['traces', 'Traces', (row) => row.traces],
       ['users', 'Users', (row) => row.users],
       ['sessions', 'Sessions', (row) => row.sessions],
+      ['results', 'Runs', (row) => row.results],
     ]),
     {
       id: 'failures',

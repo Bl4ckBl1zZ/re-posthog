@@ -24,7 +24,7 @@ if [[ -n ${SDK_DIR:-} ]]; then
   fi
   # The Python of the machine above.
   python=$(mktemp -d)
-  uv pip install -q --python-version 3.12 --python-platform linux --target "$python" posthog==8.20.1
+  uv pip install -q --python-version 3.12 --python-platform linux --target "$python" posthog==8.21.0
   chmod -R a+rX "$python"
   sdk=(-v "$(realpath "$SDK_DIR"):/sdk:ro" -v "$python:/python:ro" -v "$(readlink -f "$(command -v node)"):/usr/local/bin/node:ro"
     -v "${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}:/browsers:ro")

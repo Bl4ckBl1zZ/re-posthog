@@ -42,8 +42,8 @@ importers:
         specifier: 2.12.2
         version: 2.12.2(@opentelemetry/api@1.9.0)
       '@posthog/ai':
-        specifier: 8.25.3
-        version: 8.25.3(@ai-sdk/provider@4.0.43)(@anthropic-ai/sdk@1.24.0(zod@4.6.7))(@langchain/core@1.5.6(@opentelemetry/api@1.9.0)(@opentelemetry/sdk-trace-base@2.12.2(@opentelemetry/api@1.9.0))(openai@7.80.0(undici@6.29.2)(zod@4.6.7)))(@opentelemetry/api@1.9.0)(@opentelemetry/exporter-trace-otlp-http@0.218.0(@opentelemetry/api@1.9.0))(langchain@1.6.13(@langchain/core@1.5.6(@opentelemetry/api@1.9.0)(@opentelemetry/sdk-trace-base@2.12.2(@opentelemetry/api@1.9.0))(openai@7.80.0(undici@6.29.2)(zod@4.6.7)))(@opentelemetry/api@1.9.0)(@opentelemetry/sdk-trace-base@2.12.2(@opentelemetry/api@1.9.0))(openai@7.80.0(undici@6.29.2)(zod@4.6.7)))(openai@7.80.0(undici@6.29.2)(zod@4.6.7))(posthog-node@6.13.2(@opentelemetry/api@1.9.0))
+        specifier: 8.26.0
+        version: 8.26.0(@ai-sdk/provider@4.0.43)(@anthropic-ai/sdk@1.24.0(zod@4.6.7))(@langchain/core@1.5.6(@opentelemetry/api@1.9.0)(@opentelemetry/sdk-trace-base@2.12.2(@opentelemetry/api@1.9.0))(openai@7.80.0(undici@6.29.2)(zod@4.6.7)))(@opentelemetry/api@1.9.0)(@opentelemetry/exporter-trace-otlp-http@0.218.0(@opentelemetry/api@1.9.0))(langchain@1.6.13(@langchain/core@1.5.6(@opentelemetry/api@1.9.0)(@opentelemetry/sdk-trace-base@2.12.2(@opentelemetry/api@1.9.0))(openai@7.80.0(undici@6.29.2)(zod@4.6.7)))(@opentelemetry/api@1.9.0)(@opentelemetry/sdk-trace-base@2.12.2(@opentelemetry/api@1.9.0))(openai@7.80.0(undici@6.29.2)(zod@4.6.7)))(openai@7.80.0(undici@6.29.2)(zod@4.6.7))(posthog-node@6.13.5(@opentelemetry/api@1.9.0))
       ai:
         specifier: 7.1.17
         version: 7.1.17(zod@4.6.7)
@@ -57,8 +57,8 @@ importers:
         specifier: 7.80.0
         version: 7.80.0(undici@6.29.2)(zod@4.6.7)
       posthog-node:
-        specifier: 6.13.2
-        version: 6.13.2(@opentelemetry/api@1.9.0)
+        specifier: 6.13.5
+        version: 6.13.5(@opentelemetry/api@1.9.0)
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -276,8 +276,8 @@ packages:
     resolution: {integrity: sha512-aOP45mbcOKbQVvFWfQmgoOPT8R2iwbbbgl83k4CujGV9BrJhFr3qG55MFpwFs4YLabpuW3HhzUY9eQxPlDqaZw==}
     engines: {node: '>=14'}
 
-  '@posthog/ai@8.25.3':
-    resolution: {integrity: sha512-1DTqa4rImap0gPXQ+MJIdlItkyW80WuJQf8sMlfX8N3SCkOfWtMvVuqneP9bZz0L87df0nbj9bFWhLK2QC+b2g==}
+  '@posthog/ai@8.26.0':
+    resolution: {integrity: sha512-ZC/m2DgtHif2m6yi49a9pchENcpNI/HH4qr8u4J0tOlnzAfH03SYYS34WJgOaAfy1RiPPipUXW4GCKTsmg/8Mw==}
     engines: {node: '>=22.22.0'}
     peerDependencies:
       '@ai-sdk/provider': ^2.0.0 || ^3.0.0 || ^4.0.0
@@ -319,8 +319,8 @@ packages:
       openai:
         optional: true
 
-  '@posthog/core@1.74.1':
-    resolution: {integrity: sha512-OTUJvP0UNvIKsrdlbKDswik6oH9AyyCKGbfekdvgqMrEcxrQ3NlAJopP2zyS6rfOLbE6ct8C4GNgRGVx1Dg2Fw==}
+  '@posthog/core@1.74.5':
+    resolution: {integrity: sha512-B7tID2oO24Vk/+dhlDCx+JFOuDyWXynmkCroeH8XK5We/ONJrQxE7yniGHhpNtq/S+iIHSd7WI0RqYrFqvDkeg==}
 
   '@posthog/types@1.430.2':
     resolution: {integrity: sha512-lArG9BNKELOS0nf2POs5muxeouUjc8ZkLx/Dy5dVk0dLoL5v8UygaySyGfMdTlw9GsbLRspNVw+0Ctz86rYwCA==}
@@ -524,8 +524,8 @@ packages:
     resolution: {integrity: sha512-ojmeN0qd+y0jszEtoY48r0Peq5dwMEkIlCOu6Q5f41lfkswXuKtYrhgoTpLnyIcHm24Uhqx+5Tqm2InSwLhE6Q==}
     engines: {node: '>=8'}
 
-  posthog-node@6.13.2:
-    resolution: {integrity: sha512-S34ZDK7I4IpxMWcho/tK7d6hxwR8Nw1GvAQMohU56aH20Isu0x4MCHgVe/Sef888XzNNDq7y1JQpeH/2IGn/gA==}
+  posthog-node@6.13.5:
+    resolution: {integrity: sha512-wb8SLgs8wsRqWTh54F8HSce87xPDq9yw89ieMsjR69gNW9ABE8TYbD8QKvO8poNNxWlQwFHK+sjElk6x9XpJNA==}
     engines: {node: '>=22.22.0'}
     peerDependencies:
       '@opentelemetry/api': ^1.2.0
@@ -821,10 +821,10 @@ snapshots:
 
   '@opentelemetry/semantic-conventions@1.45.0': {}
 
-  '@posthog/ai@8.25.3(@ai-sdk/provider@4.0.43)(@anthropic-ai/sdk@1.24.0(zod@4.6.7))(@langchain/core@1.5.6(@opentelemetry/api@1.9.0)(@opentelemetry/sdk-trace-base@2.12.2(@opentelemetry/api@1.9.0))(openai@7.80.0(undici@6.29.2)(zod@4.6.7)))(@opentelemetry/api@1.9.0)(@opentelemetry/exporter-trace-otlp-http@0.218.0(@opentelemetry/api@1.9.0))(langchain@1.6.13(@langchain/core@1.5.6(@opentelemetry/api@1.9.0)(@opentelemetry/sdk-trace-base@2.12.2(@opentelemetry/api@1.9.0))(openai@7.80.0(undici@6.29.2)(zod@4.6.7)))(@opentelemetry/api@1.9.0)(@opentelemetry/sdk-trace-base@2.12.2(@opentelemetry/api@1.9.0))(openai@7.80.0(undici@6.29.2)(zod@4.6.7)))(openai@7.80.0(undici@6.29.2)(zod@4.6.7))(posthog-node@6.13.2(@opentelemetry/api@1.9.0))':
+  '@posthog/ai@8.26.0(@ai-sdk/provider@4.0.43)(@anthropic-ai/sdk@1.24.0(zod@4.6.7))(@langchain/core@1.5.6(@opentelemetry/api@1.9.0)(@opentelemetry/sdk-trace-base@2.12.2(@opentelemetry/api@1.9.0))(openai@7.80.0(undici@6.29.2)(zod@4.6.7)))(@opentelemetry/api@1.9.0)(@opentelemetry/exporter-trace-otlp-http@0.218.0(@opentelemetry/api@1.9.0))(langchain@1.6.13(@langchain/core@1.5.6(@opentelemetry/api@1.9.0)(@opentelemetry/sdk-trace-base@2.12.2(@opentelemetry/api@1.9.0))(openai@7.80.0(undici@6.29.2)(zod@4.6.7)))(@opentelemetry/api@1.9.0)(@opentelemetry/sdk-trace-base@2.12.2(@opentelemetry/api@1.9.0))(openai@7.80.0(undici@6.29.2)(zod@4.6.7)))(openai@7.80.0(undici@6.29.2)(zod@4.6.7))(posthog-node@6.13.5(@opentelemetry/api@1.9.0))':
     dependencies:
-      '@posthog/core': 1.74.1
-      posthog-node: 6.13.2(@opentelemetry/api@1.9.0)
+      '@posthog/core': 1.74.5
+      posthog-node: 6.13.5(@opentelemetry/api@1.9.0)
       uuid: 11.1.1
       zod: 4.6.7
     optionalDependencies:
@@ -836,7 +836,7 @@ snapshots:
       langchain: 1.6.13(@langchain/core@1.5.6(@opentelemetry/api@1.9.0)(@opentelemetry/sdk-trace-base@2.12.2(@opentelemetry/api@1.9.0))(openai@7.80.0(undici@6.29.2)(zod@4.6.7)))(@opentelemetry/api@1.9.0)(@opentelemetry/sdk-trace-base@2.12.2(@opentelemetry/api@1.9.0))(openai@7.80.0(undici@6.29.2)(zod@4.6.7))
       openai: 7.80.0(undici@6.29.2)(zod@4.6.7)
 
-  '@posthog/core@1.74.1':
+  '@posthog/core@1.74.5':
     dependencies:
       '@posthog/types': 1.430.2
 
@@ -1000,9 +1000,9 @@ snapshots:
 
   path-key@3.1.1: {}
 
-  posthog-node@6.13.2(@opentelemetry/api@1.9.0):
+  posthog-node@6.13.5(@opentelemetry/api@1.9.0):
     dependencies:
-      '@posthog/core': 1.74.1
+      '@posthog/core': 1.74.5
     optionalDependencies:
       '@opentelemetry/api': 1.9.0
 

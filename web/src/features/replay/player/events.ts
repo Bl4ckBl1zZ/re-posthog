@@ -1,6 +1,7 @@
 import type { eventWithTime } from '@rrweb/types'
 
 import { toDom } from './mobile'
+import { joinStyles } from './styles'
 
 /** The numbers of rrweb, without loading it. */
 export const TYPE = { Full: 2, Incremental: 3, Meta: 4, Custom: 5, Plugin: 6 } as const
@@ -108,7 +109,10 @@ export async function readSnapshots(lines: string, room = newRoom()): Promise<{ 
       const [windowId, event] = JSON.parse(line) as [string, RawEvent]
       if (typeof event.timestamp !== 'number') throw new Error('No time.')
       const readable = toDom(await decode(event, room))
-      if (readable.type === TYPE.Full || readable.type === TYPE.Incremental) cleanPage(readable.data)
+      if (readable.type === TYPE.Full || readable.type === TYPE.Incremental) {
+        cleanPage(readable.data)
+        joinStyles(readable.data)
+      }
       items.push({ windowId, event: readable })
     } catch {
       damaged += 1

@@ -427,15 +427,30 @@ fn template(id: &str) -> Result<Template, ApiError> {
     templates::find(id).ok_or_else(missing)
 }
 
-/// Where requests with these inputs go: everything before the path.
-fn place(inputs: &Map<String, Value>) -> String {
-    let url = inputs
-        .get("url")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let host = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let host = host.split(['/', '?', '#']).next().unwrap_or_default();
-    format!("{}{host}", url.starts_with("https://")).to_lowercase()
+/// Whether requests go to the same server as before. The address is read as it is when a request
+/// is sent. Where a template chooses the server, only the same text counts as the same.
+fn stays_on_server(new: &Map<String, Value>, old: &Value) -> bool {
+    let place = |url: &str| {
+        // A template takes some away, and so the address that is sent would be another one.
+        if url.contains('\\') {
+            return None;
+        }
+        let url = reqwest::Url::parse(url).ok()?;
+        let port = url.port_or_known_default();
+        let parts = [
+            url.scheme(),
+            url.username(),
+            url.password().unwrap_or_default(),
+            url.host_str()?,
+        ];
+        // Braces in the name of a user are encoded.
+        let is_fixed = |part: &&str| !part.contains('{') && !part.contains("%7B");
+        let is_fixed = parts.iter().all(is_fixed);
+        is_fixed.then(|| (parts.map(str::to_owned), port))
+    };
+    let new = new.get("url").and_then(Value::as_str).unwrap_or_default();
+    let old = old["url"].as_str().unwrap_or_default();
+    new == old || place(new).is_some_and(|new| Some(new) == place(old))
 }
 
 /// Checks the inputs and splits them into those of the form and the secret ones.
@@ -483,7 +498,7 @@ fn prepare(
     if let Some(old) = old
         && uses_kept
         && !secret_keys.contains(&"url")
-        && place(&new) != old.inputs.as_object().map(place).unwrap_or_default()
+        && !stays_on_server(&new, &old.inputs)
     {
         let detail = "The address belongs to another server now. Enter the secrets again.";
         return Err(ApiError::invalid("inputs.url", detail));
@@ -1548,4 +1563,61 @@ async fn metrics(
     .fetch_all(&context.postgres)
     .await?;
     Ok(Json(points))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_server_of_an_address() {
+        for (old, new, stays) in [
+            ("https://a.example/x", "https://a.example/y?z=1", true),
+            ("https://a.example/x", "HTTPS://A.example:443/x", true),
+            (
+                "https://a.example/x",
+                "https://a.example/{event.uuid}",
+                true,
+            ),
+            ("http://a.example/x", "http://a.example/y", true),
+            ("https://{event.event}/", "https://{event.event}/", true),
+            ("https://{event.event}/", "https://{event.event}/x", false),
+            ("http://a.example/x", "https://a.example/x", false),
+            ("https://a.example/x", "https://b.example/x", false),
+            ("https://a.example/x", "https://a.example:8443/x", false),
+            (
+                "https://a.example/x",
+                "https://b.example\\@a.example/x",
+                false,
+            ),
+            (
+                "https://a.example/x",
+                "https://{event.event}@a.example/x",
+                false,
+            ),
+            (
+                "https://a.example/x",
+                "https://a.example{event.event}/x",
+                false,
+            ),
+            ("http://a.example/x", "http:b.example://a.example/x", false),
+            ("http://a.example/x", "https:b.example://a.example/x", false),
+            ("http://a.example/x", "", false),
+            (
+                "https://a.example/x",
+                r"https://a.example\}@b.example/x",
+                false,
+            ),
+            (
+                "https://a.example/x",
+                r"https://a.example\{x}@b.example/x",
+                false,
+            ),
+            (r"https://a.example/\{x}", r"https://a.example/\{x}", true),
+        ] {
+            let inputs = json!({"url": new});
+            let same = stays_on_server(inputs.as_object().unwrap(), &json!({"url": old}));
+            assert_eq!(same, stays, "{old} to {new}");
+        }
+    }
 }

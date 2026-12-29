@@ -22,7 +22,7 @@ export interface Backend {
 
 /** Runs both at the same time. The app has to trust one proxy, which is this one. */
 export async function backends(app: string, token: string): Promise<Backend[]> {
-  const python = join(LANE_DIR, "python/posthog-8.20.1/bin/python");
+  const python = join(LANE_DIR, "python/posthog-8.21.0/bin/python");
   const start = async (name: string, index: number, command: string, script: string): Promise<Backend> => {
     // In a process of its own, since this one is busy with the strangers.
     const own = port(80 + index);

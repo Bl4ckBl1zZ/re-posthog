@@ -9,6 +9,7 @@ import { consoleLines, networkRequests } from './logs'
 import { toDom } from './mobile'
 import { toSegments } from './segments'
 import { planChunks } from './store'
+import { joinTexts } from './styles'
 
 const full = (timestamp: number, windowId = 'a'): Item => ({ windowId, event: { type: 2, timestamp, data: {} } })
 const move = (timestamp: number, windowId = 'a'): Item => ({ windowId, event: { type: 3, timestamp, data: { source: 1 } } })
@@ -63,6 +64,51 @@ describe('reading', () => {
     const { items } = await readSnapshots(lines.map((line) => JSON.stringify(line)).join('\n'))
     const page = { node: { tagName: 'meta', attributes: { content: 'unsafe-url' }, childNodes: [{ attributes: { src: 'x', name: 'a' } }] } }
     expect(items.map(({ event }) => event.data)).toEqual([page, { source: 0, attributes: [{ id: 1, attributes: {} }] }, page])
+  })
+
+  test.each([
+    ['whole rules', ['a{b:c}', ' d{e:f}\n'], ['a{b:c}', ' d{e:f}\n']],
+    ['a cut in a block', ['@media print{a{b:c}', 'd{e:f}}'], ['@media print{a{b:c}d{e:f}}', '']],
+    ['a cut in a selector', ['x{y:z}a', '.b{c:d}'], ['x{y:z}a.b{c:d}', '']],
+    ['a cut in a name', ['@med', 'ia print{}'], ['@media print{}', '']],
+    ['a cut in a comment', ['a{} /* } ', '*/ b{}'], ['a{} /* } */ b{}', '']],
+    ['a cut in the mark of a comment', ['a{}/', '* { */b{}', 'c{}'], ['a{}/* { */b{}', '', 'c{}']],
+    ['brackets in texts', ['a{b:"}"', ';c:\'\\\'}\'}', 'd{}'], ['a{b:"}";c:\'\\\'}\'}', '', 'd{}']],
+    ['only the parts that need it', ['a{}', '@layer x{', 'b{}', '}', 'c{}'], ['a{}', '@layer x{b{}}', '', '', 'c{}']],
+    ['empty ones', ['', 'a{', '', '}', ''], ['', 'a{}', '', '', '']],
+    ['no end', ['a{b:c', ''], ['a{b:c', '']],
+    ['one', ['a{'], ['a{']],
+    ['a cut in an address', ['@import url(https://a.example/b?c:1;', '2);a{}'], ['@import url(https://a.example/b?c:1;2);a{}', '']],
+    ['a long text that ends with a backslash', [`"${'a'.repeat(99)}\\`, ''], [`"${'a'.repeat(99)}\\`, '']],
+  ])('texts of a style: %s', (_, texts, expected) => {
+    expect(joinTexts(texts)).toEqual(expected)
+  })
+
+  test('a style that was cut into texts is read as one', async () => {
+    const [start, end] = ['@media print{a{b:c}', 'd{e:f}}']
+    const cut = (id: number, textContent: string) => ({ type: 3, id, textContent, isStyle: true })
+    const style = { type: 2, id: 1, tagName: 'style', attributes: {} }
+    const lines = [
+      { type: 2, timestamp: 1, data: { node: { childNodes: [{ ...style, childNodes: [cut(2, start), cut(3, end)] }] } } },
+      // The order in which rrweb adds them: the last one first.
+      {
+        type: 3,
+        timestamp: 2,
+        data: {
+          source: 0,
+          adds: [
+            { parentId: 9, nextId: null, node: { ...style, childNodes: [] } },
+            { parentId: 1, nextId: null, node: cut(3, end) },
+            { parentId: 1, nextId: 3, node: cut(2, start) },
+          ],
+        },
+      },
+      // The style was there before, so there can be texts that are not here.
+      { type: 3, timestamp: 3, data: { source: 0, adds: [{ parentId: 1, nextId: null, node: cut(3, end) }, { parentId: 1, nextId: 3, node: cut(2, start) }] } },
+    ]
+    const { items } = await readSnapshots(lines.map((event) => JSON.stringify(['a', event])).join('\n'))
+    const textsOf = (event: RawEvent | undefined) => JSON.stringify(event?.data).match(/(?<="textContent":")[^"]*/g)
+    expect(items.map(({ event }) => textsOf(event))).toEqual([[start + end, ''], ['', start + end], [end, start]])
   })
 
   test('a recording has a limit for all that is compressed in it', async () => {
