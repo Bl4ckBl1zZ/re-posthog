@@ -21,3 +21,5 @@ Last run: 2026-12-29.
   long inputs are counted here already; compare the list of prices when the public code moves.
 - Replay: styles cut into texts that come with separate changes of the page are not put together, only those of a whole
   page or of one change.
+- `long_names_for_many_frames` in `crates/errors` runs out of its time on some Boxes. Find out why: it is ours, not
+  PostHog's.

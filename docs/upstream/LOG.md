@@ -33,5 +33,9 @@ workflows.
 
 Put off: see "Left to do" in [STATE.md](STATE.md).
 
-Skipped: 11 version bumps, 11 updates of dependencies, tests and docs, 26 changes that only concern the SDKs themselves
+Skipped: 15 version bumps, 11 updates of dependencies, tests and docs, 25 changes that only concern the SDKs themselves
 (React Native, Next.js, MCP and AI wrappers, speed), and of the changelog the workflow mails, evaluations and SDK news.
+
+The round: all passed in the end. Two tests failed in it and passed when they ran again, without a change:
+`long_names_for_many_frames` in `crates/errors` (failed twice on one Box, passed six times on another, and three times
+on master) and `only_the_log_of_the_database_is_used` (once).
