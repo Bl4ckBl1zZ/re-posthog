@@ -20,12 +20,23 @@ export function useSeen(ref: RefObject<HTMLElement | null>): boolean {
   return seen
 }
 
+/**
+ * The whole pixels that fit into an element. `clientWidth` rounds, also up: with a display scale of 150 %, 542.67
+ * becomes 543. A drawing of that width gets scrollbars, is drawn narrower because of them, loses them, and so on forever.
+ */
+export function fittingWidth(element: HTMLElement): number {
+  // Not `getBoundingClientRect`, which is smaller while a dialog grows into its place.
+  const exact = parseFloat(getComputedStyle(element).width)
+  return element.offsetWidth > exact ? Math.max(0, element.clientWidth - 1) : element.clientWidth
+}
+
+/** Of an element whose padding and border are part of its width, as with all of ours. */
 export function useWidth(ref: RefObject<HTMLElement | null>): number {
   const [width, setWidth] = useState(0)
   useLayoutEffect(() => {
     const element = ref.current
     if (!element) return
-    const update = () => setWidth(element.clientWidth)
+    const update = () => setWidth(fittingWidth(element))
     update()
     const observer = new ResizeObserver(update)
     observer.observe(element)
