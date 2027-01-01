@@ -1,4 +1,4 @@
-posthog[otel]==8.21.0
+posthog[otel]==8.21.1
 openai
 anthropic
 langchain-core

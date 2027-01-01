@@ -12,28 +12,28 @@ importers:
         specifier: 1.66.1
         version: 1.66.1
       posthog-js:
-        specifier: 1.467.13
-        version: 1.467.13
+        specifier: 1.468.1
+        version: 1.468.1
       posthog-js-1150:
         specifier: npm:posthog-js@1.150.0
         version: posthog-js@1.150.0
       posthog-node:
-        specifier: 6.13.5
-        version: 6.13.5
+        specifier: 6.15.0
+        version: 6.15.0
       posthog-node-4:
         specifier: npm:posthog-node@4.18.0
         version: posthog-node@4.18.0(debug@4.4.3)
 
 packages:
 
-  '@posthog/browser-common@0.16.19':
-    resolution: {integrity: sha512-8xPcP87fhasNOA3Vn5PE6G16bqEXUHVCierRpYbiyoMnOpRUH7N/AejrggucFK+VyKqJ9HJGUjqW0IEP+Y28Ew==}
+  '@posthog/browser-common@0.17.1':
+    resolution: {integrity: sha512-mxWFXH+A3xRmzRomeYso2FHaAks/ro0k2+PmFEiiix66ZhoEqYX/gIg0pV/K3o98/6lijwLomE0kr2lrBY/XtA==}
 
-  '@posthog/core@1.74.5':
-    resolution: {integrity: sha512-B7tID2oO24Vk/+dhlDCx+JFOuDyWXynmkCroeH8XK5We/ONJrQxE7yniGHhpNtq/S+iIHSd7WI0RqYrFqvDkeg==}
+  '@posthog/core@1.75.0':
+    resolution: {integrity: sha512-bzw4kgaUHmWqNvnJ01YD/mhxh+O75+D0uau+qV/0VoDFDD/RzUNDra2sHOqePqwuf/d/i5n1JEoaYZ6VtIBN3w==}
 
-  '@posthog/types@1.430.2':
-    resolution: {integrity: sha512-lArG9BNKELOS0nf2POs5muxeouUjc8ZkLx/Dy5dVk0dLoL5v8UygaySyGfMdTlw9GsbLRspNVw+0Ctz86rYwCA==}
+  '@posthog/types@1.430.3':
+    resolution: {integrity: sha512-4Qfyr0sgThBKQ3T5qUervtcomrYz0sNwLgsUzbJQxjj1iO/BM6cCH4WLCAO/J7sdQbrE7QzuiTiAUE/Hpne23g==}
 
   '@types/trusted-types@2.0.7':
     resolution: {integrity: sha512-ScaPdn1dQczgbl0QFTeTOmVHFULt394XJgOQNoyVhZ6r2vLnMLJfBPd53SB52T/3G36VI1/g2MZaX0cwDuXsfw==}
@@ -165,8 +165,8 @@ packages:
   posthog-js@1.150.0:
     resolution: {integrity: sha512-oTbMtVX8dsBlZrJ3/6P6l3Ivs14Q3i454Ly1Y0DfZDoxT67OMRc791uQ0rm2VCVxVGwpy7LYz+0VB14/rfrbOw==}
 
-  posthog-js@1.467.13:
-    resolution: {integrity: sha512-zP9xIYxx6r3MKpFl3Qt7aGO9CAyTgQGDx12BoipLmY1QFGuzqPkTSBjODHyOA/SJSgYcumjkU2k+NcUlRtB7hg==}
+  posthog-js@1.468.1:
+    resolution: {integrity: sha512-kclkW/RnbGc8pYE2S56zb+cEmYs89Ncu1IHj5P2gBSX3bJlGdJkWQAhwB6EEU4F7lCrF1v40iriTU+1e4tRvLQ==}
     peerDependencies:
       '@types/react': '>=16.8.0'
       react: '>=16.8.0'
@@ -180,8 +180,8 @@ packages:
     resolution: {integrity: sha512-XROs1h+DNatgKh/AlIlCtDxWzwrKdYDb2mOs58n4yN8BkGN9ewqeQwG5ApS4/IzwCb7HPttUkOVulkYatd2PIw==}
     engines: {node: '>=15.0.0'}
 
-  posthog-node@6.13.5:
-    resolution: {integrity: sha512-wb8SLgs8wsRqWTh54F8HSce87xPDq9yw89ieMsjR69gNW9ABE8TYbD8QKvO8poNNxWlQwFHK+sjElk6x9XpJNA==}
+  posthog-node@6.15.0:
+    resolution: {integrity: sha512-l2yM3ZWUfTvmh1ElgDYzIpiHqsyPSuy/LJJd9u2K/dIMNJ1+hzdfOkFtUFNSP1IclQItan34TFe1juiaxUPWbA==}
     engines: {node: '>=22.22.0'}
     peerDependencies:
       '@opentelemetry/api': ^1.2.0
@@ -214,21 +214,21 @@ packages:
 
 snapshots:
 
-  '@posthog/browser-common@0.16.19':
+  '@posthog/browser-common@0.17.1':
     dependencies:
-      '@posthog/core': 1.74.5
-      '@posthog/types': 1.430.2
+      '@posthog/core': 1.75.0
+      '@posthog/types': 1.430.3
       dompurify: 3.5.2
       fflate: 0.4.9
       preact: 10.29.8
     transitivePeerDependencies:
       - preact-render-to-string
 
-  '@posthog/core@1.74.5':
+  '@posthog/core@1.75.0':
     dependencies:
-      '@posthog/types': 1.430.2
+      '@posthog/types': 1.430.3
 
-  '@posthog/types@1.430.2': {}
+  '@posthog/types@1.430.3': {}
 
   '@types/trusted-types@2.0.7':
     optional: true
@@ -365,11 +365,11 @@ snapshots:
     transitivePeerDependencies:
       - preact-render-to-string
 
-  posthog-js@1.467.13:
+  posthog-js@1.468.1:
     dependencies:
-      '@posthog/browser-common': 0.16.19
-      '@posthog/core': 1.74.5
-      '@posthog/types': 1.430.2
+      '@posthog/browser-common': 0.17.1
+      '@posthog/core': 1.75.0
+      '@posthog/types': 1.430.3
       core-js: 3.52.0
       dompurify: 3.5.2
       fflate: 0.4.9
@@ -386,9 +386,9 @@ snapshots:
       - debug
       - supports-color
 
-  posthog-node@6.13.5:
+  posthog-node@6.15.0:
     dependencies:
-      '@posthog/core': 1.74.5
+      '@posthog/core': 1.75.0
 
   preact@10.29.8: {}
 

@@ -4,9 +4,9 @@
   "type": "module",
   "dependencies": {
     "playwright-core": "1.66.1",
-    "posthog-js": "1.467.13",
+    "posthog-js": "1.468.1",
     "posthog-js-1150": "npm:posthog-js@1.150.0",
-    "posthog-node": "6.13.5",
+    "posthog-node": "6.15.0",
     "posthog-node-4": "npm:posthog-node@4.18.0"
   }
 }

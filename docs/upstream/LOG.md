@@ -3,6 +3,32 @@
 Newest run first. One line for each change that was ported or put off, with a link to the original. Skipped ones are
 counted by kind, and named only if somebody could miss them.
 
+## 2027-01-01
+
+40 commits of posthog-js and 16 of posthog-python. The public code of the server has not moved since 2026-12-09, and the
+changelog and the advisories have nothing new.
+
+Taken over:
+
+- The server gives websites posthog-js 1.468.1: inputs with a password or a one-time code are hidden in recordings also
+  when only their `autocomplete` says so ([#6368](https://github.com/PostHog/posthog-js/pull/6368)), and so is the value
+  of ignored inputs ([#6358](https://github.com/PostHog/posthog-js/pull/6358)). Crawlers of Claude, Perplexity and Mistral
+  send no events ([#6403](https://github.com/PostHog/posthog-js/pull/6403)), and heatmaps and the depth of scrolling no
+  longer cause errors on the page ([#6357](https://github.com/PostHog/posthog-js/pull/6357),
+  [#6402](https://github.com/PostHog/posthog-js/pull/6402)). 1.469.0 was less than a day old.
+- The suites for SDKs use posthog-js 1.468.1, posthog-node 6.15.0, @posthog/ai 8.26.3 and posthog-python 8.21.1.
+
+Read, and nothing to do here: the crawlers of Claude, Perplexity and Mistral are in our list of bots already.
+`obscurePath` ([#6412](https://github.com/PostHog/posthog-js/pull/6412)) hides paths from blockers, and the proxy of the
+customer has to read them, not the server. posthog-node can load flags with the identity of a workload instead of a key
+([#6404](https://github.com/PostHog/posthog-js/pull/6404)): that needs a new way to sign in, whose server is not public.
+`$mcp_response_bytes` is stored like any property, and there is no page for MCP here.
+
+Taken off the list: styles that come in parts with separate changes of a recorded page. rrweb leaves a part that is not
+complete as it is, tried with its own function, so the browser reads all parts as one.
+
+Put off: see "Left to do" in [STATE.md](STATE.md).
+
 ## 2026-12-29
 
 40 commits of posthog-js, 18 of posthog-python, 21 entries of the changelog, and all advisories. The public code of the
