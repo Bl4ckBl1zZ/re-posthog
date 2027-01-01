@@ -33,6 +33,9 @@ row, and the test takes 11 s, not 18 to 20.
 
 Put off: see "Left to do" in [STATE.md](STATE.md).
 
+The round: all passed but `long_names_for_many_frames`, which is fixed above. Its part and the checks of the code ran
+again with the fix and passed. The snapshot of the Boxes was gone and was made anew.
+
 ## 2026-12-29
 
 40 commits of posthog-js, 18 of posthog-python, 21 entries of the changelog, and all advisories. The public code of the
