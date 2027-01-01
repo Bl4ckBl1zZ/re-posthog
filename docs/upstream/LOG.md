@@ -27,6 +27,10 @@ customer has to read them, not the server. posthog-node can load flags with the 
 Taken off the list: styles that come in parts with separate changes of a recorded page. rrweb leaves a part that is not
 complete as it is, tried with its own function, so the browser reads all parts as one.
 
+Fixed, and ours: `long_names_for_many_frames` in `crates/errors` ran out of its time on busy machines. The name of a file
+was made general again for each frame of a stack, also when all have the same one. Now it is done once for frames in a
+row, and the test takes 11 s, not 18 to 20.
+
 Put off: see "Left to do" in [STATE.md](STATE.md).
 
 ## 2026-12-29

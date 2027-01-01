@@ -79,6 +79,7 @@ fn compute(
 ) -> Fingerprint {
     let is_new = version.starts_with("v2");
     let mut hash = Sha512::new();
+    let mut last = None;
     for exception in list {
         let kind = match version == "v2" && lib == Some("posthog-elixir") {
             true => without_process(&exception.kind),
@@ -101,7 +102,7 @@ fn compute(
             false => own_frames(frames),
         };
         for frame in chosen {
-            let pieces = add_frame(&mut hash, frame, is_new);
+            let pieces = add_frame(&mut hash, frame, is_new, &mut last);
             record(&|| json!({"type": "frame", "raw_id": frame.raw_id, "pieces": pieces}));
         }
     }
@@ -122,11 +123,23 @@ fn own_frames(frames: &[Frame]) -> Vec<&Frame> {
         .collect()
 }
 
-fn add_frame(hash: &mut Sha512, frame: &Frame, is_new: bool) -> Vec<&'static str> {
+/// `last` is the last source and what is general in it: many frames in a row have the same one, and
+/// it can be long.
+fn add_frame<'a>(
+    hash: &mut Sha512,
+    frame: &'a Frame,
+    is_new: bool,
+    last: &mut Option<(&'a str, String)>,
+) -> Vec<&'static str> {
     let mut pieces = vec![];
     if let Some(source) = &frame.source {
         match is_new {
-            true => hash.update(general_source(source)),
+            true => {
+                if last.as_ref().is_none_or(|(known, _)| known != source) {
+                    *last = Some((source, general_source(source)));
+                }
+                hash.update(last.as_ref().map_or("", |(_, general)| general));
+            }
             false => hash.update(source),
         }
         pieces.push("Source file name");
@@ -246,6 +259,15 @@ mod tests {
         let foreign = json!([frames[2]]);
         let all = automatic(&list("E", "m", Some(foreign)), None);
         assert_eq!(all[1].value, sha("Ex.jsujavascript"));
+    }
+
+    #[test]
+    fn frames_in_a_row_with_the_same_source() {
+        let sources = ["a-1b2c3d4e.js", "a-1b2c3d4e.js", "b.js", "a-1b2c3d4e.js"];
+        let frames =
+            sources.map(|source| json!({"source": source, "mangled_name": "f", "lang": "x"}));
+        let all = automatic(&list("E", "m", Some(json!(frames))), None);
+        assert_eq!(all[0].value, sha("Ea-*.jsfxa-*.jsfxb.jsfxa-*.jsfx"));
     }
 
     #[test]

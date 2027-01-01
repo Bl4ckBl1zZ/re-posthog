@@ -22,5 +22,3 @@ Last run: 2027-01-01.
 - Flags: the SDKs can send smaller `$feature_flag_called` events, and now keep the properties that the filter for test
   accounts reads ([posthog-js#6411](https://github.com/PostHog/posthog-js/pull/6411)). The server would have to offer both
   the switch and the list `minimalFlagCalledEventsKeep`. Wait for the public code of the list. Until then whole events are sent.
-- `long_names_for_many_frames` in `crates/errors` runs out of its time on some Boxes. Find out why: it is ours, not
-  PostHog's.
